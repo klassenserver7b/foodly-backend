@@ -178,10 +178,21 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    invite_codes (code) {
+        code -> Text,
+        created_at -> Timestamptz,
+        note -> Nullable<Text>,
+        used_by -> Nullable<BigInt>,
+        used_at -> Nullable<Timestamptz>,
+    }
+}
+
 // Foreign-key relations used by DSL joins in the codebase.
 diesel::joinable!(recipe_ingredients -> sections (section_id));
 diesel::joinable!(recipe_ingredients -> ingredients (ingredient_id));
 diesel::joinable!(recipe_images -> images (image_id));
+diesel::joinable!(invite_codes -> users (used_by));
 
 diesel::allow_tables_to_appear_in_same_query!(
     users,
@@ -203,4 +214,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     ws_tickets,
     groups,
     group_members,
+    invite_codes,
 );

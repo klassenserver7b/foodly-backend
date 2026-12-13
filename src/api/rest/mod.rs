@@ -3,6 +3,7 @@ use axum::Router;
 pub mod auth;
 pub mod catalogs;
 pub mod categories;
+pub mod health;
 pub mod images;
 pub mod recipes;
 pub mod users;

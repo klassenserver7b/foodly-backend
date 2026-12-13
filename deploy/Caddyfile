@@ -1,0 +1,16 @@
+# Serves only the API; the frontend lives on Cloudflare Pages.
+# Caddy obtains and renews the certificate for {$API_DOMAIN} automatically.
+# With API_DOMAIN=localhost it uses its internal CA (test with `curl -k`).
+
+{$API_DOMAIN} {
+	encode zstd gzip
+
+	# Uploads are capped at 8 MiB in the backend; leave room for multipart overhead.
+	request_body {
+		max_size 10MB
+	}
+
+	# Caddy replaces any client-supplied X-Forwarded-For with the real peer,
+	# which the backend trusts in RATE_LIMIT_MODE=proxy.
+	reverse_proxy backend:8080
+}

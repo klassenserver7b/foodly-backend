@@ -3,3 +3,5 @@
 .idea/
 **/.env
 /storage/
+/deploy/.env.prod
+/deploy/restore/

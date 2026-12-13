@@ -1,0 +1,27 @@
+# Test override: a throwaway local S3 server (rclone) instead of Cloudflare R2, to try
+# backup and restore without cloud credentials. See deploy/BACKUP.md, "Probe ohne R2".
+# (rclone instead of MinIO: the MinIO community download returned 410 Gone in Dec 2026.)
+
+services:
+  s3:
+    image: rclone/rclone
+    profiles: ["backup"]
+    entrypoint: >
+      sh -c "mkdir -p /data/foodly-backup &&
+             exec rclone serve s3 --auth-key foodly-test,foodly-test-secret --addr :9000 /data"
+    volumes:
+      - s3_test_data:/data
+    networks:
+      - foodly
+
+  backup:
+    depends_on:
+      - s3
+    environment:
+      RESTIC_REPOSITORY: s3:http://s3:9000/foodly-backup
+      RESTIC_PASSWORD: foodly-test-restic
+      AWS_ACCESS_KEY_ID: foodly-test
+      AWS_SECRET_ACCESS_KEY: foodly-test-secret
+
+volumes:
+  s3_test_data:

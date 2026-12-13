@@ -10,6 +10,9 @@ pub struct RegisterPayload {
     pub name: String,
     pub email: String,
     pub password: String,
+    /// Required when `REGISTRATION_MODE=invite`, ignored otherwise.
+    #[serde(rename = "inviteCode", default)]
+    pub invite_code: Option<String>,
 }
 
 /// POST /api/v1/auth/login request body.

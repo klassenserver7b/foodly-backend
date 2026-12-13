@@ -245,11 +245,7 @@ async fn is_image_still_referenced(
     ))
     .first(conn)
     .await?;
-    if image_exists {
-        return Ok(true);
-    }
-
-    Ok(false)
+    Ok(image_exists)
 }
 
 async fn delete_profile_picture(

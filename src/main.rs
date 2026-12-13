@@ -1,5 +1,6 @@
 use foodly_backend::secrets::bootstrap_secrets;
 use foodly_backend::services::auth::{jwt_secret, password_pepper};
+use foodly_backend::services::invites::RegistrationMode;
 use foodly_backend::{AppState, app, db};
 
 fn main() -> anyhow::Result<()> {
@@ -14,16 +15,17 @@ fn main() -> anyhow::Result<()> {
     // instead of panicking on first request.
     let _ = jwt_secret();
     let _ = password_pepper();
+    let registration_mode = RegistrationMode::from_env();
 
     // Build the multi-threaded runtime only after secrets are resolved.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
 
-    runtime.block_on(run())
+    runtime.block_on(run(registration_mode))
 }
 
-async fn run() -> anyhow::Result<()> {
+async fn run(registration_mode: RegistrationMode) -> anyhow::Result<()> {
     let pool = db::init_pool().await?;
 
     let storage_path_str =
@@ -33,6 +35,7 @@ async fn run() -> anyhow::Result<()> {
     let state = AppState {
         pool,
         image_storage_path,
+        registration_mode,
     };
     let router = app(state);
 

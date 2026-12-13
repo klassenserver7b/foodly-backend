@@ -19,6 +19,9 @@ use serde_json::json;
 pub enum AppError {
     NotFound(String),
     Forbidden,
+    /// 403 with a machine-readable `code` the client branches on
+    /// (e.g. `INVITE_INVALID`), unlike the generic `FORBIDDEN`.
+    ForbiddenWithCode(&'static str, String),
     Unprocessable(String),
     Conflict(String),
     Internal(anyhow::Error),
@@ -34,6 +37,7 @@ impl IntoResponse for AppError {
                 "FORBIDDEN",
                 "Access denied".to_string(),
             ),
+            Self::ForbiddenWithCode(code, msg) => (StatusCode::FORBIDDEN, code, msg),
             Self::Unprocessable(msg) => (StatusCode::UNPROCESSABLE_ENTITY, "UNPROCESSABLE", msg),
             Self::Conflict(msg) => (StatusCode::CONFLICT, "CONFLICT", msg),
             Self::Internal(err) => {

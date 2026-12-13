@@ -65,6 +65,29 @@ To get a local development environment running with mock data, follow these step
    cargo run
    ```
 
+## Production
+
+The production stack (Caddy with HTTPS for `api.<domain>`, backend, Postgres) lives in [`deploy/`](deploy/):
+
+```bash
+cp deploy/.env.prod.example deploy/.env.prod   # fill in domain, DB password, secrets
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
+```
+
+Registration is invite-only by default (`REGISTRATION_MODE=invite`). Create single-use codes and check who used them:
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec backend invite create --count 3 --note "Familie"
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec backend invite list
+```
+
+Locally: `cargo run --bin invite -- create`. The FE accepts links like `https://<domain>/register?code=K7M2QX9PAB`.
+
+Nightly encrypted backups to Cloudflare R2 and the restore procedure: [`deploy/BACKUP.md`](deploy/BACKUP.md).
+
+`GET /api/v1/health` reports whether the API can reach its database. The full VM setup guide is
+`docs/deployment.md` in the frontend repo (P1umPudding/Foodly-FE).
+
 ## License
 
 See the [LICENSE](LICENSE) file for more information.
