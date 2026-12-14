@@ -85,12 +85,7 @@ pub async fn store_image(
         return Err(AppError::Unprocessable("Empty image body".to_string()));
     }
 
-    let ct = infer_content_type(&bytes);
-    if ct == "application/octet-stream" || ct == "image/gif" {
-        return Err(AppError::Unprocessable(
-            "Invalid image format. Only JPEG, PNG, and WEBP are allowed".to_string(),
-        ));
-    }
+    check_upload_format(&bytes)?;
     let hash = storage::hash_bytes(&bytes);
 
     let mut conn = state.pool.get().await?;
@@ -196,7 +191,9 @@ async fn get_image(
         .and_then(|h| h.to_str().ok())
         == Some(&etag_value)
     {
-        return Ok(StatusCode::NOT_MODIFIED.into_response());
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        insert_no_script_headers(response.headers_mut());
+        return Ok(response);
     }
 
     let bytes = storage::read_image(&state.image_storage_path, &image.1)
@@ -212,6 +209,7 @@ async fn get_image(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=31536000, immutable"),
     );
+    insert_no_script_headers(response_headers);
 
     Ok(response)
 }
@@ -297,6 +295,39 @@ async fn delete_image(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Image formats accepted for uploads (`POST /images`, URL import, profile
+/// picture), decided by the magic bytes; the client's `Content-Type` is ignored.
+pub const UPLOAD_TYPES: [&str; 3] = ["image/png", "image/jpeg", "image/webp"];
+
+/// `422` unless the bytes are PNG, JPEG or WEBP (SVG, HTML, GIF, … are refused).
+///
+/// # Errors
+///
+/// [`AppError::Unprocessable`] for any other format.
+pub fn check_upload_format(bytes: &[u8]) -> Result<(), AppError> {
+    if UPLOAD_TYPES.contains(&infer_content_type(bytes)) {
+        Ok(())
+    } else {
+        Err(AppError::Unprocessable(
+            "Invalid image format. Only JPEG, PNG, and WEBP are allowed".to_string(),
+        ))
+    }
+}
+
+/// Headers for user-controlled bytes served from our origin: no MIME sniffing,
+/// and a sandbox without any script or resource loads should a browser still
+/// render the response as a document (e.g. an SVG icon opened directly).
+pub fn insert_no_script_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
 }
 
 #[must_use]

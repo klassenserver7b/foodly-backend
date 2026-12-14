@@ -5,9 +5,7 @@ use crate::services::storage;
 use crate::{AppState, error::AppError};
 use axum::{
     Json, Router,
-    body::Bytes,
     extract::{Path, State},
-    http::StatusCode,
     http::{HeaderValue, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -22,7 +20,8 @@ use crate::schema::{ingredients, tags};
 pub fn tags_router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_tags))
-        .route("/{id}/icon", get(get_tag_icon).put(upload_tag_icon))
+        // Icons are maintained with the `tag-icon` CLI, not over the API.
+        .route("/{id}/icon", get(get_tag_icon))
 }
 
 /// Configures and returns the Axum router for ingredients.
@@ -95,39 +94,7 @@ async fn get_tag_icon(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=86400"),
     );
+    super::images::insert_no_script_headers(headers);
 
     Ok(response)
-}
-
-async fn upload_tag_icon(
-    State(state): State<AppState>,
-    Path(tag_id): Path<String>,
-    bytes: Bytes,
-) -> Result<StatusCode, AppError> {
-    if bytes.is_empty() {
-        return Err(AppError::Unprocessable("Empty body".to_string()));
-    }
-
-    // SVG Validation
-    let prefix = &bytes[..std::cmp::min(bytes.len(), 1024)];
-    if let Ok(s) = std::str::from_utf8(prefix)
-        && !s.contains("<svg")
-    {
-        return Err(AppError::Unprocessable("Invalid SVG format".to_string()));
-    }
-
-    let mut conn = state.pool.get().await?;
-
-    let hash = storage::save_image(&state.image_storage_path, &bytes).await?;
-    let result = diesel::update(tags::table)
-        .filter(tags::id.eq(&tag_id))
-        .set(tags::svg.eq(&hash))
-        .execute(&mut conn)
-        .await?;
-
-    if result == 0 {
-        return Err(AppError::NotFound("Tag not found".to_string()));
-    }
-
-    Ok(StatusCode::NO_CONTENT)
 }

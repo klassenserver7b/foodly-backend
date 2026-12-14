@@ -278,7 +278,7 @@ deserialization rather than silently keeping the old value.
 
 ### `PUT /api/v1/users/me/profile-picture`
 
-Upload or replace the user's profile picture. Body is the raw image binary (`Content-Type: image/jpeg`, `image/png`, or `image/webp`).
+Upload or replace the user's profile picture. Body is the raw image binary (`Content-Type: image/jpeg`, `image/png`, or `image/webp`). Only JPEG, PNG and WEBP are accepted, detected from the magic bytes (the request header is ignored); SVG, HTML and anything else is `422`.
 
 The upload is also registered in the `images` table (`owner_id` = the user), so the picture is retrievable through `GET /api/v1/images/:hash` as well.
 
@@ -1061,7 +1061,7 @@ Images are stored on the server's disk, addressed by content hash. The database 
 
 ### `POST /api/v1/images`
 
-Upload an image. **Requires authentication** (`Authorization: Bearer <token>`). The uploader is recorded as `owner_id`. Body is the raw image binary (`Content-Type: image/jpeg`, `image/png`, or `image/webp`) — not multipart. The format is detected from magic bytes, not the request header. Max body size: 8 MiB.
+Upload an image. **Requires authentication** (`Authorization: Bearer <token>`). The uploader is recorded as `owner_id`. Body is the raw image binary (`Content-Type: image/jpeg`, `image/png`, or `image/webp`) — not multipart. The format is detected from magic bytes, not the request header; SVG, HTML and anything else is `422`. Max body size: 8 MiB.
 
 **Response `201 Created`** for a new image, **`200 OK`** when re-uploading identical
 bytes (the content hash already exists, so the existing row is returned — the upload
@@ -1091,6 +1091,8 @@ Retrieve an image by its content hash. **Public** — no authentication required
 Content-Type: image/jpeg
 ETag: "a3f8c2d1e5..."
 Cache-Control: public, max-age=31536000, immutable
+X-Content-Type-Options: nosniff
+Content-Security-Policy: sandbox; default-src 'none'
 ```
 
 > Because images are content-addressed (hash = filename), they are immutable — aggressive caching is safe.
@@ -1127,22 +1129,15 @@ Retrieve a tag's SVG icon by tag ID. Returns the raw SVG. Only available for tag
 ```
 Content-Type: image/svg+xml
 Cache-Control: public, max-age=86400
+X-Content-Type-Options: nosniff
+Content-Security-Policy: sandbox; default-src 'none'
 ```
 
 **Errors:**
 - `404 Not Found` — tag has no icon.
 
----
-
-### `PUT /api/v1/tags/:id/icon`
-
-Upload a new SVG icon for a tag. The body must be a valid SVG file.
-
-**Response `204 No Content`**
-
-**Errors:**
-- `422 Unprocessable Entity` — empty body or invalid SVG format.
-- `404 Not Found` — tag does not exist.
+> Icons are global, so there is no upload endpoint: the operator sets them with the `tag-icon` CLI (see README).
+> `PUT /tags/:id/icon` answers `405` (`401` without a token).
 
 ---
 

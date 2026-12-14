@@ -83,6 +83,16 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exe
 
 Locally: `cargo run --bin invite -- create`. The FE accepts links like `https://<domain>/register?code=K7M2QX9PAB`.
 
+Tag icons are global and therefore not editable over the API. Set or remove them with the `tag-icon` CLI (the SVG is
+read from stdin with `-`):
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec -T backend tag-icon set Hauptgericht - < hauptgericht.svg
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec backend tag-icon clear Hauptgericht
+```
+
+Locally: `cargo run --bin tag-icon -- set Hauptgericht path/to/icon.svg`.
+
 Nightly encrypted backups to Cloudflare R2 and the restore procedure: [`deploy/BACKUP.md`](deploy/BACKUP.md).
 
 `GET /api/v1/health` reports whether the API can reach its database and which commit is running (`commit`). The full

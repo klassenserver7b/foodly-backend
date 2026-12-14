@@ -3856,3 +3856,170 @@ async fn test_recipe_may_use_own_profile_picture_bytes() {
         "B uploaded the bytes as profile picture"
     );
 }
+
+// ─── Upload types, tag icons, script-blocking headers (Foodly-FE #497) ──
+
+fn assert_no_script_headers(headers: &axum::http::HeaderMap) {
+    assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(
+        headers.get("content-security-policy").unwrap(),
+        "sandbox; default-src 'none'"
+    );
+}
+
+/// SVG and HTML disguised as PNG via the request header.
+fn script_payloads() -> [&'static [u8]; 3] {
+    [
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+        b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>",
+        b"<!DOCTYPE html><html><body><script>alert(1)</script>GIF89a</body></html>",
+    ]
+}
+
+#[tokio::test]
+async fn test_uploads_reject_svg_and_html_despite_content_type() {
+    let app = app(test_state().await);
+    let (token, _) = register_test_user(&app, "U", "up497@example.com", "Password123!").await;
+    for payload in script_payloads() {
+        for uri in ["/api/v1/images", "/api/v1/users/me/profile-picture"] {
+            let method = if uri.ends_with("profile-picture") {
+                "PUT"
+            } else {
+                "POST"
+            };
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header(header::CONTENT_TYPE, "image/png")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{method} {uri} must refuse {}",
+                String::from_utf8_lossy(payload)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_image_response_has_no_script_headers() {
+    let app = app(test_state().await);
+    let (token, _) = register_test_user(&app, "U", "hdr497@example.com", "Password123!").await;
+    let hash = upload_test_image(&app, &token, &test_png(b"497 header check")).await;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/images/{hash}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_no_script_headers(response.headers());
+}
+
+/// PNG magic followed by HTML passes the magic-byte check by design; it is
+/// served as `image/png` with nosniff and a sandbox, so it never runs as HTML.
+#[tokio::test]
+async fn test_png_prefixed_html_is_served_as_inert_png() {
+    let app = app(test_state().await);
+    let (token, _) = register_test_user(&app, "U", "poly497@example.com", "Password123!").await;
+    let hash = upload_test_image(
+        &app,
+        &token,
+        &test_png(b"<html><script>alert(document.cookie)</script></html>"),
+    )
+    .await;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/images/{hash}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/png"
+    );
+    assert_no_script_headers(response.headers());
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/images/{hash}"))
+                .header(header::IF_NONE_MATCH, format!("\"{hash}\""))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_no_script_headers(response.headers());
+}
+
+#[tokio::test]
+async fn test_tag_icon_cannot_be_uploaded_and_is_served_sandboxed() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "U", "tag497@example.com", "Password123!").await;
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"1\"/></svg>";
+    let hash = foodly_backend::services::storage::save_image(&state.image_storage_path, svg)
+        .await
+        .unwrap();
+    {
+        let mut conn = state.pool.get().await.unwrap();
+        conn.batch_execute(&format!(
+            "INSERT INTO tags (id, svg) VALUES ('Test497', '{hash}') \
+             ON CONFLICT (id) DO UPDATE SET svg = EXCLUDED.svg"
+        ))
+        .await
+        .unwrap();
+    }
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/tags/Test497/icon")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "image/svg+xml")
+                .body(Body::from(&b"<svg><script>alert(1)</script></svg>"[..]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/tags/Test497/icon")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_no_script_headers(response.headers());
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], svg, "icon unchanged by the refused PUT");
+}

@@ -142,12 +142,7 @@ async fn update_profile_picture(
         return Err(AppError::Unprocessable("Empty body".to_string()));
     }
 
-    let ct = crate::api::rest::images::infer_content_type(&bytes);
-    if ct == "application/octet-stream" || ct == "image/gif" {
-        return Err(AppError::Unprocessable(
-            "Invalid image format. Only JPEG, PNG, and WEBP are allowed".to_string(),
-        ));
-    }
+    crate::api::rest::images::check_upload_format(&bytes)?;
 
     let hash = storage::hash_bytes(&bytes);
 
