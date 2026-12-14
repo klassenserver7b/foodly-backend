@@ -9,7 +9,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use diesel::prelude::*;
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
 use tower_governor::GovernorLayer;
 use tower_governor::governor::GovernorConfigBuilder;
@@ -17,7 +17,7 @@ use tower_governor::governor::GovernorConfigBuilder;
 use crate::error::AppError;
 use crate::models::image::Image;
 use crate::services::storage;
-use crate::{AppState, RateLimitMode, SecureClientIpKeyExtractor};
+use crate::{AppState, RateLimitMode, SecureClientIpKeyExtractor, governor_error_response};
 
 use crate::schema::{image_uploaders, images, recipe_images, recipes, users};
 
@@ -33,33 +33,54 @@ pub fn public_router() -> Router<AppState> {
 /// delete is restricted to the owner. Rate limited per client IP
 /// (unless `RATE_LIMIT_MODE=disabled`, e.g. in tests).
 pub fn protected_router() -> Router<AppState> {
-    let mode = RateLimitMode::from_env();
-    if mode == RateLimitMode::Disabled {
-        return Router::new()
+    with_upload_rate_limit(
+        Router::new()
             .route(
                 "/",
                 post(upload_image).layer(axum::extract::DefaultBodyLimit::max(MAX_IMAGE_BYTES)),
             )
-            .route("/{hash}", delete(delete_image));
-    }
+            .route("/{hash}", delete(delete_image)),
+        RateLimitMode::from_env(),
+    )
+}
 
+/// The image upload rate limit per client IP (1 upload/min sustained, bursts
+/// of 10) on every route of `router`; a no-op for [`RateLimitMode::Disabled`].
+/// Each call creates its own bucket.
+///
+/// # Panics
+///
+/// Never: the governor configuration is a constant, valid one.
+pub fn with_upload_rate_limit<S>(router: Router<S>, mode: RateLimitMode) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    if mode == RateLimitMode::Disabled {
+        return router;
+    }
     let governor_conf = Arc::new(
         GovernorConfigBuilder::default()
             .per_second(60) // 1 token per 60s = 1 upload/min sustained
-            .burst_size(10) // burst of 10
+            .burst_size(10)
             .key_extractor(SecureClientIpKeyExtractor { mode })
             .finish()
             .unwrap(),
     );
-    let governor_layer = GovernorLayer::new(governor_conf);
+    router.route_layer(GovernorLayer::new(governor_conf).error_handler(governor_error_response))
+}
 
-    Router::new()
-        .route(
-            "/",
-            post(upload_image).layer(axum::extract::DefaultBodyLimit::max(MAX_IMAGE_BYTES)),
-        )
-        .route("/{hash}", delete(delete_image))
-        .route_layer(governor_layer)
+/// Default per-user storage quota when `UPLOAD_QUOTA_MB` is unset or invalid.
+pub const DEFAULT_UPLOAD_QUOTA_MB: u64 = 200;
+
+/// `UPLOAD_QUOTA_MB` (MiB, > 0) in bytes, else [`DEFAULT_UPLOAD_QUOTA_MB`].
+#[must_use]
+pub fn upload_quota_from_env() -> u64 {
+    std::env::var("UPLOAD_QUOTA_MB")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|mb| *mb > 0)
+        .unwrap_or(DEFAULT_UPLOAD_QUOTA_MB)
+        .saturating_mul(1024 * 1024)
 }
 
 async fn upload_image(
@@ -75,7 +96,8 @@ async fn upload_image(
 ///
 /// # Errors
 ///
-/// `422` for an empty body or a format other than JPEG, PNG or WEBP.
+/// `422` for an empty body or a format other than JPEG, PNG or WEBP, `413`
+/// over the user's storage quota (see [`put_image`]).
 pub async fn store_image(
     state: &AppState,
     user_id: i64,
@@ -89,60 +111,18 @@ pub async fn store_image(
     let hash = storage::hash_bytes(&bytes);
 
     let mut conn = state.pool.get().await?;
-
-    // The advisory lock serializes this write/insert with a concurrent
-    // `delete_image` of the same hash. The file is (re)written *after*
-    // acquiring the lock so a delete that removed it just before cannot
-    // leave a live row pointing at a missing file.
-    let hash_for_tx = hash.clone();
     let storage_dir = state.image_storage_path.clone();
-    let body = bytes.clone();
-    let (image, status_code) = conn
+    let quota = state.upload_quota_bytes;
+    let (image, created) = conn
         .transaction::<_, AppError, _>(async move |conn| {
-            crate::db::lock_image_hash(conn, &hash_for_tx).await?;
-            storage::write_image(&storage_dir, &hash_for_tx, &body).await?;
-
-            // Re-uploading identical bytes is idempotent: the existing row is
-            // returned and its owner is kept.
-            let image = diesel::insert_into(images::table)
-                .values((
-                    images::hash.eq(&hash_for_tx),
-                    images::name.eq::<Option<String>>(None),
-                    images::owner_id.eq(user_id),
-                ))
-                .on_conflict(images::hash)
-                .do_nothing()
-                .returning((images::id, images::hash, images::name))
-                .get_result::<(i64, String, Option<String>)>(conn)
-                .await
-                .optional()?;
-
-            let (image, status_code) = if let Some(image) = image {
-                (image, StatusCode::CREATED)
-            } else {
-                // Hash already exists — fetch the existing row, keeping its owner
-                let image = images::table
-                    .filter(images::hash.eq(&hash_for_tx))
-                    .select((images::id, images::hash, images::name))
-                    .first::<(i64, String, Option<String>)>(conn)
-                    .await?;
-                (image, StatusCode::OK)
-            };
-
-            // Uploading the bytes entitles the caller to reference the image
-            // in their recipes, even when someone else uploaded it first.
-            diesel::insert_into(image_uploaders::table)
-                .values((
-                    image_uploaders::image_id.eq(image.0),
-                    image_uploaders::user_id.eq(user_id),
-                ))
-                .on_conflict_do_nothing()
-                .execute(conn)
-                .await?;
-
-            Ok((image, status_code))
+            put_image(conn, &storage_dir, quota, user_id, &hash, &bytes).await
         })
         .await?;
+    let status_code = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
 
     Ok((
         status_code,
@@ -152,6 +132,106 @@ pub async fn store_image(
             name: image.2,
         }),
     ))
+}
+
+/// Stores `bytes` (content hash `hash`) for `user_id`; call it inside a
+/// transaction. Returns the `images` row `(id, hash, name)` and whether it is new.
+///
+/// Re-uploading identical bytes is idempotent: the existing row and its owner
+/// are kept, the caller is only recorded as an uploader. New bytes count
+/// against the owner's quota.
+///
+/// # Errors
+///
+/// `413 QUOTA_EXCEEDED` when new bytes would take the user over `quota` bytes.
+pub async fn put_image(
+    conn: &mut AsyncPgConnection,
+    storage_dir: &std::path::Path,
+    quota: u64,
+    user_id: i64,
+    hash: &str,
+    bytes: &[u8],
+) -> Result<((i64, String, Option<String>), bool), AppError> {
+    // The advisory lock serializes this write/insert with a concurrent
+    // `delete_image` of the same hash. The file is (re)written *after*
+    // acquiring the lock so a delete that removed it just before cannot
+    // leave a live row pointing at a missing file.
+    crate::db::lock_image_hash(conn, hash).await?;
+
+    let existing = images::table
+        .filter(images::hash.eq(hash))
+        .select((images::id, images::hash, images::name))
+        .first::<(i64, String, Option<String>)>(conn)
+        .await
+        .optional()?;
+    if existing.is_none() {
+        check_quota(conn, quota, user_id, bytes.len()).await?;
+    }
+
+    storage::write_image(storage_dir, hash, bytes).await?;
+
+    let (image, created) = if let Some(image) = existing {
+        (image, false)
+    } else {
+        let image = diesel::insert_into(images::table)
+            .values((
+                images::hash.eq(hash),
+                images::name.eq::<Option<String>>(None),
+                images::owner_id.eq(user_id),
+                images::size_bytes.eq(i64::try_from(bytes.len()).unwrap_or(i64::MAX)),
+            ))
+            .returning((images::id, images::hash, images::name))
+            .get_result::<(i64, String, Option<String>)>(conn)
+            .await?;
+        (image, true)
+    };
+
+    // Uploading the bytes entitles the caller to reference the image in their
+    // recipes, even when someone else uploaded it first.
+    diesel::insert_into(image_uploaders::table)
+        .values((
+            image_uploaders::image_id.eq(image.0),
+            image_uploaders::user_id.eq(user_id),
+        ))
+        .on_conflict_do_nothing()
+        .execute(conn)
+        .await?;
+
+    Ok((image, created))
+}
+
+/// `413` when `new_bytes` more would exceed the user's quota. Takes a per-user
+/// lock so parallel uploads cannot both pass the check.
+async fn check_quota(
+    conn: &mut AsyncPgConnection,
+    quota: u64,
+    user_id: i64,
+    new_bytes: usize,
+) -> Result<(), AppError> {
+    // Two-key form: a separate key space from the single-key hash locks.
+    diesel::sql_query("SELECT pg_advisory_xact_lock(499, hashtext($1::text))")
+        .bind::<diesel::sql_types::BigInt, _>(user_id)
+        .execute(conn)
+        .await?;
+    let used: i64 = images::table
+        .filter(images::owner_id.eq(user_id))
+        .select(diesel::dsl::sql::<diesel::sql_types::BigInt>(
+            "COALESCE(SUM(size_bytes), 0)::BIGINT",
+        ))
+        .first(conn)
+        .await?;
+    let used = u64::try_from(used).unwrap_or(0);
+    if used.saturating_add(new_bytes as u64) > quota {
+        return Err(AppError::Coded(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "QUOTA_EXCEEDED",
+            format!(
+                "Storage quota of {} MiB exceeded; delete images to free space",
+                quota / (1024 * 1024)
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// A valid image hash: exactly 64 lowercase hex characters (SHA-256).

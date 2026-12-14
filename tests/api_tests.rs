@@ -106,6 +106,7 @@ async fn test_state_with_mode(registration_mode: RegistrationMode) -> AppState {
         image_storage_path: PathBuf::from("/tmp"),
         registration_mode,
         fetch_policy: foodly_backend::services::fetch::FetchPolicy::default(),
+        upload_quota_bytes: 200 * 1024 * 1024,
     }
 }
 
@@ -156,6 +157,7 @@ async fn test_health_503_without_database() {
         image_storage_path: PathBuf::from("/tmp"),
         registration_mode: RegistrationMode::Open,
         fetch_policy: foodly_backend::services::fetch::FetchPolicy::default(),
+        upload_quota_bytes: 200 * 1024 * 1024,
     });
 
     let response = app
@@ -4022,4 +4024,251 @@ async fn test_tag_icon_cannot_be_uploaded_and_is_served_sandboxed() {
     assert_no_script_headers(response.headers());
     let body = response.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&body[..], svg, "icon unchanged by the refused PUT");
+}
+
+// ─── Upload rate limit, storage quota, profile-picture cleanup (#499) ──
+
+/// `PUT /users/me/profile-picture` as `token` with `bytes`.
+async fn put_profile_picture(app: &axum::Router, token: &str, bytes: Vec<u8>) -> StatusCode {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/users/me/profile-picture")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "image/png")
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn image_status(app: &axum::Router, hash: &str) -> StatusCode {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/images/{hash}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+fn image_file_exists(state: &AppState, hash: &str) -> bool {
+    foodly_backend::services::storage::get_image_path(&state.image_storage_path, hash)
+        .unwrap()
+        .exists()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    foodly_backend::services::storage::hash_bytes(bytes)
+}
+
+#[tokio::test]
+async fn test_profile_picture_upload_is_rate_limited() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "U", "rate499@example.com", "Password123!").await;
+    let user_id = me_id(&app, &token).await;
+
+    // The full app runs with RATE_LIMIT_MODE=disabled in tests (oneshot has
+    // no peer address), so mount the users router with the direct mode and
+    // supply peer address and user id like the server and auth middleware do.
+    let users = foodly_backend::api::rest::users::router_with_rate_limit(
+        foodly_backend::RateLimitMode::Direct,
+    )
+    .with_state(state);
+    let peer: std::net::SocketAddr = "203.0.113.7:4000".parse().unwrap();
+    let mut statuses = Vec::new();
+    for i in 0..11 {
+        let mut request = Request::builder()
+            .method("PUT")
+            .uri("/me/profile-picture")
+            .header(header::CONTENT_TYPE, "image/png")
+            .body(Body::from(test_png(format!("499 rate {i}").as_bytes())))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        request.extensions_mut().insert(user_id);
+        statuses.push(users.clone().oneshot(request).await.unwrap().status());
+    }
+    assert!(
+        statuses[..10].iter().all(|s| *s == StatusCode::OK),
+        "burst of 10 allowed: {statuses:?}"
+    );
+    assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn test_upload_quota_returns_413() {
+    let mut state = test_state().await;
+    state.upload_quota_bytes = 100;
+    let app = app(state);
+    let (token, _) = register_test_user(&app, "U", "quota499@example.com", "Password123!").await;
+    let first = test_png(&[b'a'; 60]);
+    upload_test_image(&app, &token, &first).await;
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/images")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "image/png")
+                .body(Body::from(test_png(&[b'b'; 60])))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["error"]["code"], "QUOTA_EXCEEDED");
+
+    assert_eq!(
+        put_profile_picture(&app, &token, test_png(&[b'c'; 60])).await,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    // Known bytes take no new space.
+    assert_eq!(
+        put_profile_picture(&app, &token, first).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn test_replaced_profile_picture_is_deleted_unless_used() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "U", "pp499@example.com", "Password123!").await;
+
+    let old = test_png(b"499 old profile picture");
+    let old_hash = sha256_hex(&old);
+    assert_eq!(put_profile_picture(&app, &token, old).await, StatusCode::OK);
+    assert!(image_file_exists(&state, &old_hash));
+    assert_eq!(
+        put_profile_picture(&app, &token, test_png(b"499 new profile picture")).await,
+        StatusCode::OK
+    );
+    assert!(!image_file_exists(&state, &old_hash), "old file removed");
+    assert_eq!(image_status(&app, &old_hash).await, StatusCode::NOT_FOUND);
+
+    // A picture that is also a recipe's main image stays.
+    let shared = test_png(b"499 profile picture also used in a recipe");
+    let shared_hash = sha256_hex(&shared);
+    let shared_id = upload_image_id(&app, &token, &shared).await;
+    let (status, _) = send_recipe_with_images(&app, &token, None, Some(shared_id), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        put_profile_picture(&app, &token, shared).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_profile_picture(&app, &token, test_png(b"499 newest profile picture")).await,
+        StatusCode::OK
+    );
+    assert!(image_file_exists(&state, &shared_hash), "shared file kept");
+    assert_eq!(image_status(&app, &shared_hash).await, StatusCode::OK);
+
+    // Deleting the picture cleans up too.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/v1/users/me/profile-picture")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(!image_file_exists(
+        &state,
+        &sha256_hex(&test_png(b"499 newest profile picture"))
+    ));
+}
+
+#[tokio::test]
+async fn test_profile_picture_shared_with_other_user_is_kept() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token_a, _) = register_test_user(&app, "A", "pp499a@example.com", "Password123!").await;
+    let (token_b, _) = register_test_user(&app, "B", "pp499b@example.com", "Password123!").await;
+    let bytes = test_png(b"499 same picture for two users");
+    let hash = sha256_hex(&bytes);
+    assert_eq!(
+        put_profile_picture(&app, &token_a, bytes.clone()).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_profile_picture(&app, &token_b, bytes).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_profile_picture(&app, &token_a, test_png(b"499 A moves on")).await,
+        StatusCode::OK
+    );
+    assert!(image_file_exists(&state, &hash), "B still uses it");
+    assert_eq!(image_status(&app, &hash).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_old_profile_picture_kept_when_in_gallery_or_uploaded_by_others() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token_a, _) = register_test_user(&app, "A", "pp499g1@example.com", "Password123!").await;
+    let (token_b, _) = register_test_user(&app, "B", "pp499g2@example.com", "Password123!").await;
+
+    let gallery = test_png(b"499 picture also in a recipe gallery");
+    let gallery_id = upload_image_id(&app, &token_a, &gallery).await;
+    let (status, _) = send_recipe_with_images(&app, &token_a, None, None, &[gallery_id]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        put_profile_picture(&app, &token_a, gallery.clone()).await,
+        StatusCode::OK
+    );
+
+    let co_uploaded = test_png(b"499 picture B uploaded as well");
+    assert_eq!(
+        put_profile_picture(&app, &token_a, co_uploaded.clone()).await,
+        StatusCode::OK
+    );
+    assert!(
+        image_file_exists(&state, &sha256_hex(&gallery)),
+        "gallery image kept"
+    );
+    upload_image_id(&app, &token_b, &co_uploaded).await;
+
+    assert_eq!(
+        put_profile_picture(&app, &token_a, test_png(b"499 A final picture")).await,
+        StatusCode::OK
+    );
+    let hash = sha256_hex(&co_uploaded);
+    assert!(image_file_exists(&state, &hash), "B uploaded it too");
+    assert_eq!(image_status(&app, &hash).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_profile_picture_swap_works_at_quota() {
+    let mut state = test_state().await;
+    state.upload_quota_bytes = 100;
+    let app = app(state);
+    let (token, _) = register_test_user(&app, "U", "swap499@example.com", "Password123!").await;
+    assert_eq!(
+        put_profile_picture(&app, &token, test_png(&[b'a'; 80])).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_profile_picture(&app, &token, test_png(&[b'b'; 80])).await,
+        StatusCode::OK,
+        "the old picture's bytes are freed by the swap"
+    );
 }

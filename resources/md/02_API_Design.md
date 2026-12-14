@@ -281,6 +281,10 @@ deserialization rather than silently keeping the old value.
 Upload or replace the user's profile picture. Body is the raw image binary (`Content-Type: image/jpeg`, `image/png`, or `image/webp`). Only JPEG, PNG and WEBP are accepted, detected from the magic bytes (the request header is ignored); SVG, HTML and anything else is `422`.
 
 The upload is also registered in the `images` table (`owner_id` = the user), so the picture is retrievable through `GET /api/v1/images/:hash` as well.
+It counts against the storage quota (the bytes of a previous picture that will be deleted count as free, so a swap
+works at the quota) and is rate limited like `POST /images`. The previous picture (image row and file)
+is deleted unless it is still in use: another user's profile picture, a recipe image, or an image someone else owns or
+uploaded too.
 
 **Response `200 OK`:**
 ```json
@@ -289,11 +293,16 @@ The upload is also registered in the `images` table (`owner_id` = the user), so 
 }
 ```
 
+**Errors:**
+- `413 QUOTA_EXCEEDED` — storage quota exceeded (see `POST /images`).
+- `422 Unprocessable Entity` — empty body, or unsupported format.
+- `429 TOO_MANY_REQUESTS` — upload rate limit.
+
 ---
 
 ### `DELETE /api/v1/users/me/profile-picture`
 
-Remove the user's profile picture.
+Remove the user's profile picture. The image is deleted under the same rules as when it is replaced.
 
 **Response `204 No Content`**
 
@@ -1076,7 +1085,10 @@ is idempotent; the owner stays, but the caller is recorded as an uploader and ma
 
 **Errors:**
 - `401 Unauthorized` — missing or invalid access token.
+- `413 QUOTA_EXCEEDED` — the new bytes would take the caller's images (owned, incl. profile picture) over the
+  storage quota (`UPLOAD_QUOTA_MB`, default 200). Re-uploading known bytes takes no space and is always accepted.
 - `422 Unprocessable Entity` — empty body, or unsupported format (only JPEG, PNG, WEBP).
+- `429 TOO_MANY_REQUESTS` — more than 10 uploads in a burst / 1 per minute sustained per client IP.
 
 ---
 
@@ -1275,6 +1287,7 @@ server → client (event):    { type: string, payload?: unknown }   // no id
 | `TRUSTED_PROXIES`       | *(empty)*                   | Comma-separated proxy IPs/CIDRs trusted in `proxy` mode.                    |
 | `CORS_ALLOWED_ORIGINS`  | `http://localhost:5173`     | Comma-separated allowed browser origins.                                    |
 | `IMAGE_STORAGE_PATH`    | *(app default)*             | Root directory for content-addressed image files.                           |
+| `UPLOAD_QUOTA_MB`       | `200`                       | Storage per user for owned images (MiB, > 0); above it uploads get `413`.    |
 | `DATABASE_URL`          | *(required)*                | PostgreSQL connection string.                                               |
 | `IMPORT_ALLOW_PRIVATE_IPS` | *(empty)*                | Comma-separated IPs the URL import may fetch although non-public (tests only). |
 

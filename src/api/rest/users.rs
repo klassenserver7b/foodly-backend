@@ -7,8 +7,9 @@ use axum::{
     routing::{get, put},
 };
 
+use crate::api::rest::images::{MAX_IMAGE_BYTES, with_upload_rate_limit};
 use crate::{
-    AppState,
+    AppState, RateLimitMode,
     error::AppError,
     models::user::{
         ProfilePictureResponse, User, UserBulkQuery, UserPutPayload, UserSearchItem,
@@ -19,17 +20,29 @@ use crate::{
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
-use crate::schema::{image_uploaders, images, recipe_ingredients, recipes, sections, users};
+use crate::schema::{
+    image_uploaders, images, recipe_images, recipe_ingredients, recipes, sections, users,
+};
 
 pub fn router() -> Router<AppState> {
-    Router::new()
-        .route("/me", get(get_me).patch(patch_me).put(put_me))
-        .route(
+    router_with_rate_limit(RateLimitMode::from_env())
+}
+
+/// [`router`] with an explicit rate-limit mode for the profile-picture
+/// upload, which is throttled like `POST /images`.
+pub fn router_with_rate_limit(mode: RateLimitMode) -> Router<AppState> {
+    let profile_picture = with_upload_rate_limit(
+        Router::new().route(
             "/me/profile-picture",
             put(update_profile_picture)
-                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_IMAGE_BYTES))
                 .delete(delete_profile_picture),
-        )
+        ),
+        mode,
+    );
+    Router::new()
+        .route("/me", get(get_me).patch(patch_me).put(put_me))
+        .merge(profile_picture)
         .route("/me/units", get(my_units))
         .route("/", get(bulk_get_users))
         .route("/search", get(search_users))
@@ -153,43 +166,36 @@ async fn update_profile_picture(
     // pointer must not diverge.
     let new_hash = hash.clone();
     let storage_dir = state.image_storage_path.clone();
-    let body = bytes.clone();
+    let quota = state.upload_quota_bytes;
     conn.transaction::<_, AppError, _>(async move |conn| {
-        // Serialize with every other mutation of the same hash. The bytes are
-        // (re)written after the lock so a concurrent delete cannot leave the
-        // new row pointing at a removed file.
-        crate::db::lock_image_hash(conn, &new_hash).await?;
-        storage::write_image(&storage_dir, &new_hash, &body).await?;
-
-        // Re-uploading identical bytes is idempotent: keep the existing row
-        // (and its owner) just like `upload_image` does.
-        diesel::insert_into(images::table)
-            .values((
-                images::hash.eq(&new_hash),
-                images::name.eq::<Option<String>>(None),
-                images::owner_id.eq(user_id),
-            ))
-            .on_conflict(images::hash)
-            .do_nothing()
-            .execute(conn)
-            .await?;
-        // As in `store_image`: the uploader may use the image in recipes.
-        diesel::insert_into(image_uploaders::table)
-            .values(
-                images::table
-                    .filter(images::hash.eq(&new_hash))
-                    .select((images::id, user_id.into_sql::<diesel::sql_types::BigInt>())),
-            )
-            .into_columns((image_uploaders::image_id, image_uploaders::user_id))
-            .on_conflict_do_nothing()
-            .execute(conn)
-            .await?;
-
         let old_hash: Option<String> = users::table
             .filter(users::id.eq(user_id))
             .select(users::profile_picture)
             .first::<Option<String>>(conn)
             .await?;
+
+        // Swapping the picture must work at the quota: the old one's bytes
+        // count as free if they are going away. An estimate without locks
+        // (the old hash is locked only later); should the picture get used
+        // meanwhile, the user ends up at most one picture over the quota.
+        let freed = match &old_hash {
+            Some(old) if *old != new_hash => {
+                match classify_old_picture(conn, old, user_id, false).await? {
+                    Release::Row { size, .. } => u64::try_from(size).unwrap_or(0),
+                    Release::InUse | Release::FileOnly => 0,
+                }
+            }
+            _ => 0,
+        };
+        crate::api::rest::images::put_image(
+            conn,
+            &storage_dir,
+            quota.saturating_add(freed),
+            user_id,
+            &new_hash,
+            &bytes,
+        )
+        .await?;
 
         diesel::update(users::table)
             .filter(users::id.eq(user_id))
@@ -197,16 +203,13 @@ async fn update_profile_picture(
             .execute(conn)
             .await?;
 
-        // Only remove the old file if nothing still references it. The
-        // reference check and the unlink run under the old hash's lock so a
-        // concurrent upload cannot re-create the row before the file goes.
+        // The reference check and the unlink run under the old hash's lock so
+        // a concurrent upload cannot re-create the row before the file goes.
         if let Some(old_hash) = old_hash
             && old_hash != new_hash
         {
             crate::db::lock_image_hash(conn, &old_hash).await?;
-            if !is_image_still_referenced(conn, &old_hash, user_id).await? {
-                let _ = storage::delete_image(&storage_dir, &old_hash).await;
-            }
+            release_profile_picture(conn, &storage_dir, &old_hash, user_id).await?;
         }
 
         Ok(())
@@ -218,41 +221,96 @@ async fn update_profile_picture(
     }))
 }
 
-/// Check whether the image file for `hash` is still referenced by anyone:
-/// - as another user's profile picture
-/// - by a row in `images` (which `GET /images/:hash` serves, and which recipe
-///   images/main images point at)
-/// - as a recipe gallery image (`recipe_images.image_id` → `images.id`)
-/// - as a recipe main image (`recipes.main_image_id` → `images.id`)
-///
-/// If true, the file must not be deleted from disk.
-async fn is_image_still_referenced(
+/// What [`release_profile_picture`] would do with a picture `user_id` stops using.
+enum Release {
+    /// Another user's profile picture, a recipe image, or someone else's (or
+    /// someone else also uploaded it): keep everything.
+    InUse,
+    /// No `images` row (legacy): only the file goes.
+    FileOnly,
+    /// The user's own unused image: row and file go, `size` bytes are freed.
+    Row { id: i64, size: i64 },
+}
+
+/// Decides whether the picture `hash` can go once `user_id` stops using it.
+/// `lock_row` takes the image row `FOR UPDATE` (as `delete_image` does), so a
+/// concurrent recipe save cannot attach it between this check and the delete;
+/// only use it while holding the hash's lock, to keep the lock order.
+async fn classify_old_picture(
     conn: &mut AsyncPgConnection,
     hash: &str,
-    exclude_user_id: i64,
-) -> Result<bool, AppError> {
-    // Another user still uses this hash as their profile picture
-    let profile_used: bool = diesel::select(diesel::dsl::exists(
+    user_id: i64,
+    lock_row: bool,
+) -> Result<Release, AppError> {
+    let other_profile: bool = diesel::select(diesel::dsl::exists(
         users::table
-            .filter(users::id.ne(exclude_user_id))
+            .filter(users::id.ne(user_id))
             .filter(users::profile_picture.eq(hash)),
     ))
     .first(conn)
     .await?;
-    if profile_used {
-        return Ok(true);
+    if other_profile {
+        return Ok(Release::InUse);
     }
 
-    // An `images` row is itself a live reference: the file stays reachable via
-    // `GET /images/:hash`, and recipe gallery/main image links point at this
-    // row (`ON DELETE` on `recipe_images.image_id` is CASCADE). Deleting the
-    // file here would leave the row unreadable.
-    let image_exists: bool = diesel::select(diesel::dsl::exists(
-        images::table.filter(images::hash.eq(hash)),
-    ))
+    let query = images::table.filter(images::hash.eq(hash)).select((
+        images::id,
+        images::owner_id,
+        images::size_bytes,
+    ));
+    let image = if lock_row {
+        query
+            .for_update()
+            .first::<(i64, Option<i64>, i64)>(conn)
+            .await
+    } else {
+        query.first::<(i64, Option<i64>, i64)>(conn).await
+    }
+    .optional()?;
+    let Some((image_id, owner_id, size)) = image else {
+        return Ok(Release::FileOnly);
+    };
+    if owner_id != Some(user_id) {
+        return Ok(Release::InUse);
+    }
+    let in_use: bool = diesel::select(
+        diesel::dsl::exists(recipe_images::table.filter(recipe_images::image_id.eq(image_id)))
+            .or(diesel::dsl::exists(
+                recipes::table.filter(recipes::main_image_id.eq(image_id)),
+            ))
+            .or(diesel::dsl::exists(
+                image_uploaders::table
+                    .filter(image_uploaders::image_id.eq(image_id))
+                    .filter(image_uploaders::user_id.ne(user_id)),
+            )),
+    )
     .first(conn)
     .await?;
-    Ok(image_exists)
+    Ok(if in_use {
+        Release::InUse
+    } else {
+        Release::Row { id: image_id, size }
+    })
+}
+
+/// Removes a profile picture `user_id` no longer uses (its `images` row and
+/// file) unless it is still in use (see [`Release`]). Call it under the
+/// hash's lock.
+async fn release_profile_picture(
+    conn: &mut AsyncPgConnection,
+    storage_dir: &std::path::Path,
+    hash: &str,
+    user_id: i64,
+) -> Result<(), AppError> {
+    match classify_old_picture(conn, hash, user_id, true).await? {
+        Release::InUse => return Ok(()),
+        Release::FileOnly => {}
+        Release::Row { id, .. } => {
+            diesel::delete(images::table.find(id)).execute(conn).await?;
+        }
+    }
+    let _ = storage::delete_image(storage_dir, hash).await;
+    Ok(())
 }
 
 async fn delete_profile_picture(
@@ -295,11 +353,7 @@ async fn delete_profile_picture(
             .execute(conn)
             .await?;
 
-        // Delete the file from disk only if nothing still references it,
-        // while the lock is still held.
-        if !is_image_still_referenced(conn, &current_hash, user_id).await? {
-            let _ = storage::delete_image(&storage_dir, &current_hash).await;
-        }
+        release_profile_picture(conn, &storage_dir, &current_hash, user_id).await?;
 
         Ok(())
     })

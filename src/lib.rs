@@ -234,6 +234,8 @@ pub struct AppState {
     pub image_storage_path: std::path::PathBuf,
     pub registration_mode: services::invites::RegistrationMode,
     pub fetch_policy: services::fetch::FetchPolicy,
+    /// Bytes a user may store in images they own (`UPLOAD_QUOTA_MB`).
+    pub upload_quota_bytes: u64,
 }
 
 /// The rate limiter's errors in the standard envelope (`429

@@ -31,6 +31,7 @@ diesel::table! {
         hash -> Text,
         name -> Nullable<Text>,
         owner_id -> Nullable<BigInt>,
+        size_bytes -> BigInt,
     }
 }
 

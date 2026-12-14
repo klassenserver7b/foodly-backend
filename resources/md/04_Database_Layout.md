@@ -101,7 +101,8 @@ CREATE TABLE images (
     id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     hash     TEXT NOT NULL UNIQUE,   -- content hash = filename on disk
     name     TEXT,                   -- optional display name
-    owner_id BIGINT REFERENCES users(id)  -- uploader; NULL for legacy/system images
+    owner_id BIGINT REFERENCES users(id),  -- uploader; NULL for legacy/system images
+    size_bytes BIGINT NOT NULL DEFAULT 0   -- for the per-user quota; 0 for images before 012
 );
 
 CREATE INDEX idx_images_owner_id ON images(owner_id);
