@@ -21,6 +21,9 @@ use crate::{AppState, RateLimitMode, SecureClientIpKeyExtractor};
 
 use crate::schema::{images, recipe_images, recipes, users};
 
+/// Largest accepted image body (upload and URL import).
+pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Public routes: anyone can view an image by hash (no auth required).
 pub fn public_router() -> Router<AppState> {
     Router::new().route("/{hash}", get(get_image))
@@ -35,7 +38,7 @@ pub fn protected_router() -> Router<AppState> {
         return Router::new()
             .route(
                 "/",
-                post(upload_image).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+                post(upload_image).layer(axum::extract::DefaultBodyLimit::max(MAX_IMAGE_BYTES)),
             )
             .route("/{hash}", delete(delete_image));
     }
@@ -53,7 +56,7 @@ pub fn protected_router() -> Router<AppState> {
     Router::new()
         .route(
             "/",
-            post(upload_image).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+            post(upload_image).layer(axum::extract::DefaultBodyLimit::max(MAX_IMAGE_BYTES)),
         )
         .route("/{hash}", delete(delete_image))
         .route_layer(governor_layer)
@@ -62,6 +65,20 @@ pub fn protected_router() -> Router<AppState> {
 async fn upload_image(
     State(state): State<AppState>,
     Extension(user_id): Extension<i64>,
+    bytes: Bytes,
+) -> Result<(StatusCode, Json<Image>), AppError> {
+    store_image(&state, user_id, bytes).await
+}
+
+/// Validates and stores image bytes for `user_id`, as `POST /images` does:
+/// `201` for a new image, `200` with the existing row for known bytes.
+///
+/// # Errors
+///
+/// `422` for an empty body or a format other than JPEG, PNG or WEBP.
+pub async fn store_image(
+    state: &AppState,
+    user_id: i64,
     bytes: Bytes,
 ) -> Result<(StatusCode, Json<Image>), AppError> {
     if bytes.is_empty() {
@@ -74,7 +91,6 @@ async fn upload_image(
             "Invalid image format. Only JPEG, PNG, and WEBP are allowed".to_string(),
         ));
     }
-
     let hash = storage::hash_bytes(&bytes);
 
     let mut conn = state.pool.get().await?;

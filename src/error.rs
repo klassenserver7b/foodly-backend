@@ -23,6 +23,9 @@ pub enum AppError {
     /// (e.g. `INVITE_INVALID`), unlike the generic `FORBIDDEN`.
     ForbiddenWithCode(&'static str, String),
     Unprocessable(String),
+    /// Any status with a machine-readable `code` the client branches on
+    /// (e.g. `IMPORT_BLOCKED`).
+    Coded(StatusCode, &'static str, String),
     Conflict(String),
     Internal(anyhow::Error),
     Unauthorized(String),
@@ -39,6 +42,7 @@ impl IntoResponse for AppError {
             ),
             Self::ForbiddenWithCode(code, msg) => (StatusCode::FORBIDDEN, code, msg),
             Self::Unprocessable(msg) => (StatusCode::UNPROCESSABLE_ENTITY, "UNPROCESSABLE", msg),
+            Self::Coded(status, code, msg) => (status, code, msg),
             Self::Conflict(msg) => (StatusCode::CONFLICT, "CONFLICT", msg),
             Self::Internal(err) => {
                 eprintln!("Internal error: {err:?}");

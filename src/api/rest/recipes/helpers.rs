@@ -290,6 +290,46 @@ pub(super) async fn replace_recipe_sections(
     Ok(())
 }
 
+/// Read access as for `GET /recipes/{id}`: 404 when the recipe does not exist,
+/// 403 unless the user is owner, editor or viewer. Returns the owner id.
+pub(super) async fn check_can_read(
+    r_id: i64,
+    u_id: i64,
+    conn: &mut AsyncPgConnection,
+) -> Result<i64, AppError> {
+    let owner_id: i64 = recipes::table
+        .filter(recipes::id.eq(r_id))
+        .select(recipes::owner_id)
+        .first(conn)
+        .await
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("Recipe not found".into()))?;
+
+    if owner_id == u_id {
+        return Ok(owner_id);
+    }
+
+    let is_shared: bool = diesel::select(
+        diesel::dsl::exists(
+            recipe_editors::table
+                .filter(recipe_editors::recipe_id.eq(r_id))
+                .filter(recipe_editors::user_id.eq(u_id)),
+        )
+        .or(diesel::dsl::exists(
+            recipe_viewers::table
+                .filter(recipe_viewers::recipe_id.eq(r_id))
+                .filter(recipe_viewers::user_id.eq(u_id)),
+        )),
+    )
+    .first(conn)
+    .await?;
+
+    if !is_shared {
+        return Err(AppError::Forbidden);
+    }
+    Ok(owner_id)
+}
+
 pub(super) async fn check_can_edit(
     r_id: i64,
     u_id: i64,

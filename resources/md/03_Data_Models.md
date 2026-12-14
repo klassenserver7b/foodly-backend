@@ -144,6 +144,24 @@ the `name` (so the frontend can render without fetching the catalog).
 > Never exposed as a standalone wire type. The frontend sees ratings as `recipe.rating[]` (`{ user, rating }`) and
 > writes its own via `PUT`/`DELETE /recipes/:id/ratings/me`. Ratings do not touch the recipe's `updatedAt`.
 
+### Note
+
+| Field       | Type                | Notes                                                    |
+|-------------|---------------------|----------------------------------------------------------|
+| `text`      | `string`            | Private to the user; `""` when there is no note.         |
+| `updatedAt` | `timestamp \| null` | `null` when there is no note.                            |
+
+> Stored per (recipe, user) in `recipe_notes`; only the caller's own note is ever returned.
+
+### Comment
+
+| Field       | Type        | Notes                              |
+|-------------|-------------|------------------------------------|
+| `id`        | `int`       | Server-assigned.                   |
+| `user`      | `UserId`    | Author.                            |
+| `text`      | `string`    | 1–2000 characters, trimmed.        |
+| `createdAt` | `timestamp` | Comments are never edited.         |
+
 ### Image
 
 | Field  | Type             | Notes                                           |
@@ -205,6 +223,10 @@ needs to render — the `hash` for the serve URL and the display `name` — and 
 | Manage editors/viewers | ✅     | ❌      | ❌      | ❌     |
 | Rate recipe            | ✅     | ✅      | ✅      | ❌     |
 | Copy recipe            | ✅     | ✅      | ✅      | ❌     |
+| Own private note       | ✅     | ✅      | ✅      | ❌     |
+| Read / write comments  | ✅     | ✅      | ✅      | ❌     |
+| Delete any comment     | ✅     | ❌      | ❌      | ❌     |
+| Delete own comment     | ✅     | ✅      | ✅      | ❌     |
 
 ---
 

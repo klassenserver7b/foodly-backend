@@ -233,6 +233,55 @@ pub struct AppState {
     pub pool: DbPool,
     pub image_storage_path: std::path::PathBuf,
     pub registration_mode: services::invites::RegistrationMode,
+    pub fetch_policy: services::fetch::FetchPolicy,
+}
+
+/// The rate limiter's errors in the standard envelope (`429
+/// TOO_MANY_REQUESTS` with the wait time), shared by every governor layer.
+#[must_use]
+pub fn governor_error_response(e: GovernorError) -> Response {
+    use serde_json::json;
+    let (status, code, message) = match &e {
+        GovernorError::TooManyRequests { wait_time, .. } => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "TOO_MANY_REQUESTS",
+            format!("rate limit exceeded, retry in {wait_time}s"),
+        ),
+        GovernorError::UnableToExtractKey => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_SERVER_ERROR",
+            "unable to extract rate limit key".to_string(),
+        ),
+        GovernorError::Other { code, msg, .. } => (
+            *code,
+            "INTERNAL_SERVER_ERROR",
+            msg.clone().unwrap_or_else(|| "unknown error".to_string()),
+        ),
+    };
+    let body = json!({
+        "error": {
+            "code": code,
+            "message": message
+        }
+    });
+    (status, axum::Json(body)).into_response()
+}
+
+/// Rate-limiting key for authenticated routes: the user id that
+/// [`auth_middleware`] put into the request extensions, so the limit holds
+/// per account regardless of the client IP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserKeyExtractor;
+
+impl KeyExtractor for UserKeyExtractor {
+    type Key = i64;
+
+    fn extract<T>(&self, req: &Request<T>) -> Result<Self::Key, GovernorError> {
+        req.extensions()
+            .get::<i64>()
+            .copied()
+            .ok_or(GovernorError::UnableToExtractKey)
+    }
 }
 
 /// Validates the JWT from the Authorization header and inserts the
@@ -296,33 +345,7 @@ pub fn app(state: AppState) -> Router {
                 .unwrap(),
         );
         let mut layer = GovernorLayer::new(governor_conf);
-        layer = layer.error_handler(|e: GovernorError| {
-            use serde_json::json;
-            let (status, code, message) = match &e {
-                GovernorError::TooManyRequests { wait_time, .. } => (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "TOO_MANY_REQUESTS",
-                    format!("rate limit exceeded, retry in {wait_time}s"),
-                ),
-                GovernorError::UnableToExtractKey => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "INTERNAL_SERVER_ERROR",
-                    "unable to extract rate limit key".to_string(),
-                ),
-                GovernorError::Other { code, msg, .. } => (
-                    *code,
-                    "INTERNAL_SERVER_ERROR",
-                    msg.clone().unwrap_or_else(|| "unknown error".to_string()),
-                ),
-            };
-            let body = json!({
-                "error": {
-                    "code": code,
-                    "message": message
-                }
-            });
-            (status, axum::Json(body)).into_response()
-        });
+        layer = layer.error_handler(governor_error_response);
         api::rest::auth::public_router().layer(layer)
     } else {
         api::rest::auth::public_router()

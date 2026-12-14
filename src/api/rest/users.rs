@@ -19,7 +19,7 @@ use crate::{
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
-use crate::schema::{images, users};
+use crate::schema::{images, recipe_ingredients, recipes, sections, users};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -30,6 +30,7 @@ pub fn router() -> Router<AppState> {
                 .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))
                 .delete(delete_profile_picture),
         )
+        .route("/me/units", get(my_units))
         .route("/", get(bulk_get_users))
         .route("/search", get(search_users))
 }
@@ -299,6 +300,56 @@ async fn delete_profile_picture(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(serde::Serialize)]
+struct UnitsResponse {
+    data: Vec<String>,
+}
+
+/// Distinct non-blank ingredient units from the recipes the user owns (not
+/// shared ones), trimmed and sorted case-insensitively; case is kept, only
+/// exact duplicates are dropped.
+async fn my_units(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<i64>,
+) -> Result<Json<UnitsResponse>, AppError> {
+    let mut conn = state.pool.get().await?;
+
+    let owned_sections = sections::table
+        .filter(
+            sections::recipe_id.eq_any(
+                recipes::table
+                    .filter(recipes::owner_id.eq(user_id))
+                    .select(recipes::id),
+            ),
+        )
+        .select(sections::id);
+
+    let units: Vec<Option<String>> = recipe_ingredients::table
+        .filter(recipe_ingredients::section_id.eq_any(owned_sections))
+        .filter(recipe_ingredients::unit.is_not_null())
+        .select(recipe_ingredients::unit)
+        .distinct()
+        .load(&mut conn)
+        .await?;
+
+    // Trimmed: units are stored as typed, so "g" and "g " would look like a
+    // duplicate in the client.
+    let mut data: Vec<String> = units
+        .into_iter()
+        .flatten()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .collect();
+    data.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    data.dedup();
+
+    Ok(Json(UnitsResponse { data }))
 }
 
 async fn search_users(

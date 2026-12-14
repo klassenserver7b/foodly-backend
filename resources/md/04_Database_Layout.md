@@ -279,6 +279,37 @@ CREATE TABLE user_ratings (
 
 ---
 
+### `recipe_notes`
+
+```sql
+CREATE TABLE recipe_notes (
+    recipe_id  BIGINT      NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+    user_id    BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    text       TEXT        NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (recipe_id, user_id)
+);
+```
+
+> One private note per user and recipe. An empty note is deleted, not stored.
+
+---
+
+### `recipe_comments`
+
+```sql
+CREATE TABLE recipe_comments (
+    id         BIGINT      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    recipe_id  BIGINT      NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+    user_id    BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    text       TEXT        NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX recipe_comments_recipe_created_idx ON recipe_comments (recipe_id, created_at, id);
+```
+
+---
+
 ### `user_categories`
 
 ```sql

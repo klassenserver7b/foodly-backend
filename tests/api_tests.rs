@@ -105,6 +105,7 @@ async fn test_state_with_mode(registration_mode: RegistrationMode) -> AppState {
         pool: test_pool().await,
         image_storage_path: PathBuf::from("/tmp"),
         registration_mode,
+        fetch_policy: foodly_backend::services::fetch::FetchPolicy::default(),
     }
 }
 
@@ -143,6 +144,7 @@ async fn test_health_503_without_database() {
         pool,
         image_storage_path: PathBuf::from("/tmp"),
         registration_mode: RegistrationMode::Open,
+        fetch_policy: foodly_backend::services::fetch::FetchPolicy::default(),
     });
 
     let response = app
@@ -2414,5 +2416,670 @@ mod search_ratings_nutrition {
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
+
+/// Foodly-FE #477: private notes, comments and the user's own units.
+mod notes_comments_units {
+    use super::*;
+
+    async fn send(
+        app: &axum::Router,
+        method: &str,
+        uri: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        let body = body.map_or_else(Body::empty, |json| {
+            Body::from(serde_json::to_vec(&json).unwrap())
+        });
+        let response = app
+            .clone()
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, json)
+    }
+
+    /// Owner, a viewer, a second viewer and an outsider on one recipe.
+    struct Fixture {
+        state: AppState,
+        app: axum::Router,
+        owner: String,
+        viewer: String,
+        viewer2: String,
+        outsider: String,
+        recipe_id: i64,
+    }
+
+    async fn fixture() -> Fixture {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) =
+            register_test_user(&app, "Owner", "owner@example.com", "password123").await;
+        let (viewer, _) =
+            register_test_user(&app, "Viewer", "viewer@example.com", "password123").await;
+        let (viewer2, _) =
+            register_test_user(&app, "Viewer2", "viewer2@example.com", "password123").await;
+        let (outsider, _) =
+            register_test_user(&app, "Outsider", "outsider@example.com", "password123").await;
+        let recipe_id = create_test_recipe(&app, &owner, "Shared")
+            .await
+            .get("id")
+            .and_then(Value::as_i64)
+            .unwrap();
+        for token in [&viewer, &viewer2] {
+            let id = me_id(&app, token).await;
+            add_recipe_member(&state, "recipe_viewers", recipe_id, id).await;
+        }
+        Fixture {
+            state,
+            app,
+            owner,
+            viewer,
+            viewer2,
+            outsider,
+            recipe_id,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_note_lifecycle_and_privacy() {
+        let f = fixture().await;
+        let uri = format!("/api/v1/recipes/{}/notes/me", f.recipe_id);
+        let updated_before =
+            get_recipe_json(&f.app, &f.owner, f.recipe_id).await["updatedAt"].clone();
+
+        let (status, empty) = send(&f.app, "GET", &uri, &f.owner, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(empty, serde_json::json!({ "text": "", "updatedAt": null }));
+
+        let (status, note) = send(
+            &f.app,
+            "PUT",
+            &uri,
+            &f.owner,
+            Some(serde_json::json!({ "text": "  mehr Salz  " })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(note["text"], "mehr Salz");
+        assert!(note["updatedAt"].is_string());
+
+        let (_, note) = send(
+            &f.app,
+            "PUT",
+            &uri,
+            &f.owner,
+            Some(serde_json::json!({ "text": "weniger Salz" })),
+        )
+        .await;
+        assert_eq!(note["text"], "weniger Salz");
+        let (_, note) = send(&f.app, "GET", &uri, &f.owner, None).await;
+        assert_eq!(note["text"], "weniger Salz");
+
+        // A note is private: the viewer sees (and writes) only their own.
+        let (status, other) = send(&f.app, "GET", &uri, &f.viewer, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(other["text"], "");
+        send(
+            &f.app,
+            "PUT",
+            &uri,
+            &f.viewer,
+            Some(serde_json::json!({ "text": "meins" })),
+        )
+        .await;
+        let (_, note) = send(&f.app, "GET", &uri, &f.owner, None).await;
+        assert_eq!(note["text"], "weniger Salz");
+
+        // Notes do not touch the recipe's updatedAt.
+        assert_eq!(
+            get_recipe_json(&f.app, &f.owner, f.recipe_id).await["updatedAt"],
+            updated_before
+        );
+
+        let (status, cleared) = send(
+            &f.app,
+            "PUT",
+            &uri,
+            &f.owner,
+            Some(serde_json::json!({ "text": "   " })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            cleared,
+            serde_json::json!({ "text": "", "updatedAt": null })
+        );
+        let (_, note) = send(&f.app, "GET", &uri, &f.owner, None).await;
+        assert_eq!(note["updatedAt"], Value::Null);
+
+        let (status, _) = send(&f.app, "GET", &uri, &f.outsider, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            &f.app,
+            "PUT",
+            &uri,
+            &f.outsider,
+            Some(serde_json::json!({ "text": "x" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            &f.app,
+            "GET",
+            "/api/v1/recipes/999999/notes/me",
+            &f.owner,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = send(
+            &f.app,
+            "PUT",
+            &uri,
+            &f.owner,
+            Some(serde_json::json!({ "text": "ä".repeat(5001) })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = send(
+            &f.app,
+            "PUT",
+            &uri,
+            &f.owner,
+            Some(serde_json::json!({ "text": "ä".repeat(5000) })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_comments_pagination_permissions_and_cascade() {
+        let f = fixture().await;
+        let uri = format!("/api/v1/recipes/{}/comments", f.recipe_id);
+
+        // A viewer may write; 25 comments span two pages of 20.
+        let mut ids = Vec::new();
+        for i in 0..25 {
+            let token = if i % 2 == 0 { &f.viewer } else { &f.owner };
+            let (status, c) = send(
+                &f.app,
+                "POST",
+                &uri,
+                token,
+                Some(serde_json::json!({ "text": format!(" c{i} ") })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+            assert_eq!(c["text"], format!("c{i}"));
+            assert!(c["createdAt"].is_string());
+            ids.push(c["id"].as_i64().unwrap());
+        }
+        let viewer_id = me_id(&f.app, &f.viewer).await;
+
+        let (status, first) = send(&f.app, "GET", &uri, &f.viewer2, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(first["data"].as_array().unwrap().len(), 20);
+        assert_eq!(first["data"][0]["text"], "c0");
+        assert_eq!(first["data"][0]["user"], viewer_id);
+        assert_eq!(first["cursor"], "2");
+        let (_, second) = send(&f.app, "GET", &format!("{uri}?page=2"), &f.viewer2, None).await;
+        let texts: Vec<&str> = second["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["c20", "c21", "c22", "c23", "c24"]);
+        assert_eq!(second["cursor"], Value::Null);
+        let (_, small) = send(
+            &f.app,
+            "GET",
+            &format!("{uri}?limit=5&page=5"),
+            &f.owner,
+            None,
+        )
+        .await;
+        assert_eq!(small["data"].as_array().unwrap().len(), 5);
+        assert_eq!(small["cursor"], Value::Null);
+
+        for text in [String::new(), "   ".to_string(), "x".repeat(2001)] {
+            let (status, _) = send(
+                &f.app,
+                "POST",
+                &uri,
+                &f.viewer,
+                Some(serde_json::json!({ "text": text })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let (status, _) = send(
+            &f.app,
+            "POST",
+            &uri,
+            &f.viewer,
+            Some(serde_json::json!({ "text": "x".repeat(2000) })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let (status, _) = send(&f.app, "GET", &uri, &f.outsider, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            &f.app,
+            "POST",
+            &uri,
+            &f.outsider,
+            Some(serde_json::json!({ "text": "hi" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // ids[0] is the viewer's: another viewer may not delete it, the author and the owner may.
+        let (status, _) = send(
+            &f.app,
+            "DELETE",
+            &format!("{uri}/{}", ids[0]),
+            &f.viewer2,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            &f.app,
+            "DELETE",
+            &format!("{uri}/{}", ids[0]),
+            &f.viewer,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = send(
+            &f.app,
+            "DELETE",
+            &format!("{uri}/{}", ids[2]),
+            &f.owner,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = send(
+            &f.app,
+            "DELETE",
+            &format!("{uri}/{}", ids[0]),
+            &f.owner,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // A comment id from another recipe is a 404 on this one.
+        let other = create_test_recipe(&f.app, &f.owner, "Other").await["id"]
+            .as_i64()
+            .unwrap();
+        let (status, _) = send(
+            &f.app,
+            "DELETE",
+            &format!("/api/v1/recipes/{other}/comments/{}", ids[1]),
+            &f.owner,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Deleting the recipe removes its comments and notes.
+        send(
+            &f.app,
+            "PUT",
+            &format!("/api/v1/recipes/{}/notes/me", f.recipe_id),
+            &f.viewer,
+            Some(serde_json::json!({ "text": "n" })),
+        )
+        .await;
+        let (status, _) = send(
+            &f.app,
+            "DELETE",
+            &format!("/api/v1/recipes/{}", f.recipe_id),
+            &f.owner,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let mut conn = f.state.pool.get().await.unwrap();
+        let counts: Vec<(i64, i64)> = diesel_async::RunQueryDsl::load(
+            diesel::sql_query(format!(
+                "SELECT (SELECT count(*) FROM recipe_comments WHERE recipe_id = {0}) AS c, \
+                 (SELECT count(*) FROM recipe_notes WHERE recipe_id = {0}) AS n",
+                f.recipe_id
+            ))
+            .into_boxed::<diesel::pg::Pg>(),
+            &mut conn,
+        )
+        .await
+        .map(|rows: Vec<CountRow>| rows.into_iter().map(|r| (r.c, r.n)).collect())
+        .unwrap();
+        assert_eq!(counts, [(0, 0)]);
+    }
+
+    #[derive(diesel::QueryableByName)]
+    struct CountRow {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        c: i64,
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        n: i64,
+    }
+
+    async fn create_recipe_with_units(
+        app: &axum::Router,
+        token: &str,
+        units: &[Option<&str>],
+    ) -> i64 {
+        let ingredients: Vec<Value> = units
+            .iter()
+            .map(|u| serde_json::json!({ "ingredient": null, "text": "x", "amount": "1", "amountPrefix": null, "unit": u }))
+            .collect();
+        let payload = serde_json::json!({
+            "name": "Units", "tags": [], "source": null, "time": null, "workMinutes": null,
+            "overallMinutes": null, "sizeNumber": null, "sizeText": null, "notes": [],
+            "mainImage": null, "images": [],
+            "sections": [{ "name": null, "ingredients": ingredients, "steps": [] }]
+        });
+        let (status, recipe) = send(app, "POST", "/api/v1/recipes", token, Some(payload)).await;
+        assert_eq!(status, StatusCode::OK);
+        recipe["id"].as_i64().unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_my_units_only_own_recipes_distinct_sorted() {
+        let f = fixture().await;
+        create_recipe_with_units(
+            &f.app,
+            &f.owner,
+            &[Some("g"), Some("EL"), None, Some(""), Some("  ")],
+        )
+        .await;
+        create_recipe_with_units(&f.app, &f.owner, &[Some("g "), Some("Prise"), Some("el")]).await;
+        // A recipe shared *with* the owner must not contribute.
+        let foreign = create_recipe_with_units(&f.app, &f.viewer, &[Some("Bund")]).await;
+        let owner_id = me_id(&f.app, &f.owner).await;
+        add_recipe_member(&f.state, "recipe_editors", foreign, owner_id).await;
+
+        let (status, units) = send(&f.app, "GET", "/api/v1/users/me/units", &f.owner, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            units,
+            serde_json::json!({ "data": ["EL", "el", "g", "Prise"] })
+        );
+
+        let (_, units) = send(&f.app, "GET", "/api/v1/users/me/units", &f.outsider, None).await;
+        assert_eq!(units, serde_json::json!({ "data": [] }));
+    }
+}
+
+/// Foodly-FE #477: page and image fetch for the URL import, against a local
+/// test server (allowed via the policy's allowlist; every other private
+/// address stays blocked).
+mod url_import {
+    use super::*;
+    use axum::response::{IntoResponse, Redirect};
+    use axum::routing::get;
+    use foodly_backend::services::fetch::FetchPolicy;
+
+    const PAGE: &str = "<html><head><script type=\"application/ld+json\">{}</script></head></html>";
+
+    async fn start_target() -> String {
+        let big = "x".repeat(5 * 1024 * 1024 + 1);
+        let target = axum::Router::new()
+            .route(
+                "/recipe",
+                get(|| async { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], PAGE) }),
+            )
+            .route("/hop", get(|| async { Redirect::temporary("/recipe") }))
+            .route("/loop", get(|| async { Redirect::temporary("/loop") }))
+            .route(
+                "/chain/{n}",
+                get(
+                    |axum::extract::Path(n): axum::extract::Path<u32>| async move {
+                        if n == 0 {
+                            Redirect::temporary("/recipe")
+                        } else {
+                            Redirect::temporary(&format!("/chain/{}", n - 1))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/to-ftp",
+                get(|| async { Redirect::temporary("ftp://example.com/x") }),
+            )
+            .route(
+                "/huge.png",
+                get(|| async {
+                    let mut bytes = test_png(b"");
+                    bytes.resize(8 * 1024 * 1024 + 1, 0);
+                    ([(header::CONTENT_TYPE, "image/png")], bytes)
+                }),
+            )
+            .route(
+                "/to-metadata",
+                get(|| async { Redirect::temporary("http://169.254.169.254/latest/meta-data") }),
+            )
+            .route(
+                "/to-private",
+                get(|| async { Redirect::temporary("http://10.0.0.1/") }),
+            )
+            .route(
+                "/big",
+                get(move || async move { ([(header::CONTENT_TYPE, "text/html")], big) }),
+            )
+            .route(
+                "/text",
+                get(|| async { ([(header::CONTENT_TYPE, "text/plain")], "hi") }),
+            )
+            .route(
+                "/missing",
+                get(|| async { StatusCode::NOT_FOUND.into_response() }),
+            )
+            .route(
+                "/image.png",
+                get(|| async { ([(header::CONTENT_TYPE, "image/png")], test_png(b"import")) }),
+            )
+            .route(
+                "/fake.png",
+                get(|| async { ([(header::CONTENT_TYPE, "image/png")], "<html></html>") }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, target).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    async fn setup(allow_local: bool) -> (axum::Router, String) {
+        let mut state = test_state().await;
+        if allow_local {
+            state.fetch_policy = FetchPolicy {
+                allowed_private: vec!["127.0.0.1".parse().unwrap()].into(),
+            };
+        }
+        let app = app(state);
+        let (token, _) =
+            register_test_user(&app, "Importer", "import@example.com", "password123").await;
+        (app, token)
+    }
+
+    async fn post_import(
+        app: &axum::Router,
+        token: &str,
+        kind: &str,
+        url: &str,
+    ) -> (StatusCode, Value) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/import/{kind}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "url": url }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn code(body: &Value) -> &str {
+        body["error"]["code"].as_str().unwrap_or("")
+    }
+
+    #[tokio::test]
+    async fn test_import_page_fetches_html_and_follows_redirects() {
+        let base = start_target().await;
+        let (app, token) = setup(true).await;
+
+        let (status, body) = post_import(&app, &token, "page", &format!("{base}/recipe")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["html"], PAGE);
+        assert_eq!(body["url"], format!("{base}/recipe"));
+
+        let (status, body) = post_import(&app, &token, "page", &format!("{base}/hop")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["url"], format!("{base}/recipe"));
+
+        // /chain/4 → … → /chain/0 → /recipe: exactly 5 redirects still pass, 6 fail.
+        let (status, _) = post_import(&app, &token, "page", &format!("{base}/chain/4")).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = post_import(&app, &token, "page", &format!("{base}/chain/5")).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(code(&body), "IMPORT_FETCH_FAILED");
+    }
+
+    #[tokio::test]
+    async fn test_import_page_blocks_private_addresses_and_redirects_to_them() {
+        let base = start_target().await;
+        let (app, token) = setup(true).await;
+        for url in [
+            "http://10.0.0.1/".to_string(),
+            "http://169.254.169.254/latest/meta-data".to_string(),
+            "http://[::1]/".to_string(),
+            format!("{base}/to-metadata"),
+            format!("{base}/to-private"),
+        ] {
+            let (status, body) = post_import(&app, &token, "page", &url).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{url}");
+            assert_eq!(code(&body), "IMPORT_BLOCKED", "{url}");
+        }
+
+        // Without the allowlist, loopback is blocked as well (the default), also
+        // behind a host name that resolves to it.
+        let (app, token) = setup(false).await;
+        let port = base.rsplit(':').next().unwrap();
+        for url in [
+            "http://127.0.0.1/".to_string(),
+            format!("{base}/recipe"),
+            format!("http://localhost:{port}/recipe"),
+        ] {
+            let (status, body) = post_import(&app, &token, "page", &url).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{url}");
+            assert_eq!(code(&body), "IMPORT_BLOCKED", "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_import_page_errors() {
+        let base = start_target().await;
+        let (app, token) = setup(true).await;
+
+        for url in ["ftp://example.com/x", "not a url", "file:///etc/passwd"] {
+            let (status, body) = post_import(&app, &token, "page", url).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{url}");
+            assert_eq!(code(&body), "IMPORT_URL_INVALID", "{url}");
+        }
+
+        let (status, body) = post_import(&app, &token, "page", &format!("{base}/to-ftp")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(code(&body), "IMPORT_URL_INVALID");
+
+        let (status, body) = post_import(&app, &token, "page", &format!("{base}/big")).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(code(&body), "IMPORT_TOO_LARGE");
+
+        for path in ["/missing", "/loop"] {
+            let (status, body) = post_import(&app, &token, "page", &format!("{base}{path}")).await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}");
+            assert_eq!(code(&body), "IMPORT_FETCH_FAILED", "{path}");
+        }
+
+        let (status, body) = post_import(&app, &token, "page", &format!("{base}/text")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(code(&body), "IMPORT_WRONG_TYPE");
+    }
+
+    #[tokio::test]
+    async fn test_import_image_stores_image_like_upload() {
+        let base = start_target().await;
+        let (app, token) = setup(true).await;
+
+        let (status, body) = post_import(&app, &token, "image", &format!("{base}/image.png")).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(body["id"].as_i64().is_some());
+        assert_eq!(body["hash"].as_str().unwrap().len(), 64);
+        assert_eq!(body["name"], Value::Null);
+        // Same bytes again: the existing image, like a repeated upload.
+        let (status, again) =
+            post_import(&app, &token, "image", &format!("{base}/image.png")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again["hash"], body["hash"]);
+
+        let (status, body) = post_import(&app, &token, "image", &format!("{base}/huge.png")).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(code(&body), "IMPORT_TOO_LARGE");
+
+        let (status, _) = post_import(&app, &token, "image", &format!("{base}/fake.png")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, body) = post_import(&app, &token, "image", &format!("{base}/recipe")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(code(&body), "IMPORT_WRONG_TYPE");
+        let (status, body) = post_import(&app, &token, "image", "http://10.0.0.1/a.png").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(code(&body), "IMPORT_BLOCKED");
+    }
+
+    #[tokio::test]
+    async fn test_import_requires_auth() {
+        let (app, _) = setup(true).await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/import/page")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"url":"https://example.com"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }

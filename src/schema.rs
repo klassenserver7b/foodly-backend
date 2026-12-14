@@ -125,6 +125,25 @@ diesel::table! {
 }
 
 diesel::table! {
+    recipe_notes (recipe_id, user_id) {
+        recipe_id -> BigInt,
+        user_id -> BigInt,
+        text -> Text,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    recipe_comments (id) {
+        id -> BigInt,
+        recipe_id -> BigInt,
+        user_id -> BigInt,
+        text -> Text,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     user_categories (id) {
         id -> BigInt,
         user_id -> BigInt,
@@ -208,6 +227,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     recipe_viewers,
     recipe_tags,
     recipe_images,
+    recipe_notes,
+    recipe_comments,
     user_ratings,
     user_categories,
     user_category_recipes,

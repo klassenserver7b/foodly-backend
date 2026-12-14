@@ -296,6 +296,18 @@ Remove the user's profile picture.
 
 ---
 
+### `GET /api/v1/users/me/units`
+
+All distinct, non-blank ingredient `unit` values from recipes the caller **owns** (shared recipes do not count),
+trimmed and sorted case-insensitively. Case is kept; only exact duplicates are removed.
+
+**Response `200 OK`:**
+```json
+{ "data": ["EL", "g", "Prise"] }
+```
+
+---
+
 ## User Search (for invitations)
 
 ### `GET /api/v1/users/search`
@@ -701,6 +713,69 @@ Remove the current user's rating from a recipe. Requires at least `viewer` acces
 
 ---
 
+## Recipe Notes
+
+A private note per user and recipe. Needs read access to the recipe (owner, editor or viewer): `404` when the recipe
+does not exist, `403` otherwise, as for `GET /recipes/:id`. Writing a note does not change the recipe's `updatedAt`.
+
+### `GET /api/v1/recipes/:id/notes/me`
+
+**Response `200 OK`:**
+```json
+{ "text": "Mehr Salz", "updatedAt": "2026-12-14T10:00:00+00:00" }
+```
+
+Without a note: `{ "text": "", "updatedAt": null }`.
+
+---
+
+### `PUT /api/v1/recipes/:id/notes/me`
+
+**Request:** `{ "text": "Mehr Salz" }`
+
+The text is trimmed, max. 5000 characters (`422`). An empty text deletes the note and answers
+`{ "text": "", "updatedAt": null }`.
+
+**Response `200 OK`:** same shape as `GET`.
+
+---
+
+## Recipe Comments
+
+Everyone with access to the recipe (owner, editors, viewers) reads and writes comments. The author and the recipe
+owner may delete a comment; comments cannot be edited. No access → `403`, unknown recipe → `404`.
+
+### `GET /api/v1/recipes/:id/comments?page=1&limit=20`
+
+Oldest first, paginated like the other lists.
+
+**Response `200 OK`:**
+```json
+{
+  "data": [
+    { "id": 12, "user": 3, "text": "Sehr lecker!", "createdAt": "2026-12-14T10:00:00+00:00" }
+  ],
+  "cursor": null
+}
+```
+
+---
+
+### `POST /api/v1/recipes/:id/comments`
+
+**Request:** `{ "text": "Sehr lecker!" }` — trimmed, 1–2000 characters (`422`).
+
+**Response `201 Created`:** the comment (shape as above).
+
+---
+
+### `DELETE /api/v1/recipes/:id/comments/:commentId`
+
+**Response `204 No Content`.** `403` unless the caller is the author or the recipe owner; `404` when the comment does
+not belong to this recipe.
+
+---
+
 ## User Categories
 
 Categories are **per-user** — each user has their own set. The authenticated user can only access their own categories.
@@ -1037,6 +1112,48 @@ Upload a new SVG icon for a tag. The body must be a valid SVG file.
 
 ---
 
+## URL Import
+
+The server only **fetches** foreign content; the client parses the page itself (`schema.org/Recipe`). Both endpoints
+require authentication and are rate limited per user (10 per minute, burst 10; `429 TOO_MANY_REQUESTS` in the
+standard envelope; off when `RATE_LIMIT_MODE=disabled`).
+
+Fetch rules (both endpoints): only `http`/`https`. Private, loopback, link-local, carrier-grade-NAT, multicast and
+other non-public addresses are refused — checked for the first URL and **after every redirect**, after DNS
+resolution, and again by the HTTP client's own resolver (so a name that resolves differently on the second lookup
+cannot reach an internal address). Max. 5 redirects, 10 s for the whole download, no system proxy.
+`IMPORT_ALLOW_PRIVATE_IPS` exempts single addresses (tests only; empty by default).
+
+Errors (standard envelope):
+
+| Status | `code`                | When                                                               |
+|--------|-----------------------|--------------------------------------------------------------------|
+| `422`  | `IMPORT_URL_INVALID`  | Not an absolute `http(s)` URL (also as a redirect target)          |
+| `422`  | `IMPORT_BLOCKED`      | The address (or a redirect target) is not public                   |
+| `422`  | `IMPORT_WRONG_TYPE`   | Page: not `text/html`. Image: `Content-Type` clearly not an image  |
+| `502`  | `IMPORT_FETCH_FAILED` | No answer, non-2xx status, too many redirects or timeout           |
+| `413`  | `IMPORT_TOO_LARGE`    | Page over 5 MiB, image over 8 MiB                                  |
+
+### `POST /api/v1/import/page`
+
+**Request:** `{ "url": "https://example.com/rezept" }`
+
+**Response `200 OK`:** `{ "url": "https://example.com/rezept/", "html": "<!doctype html>…" }` — `url` is the address
+after redirects. The body is decoded as UTF-8 unless the `Content-Type` (or, without a charset there, a
+`<meta charset>` in the first 2 KiB) names a Latin-1 / windows-1252 charset.
+
+---
+
+### `POST /api/v1/import/image`
+
+**Request:** `{ "url": "https://example.com/bild.jpg" }`
+
+Downloads the image under the rules above and stores it exactly like `POST /images` (owner = caller; only JPEG, PNG,
+WEBP by magic bytes, otherwise `422 UNPROCESSABLE`). **Response** `201 Created` / `200 OK` with `{ "id", "hash",
+"name" }`, as for `POST /images`.
+
+---
+
 ## Offline Sync
 
 For the initial phase, offline backlog processing is handled via a REST endpoint. WebSockets (WSS) will be introduced in a later phase for live editing.
@@ -1130,6 +1247,7 @@ server → client (event):    { type: string, payload?: unknown }   // no id
 | `CORS_ALLOWED_ORIGINS`  | `http://localhost:5173`     | Comma-separated allowed browser origins.                                    |
 | `IMAGE_STORAGE_PATH`    | *(app default)*             | Root directory for content-addressed image files.                           |
 | `DATABASE_URL`          | *(required)*                | PostgreSQL connection string.                                               |
+| `IMPORT_ALLOW_PRIVATE_IPS` | *(empty)*                | Comma-separated IPs the URL import may fetch although non-public (tests only). |
 
 ### Rate limiting topology (`RATE_LIMIT_MODE`)
 
@@ -1219,6 +1337,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/users/me`                    | yes  | Replace own profile (name + email required)      |
 | `PUT`    | `/api/v1/users/me/profile-picture`    | yes  | Upload/replace profile picture                   |
 | `DELETE` | `/api/v1/users/me/profile-picture`    | yes  | Remove profile picture                           |
+| `GET`    | `/api/v1/users/me/units`              | yes  | Distinct units from own recipes                  |
 | `GET`    | `/api/v1/users/search?q=...`          | yes  | Search users by name (invite dropdown)           |
 | `GET`    | `/api/v1/users?ids=2,3,5`             | yes  | Bulk user lookup (id → name/picture)             |
 | `GET`    | `/api/v1/recipes`                     | yes  | List recipes (preview, paginated)                |
@@ -1232,6 +1351,11 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/recipes/:id/viewers`         | yes  | Set viewer list                                  |
 | `PUT`    | `/api/v1/recipes/:id/ratings/me`      | yes  | Set own rating                                   |
 | `DELETE` | `/api/v1/recipes/:id/ratings/me`      | yes  | Remove own rating                                |
+| `GET`    | `/api/v1/recipes/:id/notes/me`        | yes  | Own private note                                 |
+| `PUT`    | `/api/v1/recipes/:id/notes/me`        | yes  | Set own note (empty text deletes it)             |
+| `GET`    | `/api/v1/recipes/:id/comments`        | yes  | List comments (oldest first, paginated)          |
+| `POST`   | `/api/v1/recipes/:id/comments`        | yes  | Add comment                                      |
+| `DELETE` | `/api/v1/recipes/:id/comments/:cid`   | yes  | Delete comment (author or recipe owner)          |
 | `GET`    | `/api/v1/categories`                  | yes  | List own categories                              |
 | `POST`   | `/api/v1/categories`                  | yes  | Create category                                  |
 | `PUT`    | `/api/v1/categories/:id`              | yes  | Update category metadata                         |
@@ -1248,4 +1372,6 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `POST`   | `/api/v1/images`                      | yes  | Upload image (records owner)                     |
 | `GET`    | `/api/v1/images/:hash`                | no   | Get image by hash (public, cacheable)            |
 | `DELETE` | `/api/v1/images/:hash`                | yes  | Delete image (owner only; non-owner 404)         |
+| `POST`   | `/api/v1/import/page`                 | yes  | Fetch a foreign page for the URL import          |
+| `POST`   | `/api/v1/import/image`                | yes  | Fetch and store a foreign image (like upload)    |
 | `POST`   | `/api/v1/sync`                        | yes  | Submit offline change backlog                    |

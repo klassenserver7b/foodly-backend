@@ -5,6 +5,7 @@ pub mod catalogs;
 pub mod categories;
 pub mod health;
 pub mod images;
+pub mod import;
 pub mod recipes;
 pub mod users;
 
@@ -15,4 +16,5 @@ pub fn router() -> Router<crate::AppState> {
         .nest("/ingredients", catalogs::ingredients_router())
         .nest("/categories", categories::router())
         .nest("/users", users::router())
+        .nest("/import", import::router())
 }

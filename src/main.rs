@@ -36,6 +36,7 @@ async fn run(registration_mode: RegistrationMode) -> anyhow::Result<()> {
         pool,
         image_storage_path,
         registration_mode,
+        fetch_policy: foodly_backend::services::fetch::FetchPolicy::from_env(),
     };
     let router = app(state);
 

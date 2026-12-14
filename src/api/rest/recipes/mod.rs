@@ -2,7 +2,9 @@
 //!
 //! Provides handlers for listing, creating, reading, updating, deleting,
 //! and copying recipes using PostgreSQL via `diesel-async`.
+mod comments;
 mod helpers;
+mod notes;
 
 use crate::models::recipe::{
     CreateRecipe, ImageRef, Order, Recipe, RecipeAccessRights, RecipeFilters, RecipePreview,
@@ -12,7 +14,7 @@ use crate::{AppState, error::AppError};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use diesel::prelude::*;
 use diesel::result::OptionalExtension;
@@ -61,6 +63,18 @@ pub fn router() -> Router<AppState> {
         .route(
             "/{id}/ratings/me",
             axum::routing::put(set_my_rating).delete(delete_my_rating),
+        )
+        .route(
+            "/{id}/notes/me",
+            get(notes::get_my_note).put(notes::put_my_note),
+        )
+        .route(
+            "/{id}/comments",
+            get(comments::list_comments).post(comments::add_comment),
+        )
+        .route(
+            "/{id}/comments/{comment_id}",
+            delete(comments::delete_comment),
         )
 }
 
