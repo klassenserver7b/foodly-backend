@@ -192,14 +192,23 @@ Exchange a valid refresh token for a new access/refresh token pair.
 }
 ```
 
+Every login/register starts a **token family**; each refresh marks the presented token as used and
+issues its successor in the same family. A family lives at most **90 days** from the login (no
+token is issued beyond that), after which a new login is required. Used tokens stay stored until
+the family expires so that a replay can be recognised: if a used token comes back **more than 10 s**
+after it was used, the whole family is revoked (also its newest token) and the call gets `401`.
+Within 10 s (two tabs refreshing at once) the replay only gets `401`.
+
 **Errors:**
-- `401 Unauthorized` — refresh token expired or revoked.
+- `401 Unauthorized` — refresh token unknown, expired, already used, or its family revoked or older
+  than 90 days.
 
 ---
 
 ### `POST /api/v1/auth/logout`
 
-Revoke a refresh token. Requires authentication (Bearer access token).
+Revoke a refresh token and its whole family (the session it belongs to; a used token of the family
+works too). Requires authentication (Bearer access token).
 
 **Request:**
 ```json
@@ -256,9 +265,9 @@ Name and email are trimmed. `name`: 1–60 characters. `email`: at most 254 char
 form `local@domain.tld`.
 
 **Changing the email** (any textual change of the stored value) requires `currentPassword`. On
-success every refresh token of the user is revoked except `refreshToken`, the caller's own, if
-sent; without it all sessions end. `currentPassword` and `refreshToken` are ignored when the email
-stays the same.
+success every refresh token of the user is revoked except the session (token family) of
+`refreshToken`, the caller's own current token, if sent; without it all sessions end. `currentPassword` and `refreshToken` are ignored when the
+email stays the same.
 
 `PATCH` and `PUT /users/me` together are rate limited per user (burst 5, then one every 30 s;
 `429 TOO_MANY_REQUESTS`), so the password check cannot be used to guess passwords.

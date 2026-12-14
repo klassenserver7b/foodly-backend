@@ -139,6 +139,25 @@ pub fn generate_refresh_token() -> String {
     hex::encode(bytes)
 }
 
+/// Absolute lifetime of a refresh-token family (one login): after this a new
+/// login is required, however often the token was rotated.
+pub const REFRESH_FAMILY_MAX_DAYS: i64 = 90;
+
+/// A used refresh token replayed within this window is answered with 401 but
+/// does not revoke its family: two tabs refreshing at the same moment is not
+/// theft.
+pub const REFRESH_REUSE_GRACE_SECS: i64 = 10;
+
+/// Random id of a refresh-token family (16 bytes, hex-encoded).
+#[must_use]
+pub fn generate_family_id() -> String {
+    let mut bytes = [0u8; 16];
+    if SysRng.try_fill_bytes(&mut bytes).is_err() {
+        rng().fill(&mut bytes);
+    }
+    hex::encode(bytes)
+}
+
 /// Hash a refresh token with SHA-256 for storage.
 #[must_use]
 pub fn hash_token(token: &str) -> String {

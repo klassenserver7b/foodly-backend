@@ -54,12 +54,19 @@ CREATE TABLE refresh_tokens (
     id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id    BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash TEXT        NOT NULL UNIQUE,  -- hash of the refresh token (never store raw)
-    expires_at TIMESTAMPTZ NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    expires_at TIMESTAMPTZ NOT NULL,              -- min(created_at + REFRESH_TOKEN_EXPIRY_DAYS, family_expires_at)
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    family_id  TEXT        NOT NULL,              -- one per login; rotations stay in the family (013)
+    family_expires_at TIMESTAMPTZ NOT NULL,       -- login + 90 days, absolute
+    used_at    TIMESTAMPTZ                        -- set on rotation; used rows kept for reuse detection
 );
 
 CREATE INDEX idx_refresh_tokens_user ON refresh_tokens(user_id);
+CREATE INDEX idx_refresh_tokens_family ON refresh_tokens(family_id);
 ```
+
+> Replaying a used token more than 10 s after its rotation deletes the whole family. Rows of expired
+> families are removed on the user's next login.
 
 > **Unused today:** `ws_tickets` is created by `001_users_and_auth.sql` and mapped in `schema.rs`, but no code path
 > reads or writes it yet — it was sketched for short-lived WebSocket auth. Revisit when the WS layer lands.

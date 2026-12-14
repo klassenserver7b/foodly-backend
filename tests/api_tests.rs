@@ -470,6 +470,225 @@ async fn test_refresh_invalid_token() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+// ─── Refresh-token families (Foodly-FE #501) ───────────────────────────
+
+/// POSTs `/auth/refresh` and returns the status and, on success, the new refresh token.
+async fn post_refresh(app: &axum::Router, refresh: &str) -> (StatusCode, Option<String>) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/refresh")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&serde_json::json!({ "refreshToken": refresh })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let token = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|json| json["refreshToken"].as_str().map(str::to_string));
+    (status, token)
+}
+
+async fn exec_sql(state: &AppState, sql: &str) {
+    let mut conn = state.pool.get().await.unwrap();
+    conn.batch_execute(sql).await.unwrap();
+}
+
+#[tokio::test]
+async fn test_refresh_reuse_after_grace_revokes_family() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (_, first) = register_test_user(&app, "Test User", "test@example.com", "password123").await;
+    let (_, other_session) = login_test_user(&app, "test@example.com", "password123").await;
+
+    let (status, second) = post_refresh(&app, &first).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, newest) = post_refresh(&app, &second.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let newest = newest.unwrap();
+
+    // The first token was used more than 10 s ago.
+    exec_sql(
+        &state,
+        "UPDATE refresh_tokens SET used_at = now() - interval '11 seconds' WHERE used_at IS NOT NULL",
+    )
+    .await;
+
+    assert_eq!(post_refresh(&app, &first).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        post_refresh(&app, &newest).await.0,
+        StatusCode::UNAUTHORIZED,
+        "the replay revokes the whole family, including its newest token"
+    );
+    assert_eq!(
+        post_refresh(&app, &other_session).await.0,
+        StatusCode::OK,
+        "other logins (families) are not affected"
+    );
+}
+
+#[tokio::test]
+async fn test_refresh_reuse_within_grace_keeps_family() {
+    let app = app(test_state().await);
+    let (_, first) = register_test_user(&app, "Test User", "test@example.com", "password123").await;
+
+    let (status, second) = post_refresh(&app, &first).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A second tab refreshing with the same token right away: 401, no revocation.
+    assert_eq!(post_refresh(&app, &first).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(post_refresh(&app, &second.unwrap()).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_refresh_family_has_absolute_lifetime() {
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        capped: bool,
+    }
+
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (_, token) = register_test_user(&app, "Test User", "test@example.com", "password123").await;
+
+    // The family started long ago and ends in one day: a rotated token must not outlive it.
+    exec_sql(
+        &state,
+        "UPDATE refresh_tokens SET family_expires_at = now() + interval '1 day'",
+    )
+    .await;
+    let (status, token) = post_refresh(&app, &token).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut conn = state.pool.get().await.unwrap();
+    let row: Row = diesel_async::RunQueryDsl::get_result(
+        diesel::sql_query(
+            "SELECT bool_and(expires_at <= family_expires_at) AS capped FROM refresh_tokens WHERE used_at IS NULL",
+        ),
+        &mut conn,
+    )
+    .await
+    .unwrap();
+    assert!(row.capped);
+
+    // After 90 days (family expired) a new login is required.
+    exec_sql(
+        &state,
+        "UPDATE refresh_tokens SET family_expires_at = now() - interval '1 second'",
+    )
+    .await;
+    assert_eq!(
+        post_refresh(&app, &token.unwrap()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    login_test_user(&app, "test@example.com", "password123").await;
+}
+
+#[tokio::test]
+async fn test_logout_revokes_family() {
+    let app = app(test_state().await);
+    let (_, first) = register_test_user(&app, "Test User", "test@example.com", "password123").await;
+    let (access, second) = post_refresh(&app, &first).await;
+    assert_eq!(access, StatusCode::OK);
+    let second = second.unwrap();
+    let (access, _) = login_test_user(&app, "test@example.com", "password123").await;
+
+    // Logging out with the first (already used) token still ends its session.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/logout")
+                .header(header::AUTHORIZATION, format!("Bearer {access}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&serde_json::json!({ "refreshToken": first })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        post_refresh(&app, &second).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+/// Two tabs refreshing with the same token at the same moment: one rotates,
+/// the other gets 401, and the session survives.
+#[tokio::test]
+async fn test_concurrent_refresh_with_same_token() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (_, token) = register_test_user(&app, "Test User", "test@example.com", "password123").await;
+
+    let (a, b) = tokio::join!(post_refresh(&app, &token), post_refresh(&app, &token));
+    let mut statuses = [a.0, b.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::UNAUTHORIZED]);
+    let newest = a.1.or(b.1).unwrap();
+    assert_eq!(post_refresh(&app, &newest).await.0, StatusCode::OK);
+}
+
+/// A login starts a family that ends 90 days later.
+#[tokio::test]
+async fn test_login_family_lasts_90_days() {
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        ok: bool,
+    }
+
+    let state = test_state().await;
+    let app = app(state.clone());
+    register_test_user(&app, "Test User", "test@example.com", "password123").await;
+    let mut conn = state.pool.get().await.unwrap();
+    let row: Row = diesel_async::RunQueryDsl::get_result(
+        diesel::sql_query(
+            "SELECT bool_and(family_expires_at BETWEEN now() + interval '89 days 23 hours'
+                                               AND now() + interval '90 days 1 hour') AS ok
+             FROM refresh_tokens",
+        ),
+        &mut conn,
+    )
+    .await
+    .unwrap();
+    assert!(row.ok);
+}
+
+/// Tokens issued before migration 013 get their own family and keep working;
+/// re-running the migrations changes nothing.
+#[tokio::test]
+async fn test_refresh_family_migration_backfills_and_is_idempotent() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (_, token) = register_test_user(&app, "Test User", "test@example.com", "password123").await;
+
+    exec_sql(
+        &state,
+        "DROP INDEX idx_refresh_tokens_family;
+         ALTER TABLE refresh_tokens DROP COLUMN family_id, DROP COLUMN family_expires_at, DROP COLUMN used_at;",
+    )
+    .await;
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+
+    assert_eq!(post_refresh(&app, &token).await.0, StatusCode::OK);
+}
+
 /// AC-002: registering with an email that already exists must return 409
 /// (CITEXT makes the uniqueness case-insensitive).
 #[tokio::test]
@@ -706,6 +925,45 @@ async fn test_email_change_revokes_other_sessions() {
     assert_eq!(refresh_status(&app, &current).await, StatusCode::OK);
 
     login_test_user(&app, "new@example.com", "password123").await;
+}
+
+/// The email change keeps the caller's whole token family, so a replay of
+/// one of its rotated tokens is still detected afterwards (#500 + #501).
+#[tokio::test]
+async fn test_email_change_keeps_reuse_detection_of_current_family() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (access, first) =
+        register_test_user(&app, "Mail User", "mail@example.com", "password123").await;
+    let (status, current) = post_refresh(&app, &first).await;
+    assert_eq!(status, StatusCode::OK);
+    let current = current.unwrap();
+
+    let (status, _) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/users/me",
+        Some(&access),
+        Some(serde_json::json!({
+            "email": "new@example.com",
+            "currentPassword": "password123",
+            "refreshToken": current,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    exec_sql(
+        &state,
+        "UPDATE refresh_tokens SET used_at = now() - interval '11 seconds' WHERE used_at IS NOT NULL",
+    )
+    .await;
+    assert_eq!(post_refresh(&app, &first).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        post_refresh(&app, &current).await.0,
+        StatusCode::UNAUTHORIZED,
+        "the replay of the rotated token still revokes the kept family"
+    );
 }
 
 #[tokio::test]

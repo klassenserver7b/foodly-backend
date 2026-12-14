@@ -10,7 +10,7 @@ use axum::{
     routing::{delete, post},
 };
 use diesel::prelude::*;
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
 use crate::{
     AppState,
@@ -20,8 +20,9 @@ use crate::{
     },
     schema::{invite_codes, refresh_tokens, user_categories, users},
     services::auth::{
-        create_access_token, generate_refresh_token, hash_password_async, hash_token,
-        jwt_expiry_minutes, jwt_secret, refresh_token_expiry_days, verify_password_async,
+        REFRESH_FAMILY_MAX_DAYS, REFRESH_REUSE_GRACE_SECS, create_access_token, generate_family_id,
+        generate_refresh_token, hash_password_async, hash_token, jwt_expiry_minutes, jwt_secret,
+        refresh_token_expiry_days, verify_password_async,
     },
     services::invites::{RegistrationMode, normalize_code},
     services::validation::{validate_email, validate_user_name},
@@ -168,20 +169,7 @@ async fn register(
 
             let secret = jwt_secret();
             let access = create_access_token(inserted.0, secret, jwt_expiry_minutes())?;
-            let refresh = generate_refresh_token();
-
-            let refresh_hash = hash_token(&refresh);
-            let expires_at =
-                chrono::Utc::now() + chrono::Duration::days(refresh_token_expiry_days());
-            diesel::insert_into(refresh_tokens::table)
-                .values((
-                    refresh_tokens::user_id.eq(inserted.0),
-                    refresh_tokens::token_hash.eq(&refresh_hash),
-                    refresh_tokens::expires_at.eq(expires_at.naive_utc()),
-                    refresh_tokens::created_at.eq(chrono::Utc::now().naive_utc()),
-                ))
-                .execute(conn)
-                .await?;
+            let refresh = issue_refresh_token(conn, inserted.0, None).await?;
 
             Ok((inserted, access, refresh))
         })
@@ -247,20 +235,15 @@ async fn login(
 
     let secret = jwt_secret();
     let access = create_access_token(id, secret, jwt_expiry_minutes())?;
-    let refresh = generate_refresh_token();
 
-    // Store refresh token hash
-    let refresh_hash = hash_token(&refresh);
-    let expires_at = chrono::Utc::now() + chrono::Duration::days(refresh_token_expiry_days());
-    diesel::insert_into(refresh_tokens::table)
-        .values((
-            refresh_tokens::user_id.eq(id),
-            refresh_tokens::token_hash.eq(&refresh_hash),
-            refresh_tokens::expires_at.eq(expires_at.naive_utc()),
-            refresh_tokens::created_at.eq(chrono::Utc::now().naive_utc()),
-        ))
+    // Housekeeping: used tokens are kept until their family expires (see
+    // `refresh`); a login is a cheap moment to drop this user's dead families.
+    diesel::delete(refresh_tokens::table)
+        .filter(refresh_tokens::user_id.eq(id))
+        .filter(refresh_tokens::family_expires_at.lt(chrono::Utc::now()))
         .execute(&mut conn)
         .await?;
+    let refresh = issue_refresh_token(&mut conn, id, None).await?;
 
     let user_model = crate::models::user::User {
         id,
@@ -278,6 +261,49 @@ async fn login(
 
 // ─── Refresh ───────────────────────────────────────────────────────────
 
+/// Stores a new refresh token and returns it (raw; only its hash is stored).
+///
+/// `family = None` starts a new family (login/register) that ends after
+/// [`REFRESH_FAMILY_MAX_DAYS`]; `Some((id, family_expires_at))` continues one
+/// (rotation). A token never outlives its family.
+async fn issue_refresh_token(
+    conn: &mut AsyncPgConnection,
+    user_id: i64,
+    family: Option<(String, chrono::DateTime<chrono::Utc>)>,
+) -> Result<String, AppError> {
+    let now = chrono::Utc::now();
+    let (family_id, family_expires_at) = family.unwrap_or_else(|| {
+        (
+            generate_family_id(),
+            now + chrono::Duration::days(REFRESH_FAMILY_MAX_DAYS),
+        )
+    });
+    let expires_at =
+        (now + chrono::Duration::days(refresh_token_expiry_days())).min(family_expires_at);
+
+    let token = generate_refresh_token();
+    diesel::insert_into(refresh_tokens::table)
+        .values((
+            refresh_tokens::user_id.eq(user_id),
+            refresh_tokens::token_hash.eq(hash_token(&token)),
+            refresh_tokens::expires_at.eq(expires_at),
+            refresh_tokens::created_at.eq(now),
+            refresh_tokens::family_id.eq(family_id),
+            refresh_tokens::family_expires_at.eq(family_expires_at),
+        ))
+        .execute(conn)
+        .await?;
+    Ok(token)
+}
+
+/// Outcome of the rotation transaction. Revoking a family must commit even
+/// though the caller gets a 401, so it is not expressed as an `Err` (which
+/// would roll the revocation back).
+enum Rotation {
+    Rotated(String, String),
+    Rejected,
+}
+
 async fn refresh(
     State(state): State<AppState>,
     Json(payload): Json<RefreshPayload>,
@@ -285,56 +311,98 @@ async fn refresh(
     let mut conn = state.pool.get().await?;
 
     let token_hash = hash_token(&payload.refresh_token);
-    let now = chrono::Utc::now();
 
-    // Rotation must be all-or-nothing: DELETE ... RETURNING consumes the old
-    // token, and a failed replacement INSERT would otherwise force the client
-    // to log in again on a transient error.
-    let (access, new_refresh) = conn
+    // Rotation is all-or-nothing: the old token is marked used and its
+    // successor inserted in one transaction, so a transient error does not
+    // force a new login.
+    let rotation = conn
         .transaction::<_, AppError, _>(async move |conn| {
-            // Atomic rotation: DELETE ... RETURNING in a single statement.
-            // A concurrent refresh with the same token sees zero rows and 401s.
-            let stored: Option<(i64, chrono::NaiveDateTime)> =
-                diesel::delete(refresh_tokens::table)
-                    .filter(refresh_tokens::token_hash.eq(&token_hash))
-                    .returning((refresh_tokens::user_id, refresh_tokens::expires_at))
-                    .get_result(conn)
-                    .await
-                    .optional()?;
-
-            let Some((user_id, expires_at)) = stored else {
-                return Err(AppError::Unauthorized("invalid refresh token".into()));
+            // Every refresh of a family is serialized on the family, not only
+            // on the presented token's row: otherwise a revoking replay (which
+            // locks an old row) could run concurrently with a rotation of the
+            // newest token and miss the successor that rotation inserts.
+            let family: Option<String> = refresh_tokens::table
+                .filter(refresh_tokens::token_hash.eq(&token_hash))
+                .select(refresh_tokens::family_id)
+                .first(conn)
+                .await
+                .optional()?;
+            let Some(family) = family else {
+                return Ok(Rotation::Rejected);
             };
-
-            if expires_at < now.naive_utc() {
-                return Err(AppError::Unauthorized("invalid refresh token".into()));
-            }
-
-            let secret = jwt_secret();
-            let access = create_access_token(user_id, secret, jwt_expiry_minutes())?;
-            let new_refresh = generate_refresh_token();
-
-            let new_hash = hash_token(&new_refresh);
-            let new_expires =
-                chrono::Utc::now() + chrono::Duration::days(refresh_token_expiry_days());
-            diesel::insert_into(refresh_tokens::table)
-                .values((
-                    refresh_tokens::user_id.eq(user_id),
-                    refresh_tokens::token_hash.eq(&new_hash),
-                    refresh_tokens::expires_at.eq(new_expires.naive_utc()),
-                    refresh_tokens::created_at.eq(chrono::Utc::now().naive_utc()),
-                ))
+            diesel::sql_query("SELECT pg_advisory_xact_lock(hashtext($1))")
+                .bind::<diesel::sql_types::Text, _>(&family)
                 .execute(conn)
                 .await?;
 
-            Ok((access, new_refresh))
+            let now = chrono::Utc::now();
+            // Re-read under the lock (FOR UPDATE as a second guard): a
+            // concurrent refresh with the same token has committed by now, so
+            // this one sees the token as used, and exactly one of them rotates.
+            type Row = (
+                i64,
+                String,
+                chrono::DateTime<chrono::Utc>,
+                chrono::DateTime<chrono::Utc>,
+                Option<chrono::DateTime<chrono::Utc>>,
+            );
+            let stored: Option<Row> = refresh_tokens::table
+                .filter(refresh_tokens::token_hash.eq(&token_hash))
+                .select((
+                    refresh_tokens::user_id,
+                    refresh_tokens::family_id,
+                    refresh_tokens::expires_at,
+                    refresh_tokens::family_expires_at,
+                    refresh_tokens::used_at,
+                ))
+                .for_update()
+                .first(conn)
+                .await
+                .optional()?;
+
+            let Some((user_id, family_id, expires_at, family_expires_at, used_at)) = stored else {
+                return Ok(Rotation::Rejected);
+            };
+
+            if let Some(used_at) = used_at {
+                // Replay of a rotated token. Outside the grace window someone
+                // other than the current holder has it: end the whole session,
+                // including the newest token of the family.
+                if now - used_at > chrono::Duration::seconds(REFRESH_REUSE_GRACE_SECS) {
+                    diesel::delete(
+                        refresh_tokens::table.filter(refresh_tokens::family_id.eq(&family_id)),
+                    )
+                    .execute(conn)
+                    .await?;
+                }
+                return Ok(Rotation::Rejected);
+            }
+
+            if expires_at < now || family_expires_at < now {
+                return Ok(Rotation::Rejected);
+            }
+
+            diesel::update(
+                refresh_tokens::table.filter(refresh_tokens::token_hash.eq(&token_hash)),
+            )
+            .set(refresh_tokens::used_at.eq(now))
+            .execute(conn)
+            .await?;
+
+            let access = create_access_token(user_id, jwt_secret(), jwt_expiry_minutes())?;
+            let new_refresh =
+                issue_refresh_token(conn, user_id, Some((family_id, family_expires_at))).await?;
+            Ok(Rotation::Rotated(access, new_refresh))
         })
         .await?;
 
-    Ok(Json(TokenPairResponse {
-        access_token: access,
-        refresh_token: new_refresh,
-    }))
+    match rotation {
+        Rotation::Rotated(access_token, refresh_token) => Ok(Json(TokenPairResponse {
+            access_token,
+            refresh_token,
+        })),
+        Rotation::Rejected => Err(AppError::Unauthorized("invalid refresh token".into())),
+    }
 }
 
 // ─── Logout ────────────────────────────────────────────────────────────
@@ -347,12 +415,22 @@ async fn logout(
     let mut conn = state.pool.get().await?;
 
     let token_hash = hash_token(&payload.refresh_token);
-    // Logout deletes the refresh token by hash AND user_id scope
-    diesel::delete(refresh_tokens::table)
+    // Logout ends the whole family (this session), scoped to the caller, so
+    // its used tokens do not linger until the family expires.
+    let family: Option<String> = refresh_tokens::table
         .filter(refresh_tokens::token_hash.eq(&token_hash))
         .filter(refresh_tokens::user_id.eq(user_id))
-        .execute(&mut conn)
-        .await?;
+        .select(refresh_tokens::family_id)
+        .first(&mut conn)
+        .await
+        .optional()?;
+    if let Some(family) = family {
+        diesel::delete(refresh_tokens::table)
+            .filter(refresh_tokens::user_id.eq(user_id))
+            .filter(refresh_tokens::family_id.eq(family))
+            .execute(&mut conn)
+            .await?;
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }

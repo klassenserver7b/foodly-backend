@@ -171,6 +171,9 @@ diesel::table! {
         token_hash -> Text,
         expires_at -> Timestamptz,
         created_at -> Timestamptz,
+        family_id -> Text,
+        family_expires_at -> Timestamptz,
+        used_at -> Nullable<Timestamptz>,
     }
 }
 

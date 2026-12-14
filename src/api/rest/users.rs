@@ -206,10 +206,24 @@ async fn update_profile(
                 .await?;
 
             if email_changes {
+                // The caller's session is the family of its current (unused)
+                // token. Keeping the whole family, not only that row, keeps its
+                // used tokens around so a later replay is still detected.
+                let keep_family: Option<String> = match keep_token {
+                    Some(keep) => refresh_tokens::table
+                        .filter(refresh_tokens::user_id.eq(user_id))
+                        .filter(refresh_tokens::token_hash.eq(keep))
+                        .filter(refresh_tokens::used_at.is_null())
+                        .select(refresh_tokens::family_id)
+                        .first(conn)
+                        .await
+                        .optional()?,
+                    None => None,
+                };
                 let others = refresh_tokens::table.filter(refresh_tokens::user_id.eq(user_id));
-                match keep_token {
-                    Some(keep) => {
-                        diesel::delete(others.filter(refresh_tokens::token_hash.ne(keep)))
+                match keep_family {
+                    Some(family) => {
+                        diesel::delete(others.filter(refresh_tokens::family_id.ne(family)))
                             .execute(conn)
                             .await?
                     }
