@@ -1,6 +1,9 @@
 # Production stack: Caddy (HTTPS for api.<domain>) → backend → Postgres.
 #
-#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
+#   FOODLY_COMMIT=$(git rev-parse HEAD) docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
+#
+# Releases normally come from deploy/auto-update.sh (README.md, "Releases"); without FOODLY_COMMIT a manual
+# rebuild makes /api/v1/health report commit "unknown".
 #
 # Only Caddy publishes ports. Setup and operations: docs/deployment.md in the
 # frontend repo (P1umPudding/Foodly-FE).
@@ -31,6 +34,9 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+      args:
+        # Shown in GET /api/v1/health; deploy/auto-update.sh sets it to the deployed SHA.
+        FOODLY_COMMIT: ${FOODLY_COMMIT:-unknown}
     restart: unless-stopped
     depends_on:
       postgres:

@@ -5,3 +5,5 @@
 /storage/
 /deploy/.env.prod
 /deploy/restore/
+/deploy/.deployed-commit
+/deploy/.auto-update.lock

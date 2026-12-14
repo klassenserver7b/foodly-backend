@@ -35,6 +35,11 @@ WORKDIR /app
 COPY resources/mock ./resources/mock
 COPY --from=build /src/target/release/foodly-backend /src/target/release/seed /src/target/release/invite /usr/local/bin/
 
+# Late, so a new commit only rebuilds this layer. Reported by GET /api/v1/health;
+# deploy/auto-update.sh passes the SHA it deploys.
+ARG FOODLY_COMMIT=unknown
+ENV FOODLY_COMMIT=${FOODLY_COMMIT}
+
 USER foodly
 ENV SERVER_ADDRESS=0.0.0.0 \
     SERVER_PORT=8080 \

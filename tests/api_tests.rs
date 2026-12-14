@@ -109,6 +109,16 @@ async fn test_state_with_mode(registration_mode: RegistrationMode) -> AppState {
     }
 }
 
+/// What `/health` reports as `commit`: the build's `FOODLY_COMMIT`, `unknown`
+/// without one (the normal case for `cargo test`).
+fn expected_commit() -> String {
+    std::env::var("FOODLY_COMMIT")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
 #[tokio::test]
 async fn test_health_ok_with_database() {
     let app = app(test_state().await);
@@ -127,6 +137,7 @@ async fn test_health_ok_with_database() {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let json: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["status"], "ok");
+    assert_eq!(json["commit"], expected_commit());
 }
 
 #[tokio::test]
@@ -161,6 +172,7 @@ async fn test_health_503_without_database() {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let json: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["status"], "db_unavailable");
+    assert_eq!(json["commit"], expected_commit());
 }
 
 #[tokio::test]
