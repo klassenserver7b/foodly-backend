@@ -1,14 +1,14 @@
 use crate::error::AppError;
 use crate::models::recipe::{
-    CreateRecipe, CreateSection, IngredientRef, Recipe, RecipeIngredient, Section,
+    CreateRecipe, CreateSection, IngredientRef, Nutrition, Recipe, RecipeIngredient, Section,
 };
 use diesel::prelude::*;
 use diesel::result::OptionalExtension;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 
 use crate::schema::{
-    ingredients, recipe_editors, recipe_images, recipe_ingredients, recipe_tags, recipes, sections,
-    steps,
+    ingredients, recipe_editors, recipe_images, recipe_ingredients, recipe_tags, recipe_viewers,
+    recipes, sections, steps,
 };
 
 /// Upper bound on ingredients summed across all sections of a recipe.
@@ -31,7 +31,28 @@ pub(super) fn validate_recipe_limits(payload: &CreateRecipe) -> Result<(), AppEr
             "sections accept at most {MAX_RECIPE_ITEMS} ingredients in total"
         )));
     }
+    if matches!(&payload.nutrition, Some(Some(n)) if !n.is_valid()) {
+        return Err(AppError::Unprocessable(
+            "nutrition values must be numbers >= 0".into(),
+        ));
+    }
     Ok(())
+}
+
+/// JSONB value for `recipes.nutrition` (`None` = SQL `NULL`).
+pub(super) fn nutrition_json(
+    nutrition: Option<&Nutrition>,
+) -> Result<Option<serde_json::Value>, AppError> {
+    nutrition
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| AppError::Internal(e.into()))
+}
+
+/// Reads `recipes.nutrition` back; a stored value that no longer matches
+/// [`Nutrition`] is reported as missing instead of failing the whole recipe.
+pub(super) fn nutrition_from_json(value: Option<serde_json::Value>) -> Option<Nutrition> {
+    value.and_then(|v| serde_json::from_value(v).ok())
 }
 
 pub(super) async fn insert_section(
@@ -296,6 +317,44 @@ pub(super) async fn check_can_edit(
     Ok(())
 }
 
+/// 404 for an unknown recipe, 403 unless the user is owner, editor or viewer.
+pub(super) async fn check_can_view(
+    r_id: i64,
+    u_id: i64,
+    conn: &mut AsyncPgConnection,
+) -> Result<(), AppError> {
+    let owner_id: i64 = recipes::table
+        .filter(recipes::id.eq(r_id))
+        .select(recipes::owner_id)
+        .first(conn)
+        .await
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("Recipe not found".into()))?;
+
+    if owner_id == u_id {
+        return Ok(());
+    }
+    let is_shared: bool = diesel::select(
+        diesel::dsl::exists(
+            recipe_editors::table
+                .filter(recipe_editors::recipe_id.eq(r_id))
+                .filter(recipe_editors::user_id.eq(u_id)),
+        )
+        .or(diesel::dsl::exists(
+            recipe_viewers::table
+                .filter(recipe_viewers::recipe_id.eq(r_id))
+                .filter(recipe_viewers::user_id.eq(u_id)),
+        )),
+    )
+    .first(conn)
+    .await?;
+    if is_shared {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
 pub(super) async fn update_recipe_metadata(
     r_id: i64,
     payload: &CreateRecipe,
@@ -316,6 +375,12 @@ pub(super) async fn update_recipe_metadata(
         ))
         .execute(conn)
         .await?;
+    if let Some(nutrition) = &payload.nutrition {
+        diesel::update(recipes::table.find(r_id))
+            .set(recipes::nutrition.eq(nutrition_json(nutrition.as_ref())?))
+            .execute(conn)
+            .await?;
+    }
     Ok(())
 }
 
@@ -351,5 +416,6 @@ pub(super) fn create_recipe_copy(original: Recipe) -> CreateRecipe {
                 steps: s.steps,
             })
             .collect(),
+        nutrition: Some(original.nutrition),
     }
 }

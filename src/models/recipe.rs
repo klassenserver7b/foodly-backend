@@ -11,6 +11,59 @@ pub struct UserRating {
     pub rating: i16,
 }
 
+/// Body of `PUT /recipes/{id}/ratings/me`. Wider than the stored `SMALLINT`
+/// so out-of-range values reach the 1–5 check (422) instead of failing JSON
+/// decoding.
+#[derive(Debug, Deserialize)]
+pub struct SetRating {
+    pub rating: i64,
+}
+
+/// Nutrition values per serving, stored as JSONB on the recipe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Nutrition {
+    pub kcal: f64,
+    pub fat: f64,
+    pub carbs: f64,
+    pub protein: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sugar: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fiber: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salt: Option<f64>,
+}
+
+impl Nutrition {
+    /// Every present value must be a finite number `>= 0`.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        [
+            Some(self.kcal),
+            Some(self.fat),
+            Some(self.carbs),
+            Some(self.protein),
+            self.sugar,
+            self.fiber,
+            self.salt,
+        ]
+        .into_iter()
+        .flatten()
+        .all(|v| v.is_finite() && v >= 0.0)
+    }
+}
+
+/// Deserializes a present field (value or `null`) into `Some(..)`, so that
+/// together with `#[serde(default)]` an absent field stays `None`: lets a
+/// `PUT` tell "keep the old value" (absent) from "clear it" (`null`).
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngredientRef {
     pub id: i64,
@@ -81,6 +134,9 @@ pub struct Recipe {
     pub images: Vec<ImageRef>,
     #[serde(default)]
     pub sections: Vec<Section>,
+    /// Detail only; `null` when the recipe has none.
+    #[serde(default)]
+    pub nutrition: Option<Nutrition>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
@@ -187,6 +243,10 @@ pub struct CreateRecipe {
     pub images: Vec<i64>,
     #[serde(default)]
     pub sections: Vec<CreateSection>,
+    /// `None` = field absent (keep on update, none on create),
+    /// `Some(None)` = `null` (clear).
+    #[serde(default, deserialize_with = "present")]
+    pub nutrition: Option<Option<Nutrition>>,
 }
 
 #[derive(Debug, Deserialize, Default)]

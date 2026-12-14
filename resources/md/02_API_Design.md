@@ -46,6 +46,9 @@ Response wrapper:
 }
 ```
 
+The recipe list/search responses additionally carry `"total"` (see `POST /recipes/search`);
+other paginated lists omit it.
+
 Small, bounded catalogs (`/tags`, `/ingredients`) are not paginated but still use the
 `{"data": [...]}` envelope (`CatalogResponse<T>`), without a `cursor` field.
 
@@ -122,6 +125,10 @@ Codes are 10 characters from `A-Z2-9` without `I`/`O`, single use, created with 
   "refreshToken": "dGhpcyBpcyBhIHJlZnJlc2g..."
 }
 ```
+
+Every new account starts with one ordinary, empty category `Favoriten` (`order` 0, `color` `#e11d48`), created in
+the same transaction. It can be renamed or deleted like any other category and is not recreated. Migration
+`008_default_favorites.sql` gave it once to every existing user who had no category at that point.
 
 **Errors:**
 - `403 Forbidden` with `code: "INVITE_INVALID"` — `invite` mode and the code is missing, unknown or already used.
@@ -390,12 +397,12 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
     "shareStates": ["private", "shared", "collaborative"]
   },
   "sort": {
-    "field": "rating", // "name", "workTime" | "work_time", "totalTime" | "total_time", "rating", "accessSince"
+    "field": "rating", // "name", "workTime" | "work_time", "totalTime" | "total_time", "rating", "accessSince", "createdAt" | "created_at", "updatedAt" | "updated_at"
     "order": "desc"    // "asc", "desc"
   }
 }
 ```
-*(All fields are optional. Filters use strict AND logic where arrays are provided. The ID/string filter arrays (`categories`, `tags`, `ingredients`) accept at most **100** entries; the enum filter arrays (`accessRights`, `shareStates`) accept at most **10** entries (duplicates are deduped and there are only three variants each). Requests exceeding a cap are rejected with `422 Unprocessable` (`"categories accepts at most 100 entries"`, `"accessRights accepts at most 10 entries"`, etc.). Sort fields are case-sensitive; the snake_case spellings `work_time` and `total_time` are accepted as aliases of `workTime` and `totalTime`.)*
+*(All fields are optional. Filters use strict AND logic where arrays are provided. The ID/string filter arrays (`categories`, `tags`, `ingredients`) accept at most **100** entries; the enum filter arrays (`accessRights`, `shareStates`) accept at most **10** entries (duplicates are deduped and there are only three variants each). Requests exceeding a cap are rejected with `422 Unprocessable` (`"categories accepts at most 100 entries"`, `"accessRights accepts at most 10 entries"`, etc.). Sort fields are case-sensitive; the snake_case spellings `work_time`, `total_time`, `created_at` and `updated_at` are accepted as aliases of `workTime`, `totalTime`, `createdAt` and `updatedAt`. Every sort ends with `id ASC` as tie-breaker, so paging never repeats or skips a recipe. `rating` sorts by the average of all ratings; recipes without a rating come last in **both** directions.)*
 
 **Response `200 OK`:**
 ```json
@@ -409,7 +416,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
       "name": "Spaghetti Bolognese",
       "tags": ["Hauptgericht", "Italienisch"],
       "source": "https://example.com/bolognese",
-      "rating": [],
+      "rating": [{ "user": 1, "rating": 5 }, { "user": 3, "rating": 4 }],
       "time": "45 min",
       "workMinutes": 20,
       "overallMinutes": 45,
@@ -421,11 +428,12 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
       "myAccessSince": "2026-02-01T08:15:00+00:00"
     }
   ],
-  "cursor": "2"
+  "cursor": "2",
+  "total": 42
 }
 ```
 
-> **Scope:** The backend **only returns recipes where the user is `owner`, `editor`, or `viewer`**. The frontend does not need to filter by access itself. The `cursor` in the response represents the next page number as a string, or `null` if there are no more pages.
+> **Scope:** The backend **only returns recipes where the user is `owner`, `editor`, or `viewer`**. The frontend does not need to filter by access itself. The `cursor` in the response represents the next page number as a string, or `null` if there are no more pages. `total` is the number of matches across all pages with the same filters (independent of `page`/`limit`; `limit=1` is a cheap way to count). `GET /recipes` returns it too.
 
 > **`myAccessSince`:** when the *requesting* user gained access to the recipe. For the `owner` it equals `createdAt`; for an `editor`/`viewer` it is the join-table `added_at` timestamp (editor wins if a user appears in both lists). Use it for "recently shared with you" ordering; `sort.field = "accessSince"` orders by the same value.
 
@@ -433,7 +441,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
 - `400 Bad Request` — malformed query string (`page` / `limit` not integers), or a request body that is not valid JSON syntax. Both are rejected by the axum extractors before the handler runs.
 - `415 Unsupported Media Type` — a body was sent without `Content-Type: application/json`.
 - `401 Unauthorized` — missing/invalid access token.
-- `422 Unprocessable` — a filter array exceeds its cap (see above), a body field has the wrong type, or `sort.field` is not a known field. The sort error message lists the accepted spellings and repeats the rejected value, e.g. `sort.field must be one of name, workTime, work_time, totalTime, total_time, rating, accessSince (got "worktime")`. Unknown sort fields are rejected rather than silently falling back to ordering by id.
+- `422 Unprocessable` — a filter array exceeds its cap (see above), a body field has the wrong type, or `sort.field` is not a known field. The sort error message lists the accepted spellings and repeats the rejected value, e.g. `sort.field must be one of name, workTime, work_time, totalTime, total_time, rating, accessSince, createdAt, created_at, updatedAt, updated_at (got "worktime")`. Unknown sort fields are rejected rather than silently falling back to ordering by id.
 
 ---
 
@@ -451,7 +459,7 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
   "name": "Spaghetti Bolognese",
   "tags": ["Hauptgericht", "Italienisch"],
   "source": "https://example.com/bolognese",
-  "rating": [],
+  "rating": [{ "user": 1, "rating": 5 }, { "user": 3, "rating": 4 }],
   "time": "45 min",
   "workMinutes": 20,
   "overallMinutes": 45,
@@ -491,11 +499,15 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
       ]
     }
   ],
+  "nutrition": { "kcal": 650, "fat": 22, "carbs": 80, "protein": 30, "salt": 2.1 },
   "createdAt": "2026-01-10T12:00:00+00:00",
   "updatedAt": "2026-03-15T09:30:00+00:00",
   "myAccessSince": "2026-01-10T12:00:00+00:00"
 }
 ```
+
+> `rating` lists every user's rating (preview and detail), ordered by user id. `nutrition` (per serving) is only part
+> of the detail, `null` when the recipe has none.
 
 **Errors:**
 - `404 Not Found` — recipe does not exist.
@@ -541,6 +553,9 @@ Create a new recipe. The authenticated user becomes the `owner`.
 }
 ```
 
+> `nutrition` is optional: `{ "kcal", "fat", "carbs", "protein", "sugar"?, "fiber"?, "salt"? }` or `null`. All values
+> are numbers `>= 0`, otherwise `422`; unknown keys are dropped. On create a missing field means none.
+
 > Note: In the create/update request, `ingredient` is just the `IngredientId` (a number) or `null`. The server expands it to `{ id, name }` in responses.
 
 > The same id → object expansion applies to images: requests send `mainImage` / `images`
@@ -558,13 +573,15 @@ Create a new recipe. The authenticated user becomes the `owner`.
 
 Full update of a recipe. Replaces the entire recipe content. Requires `owner` or `editor` role.
 
-**Request:** *(same shape as `POST /recipes`, all fields required)*
+**Request:** *(same shape as `POST /recipes`, all fields required — except `nutrition`: if the field is missing the
+stored value stays, `null` clears it.)*
 
 **Response `200 OK`:** *(full recipe object)*
 
 **Errors:**
 - `403 Forbidden` — user is viewer or has no access.
 - `404 Not Found` — recipe does not exist.
+- `422 Unprocessable` — validation failure (empty name, negative `nutrition` value, etc.).
 
 ---
 
@@ -582,7 +599,7 @@ Delete a recipe. Requires `owner` role.
 
 ### `POST /api/v1/recipes/:id/copy`
 
-Create a personal copy of a recipe. The authenticated user becomes the owner of the copy; `editors` and `viewers` are empty on the new copy. Requires at least `viewer` access on the source recipe.
+Create a personal copy of a recipe. The authenticated user becomes the owner of the copy; `editors` and `viewers` are empty on the new copy; `nutrition` is copied, ratings are not. Requires at least `viewer` access on the source recipe.
 
 **Request:** *(empty body)*
 
@@ -642,7 +659,7 @@ Set the viewer list for a recipe (replaces the current list).
 
 ## Ratings
 
-Ratings are embedded inside the recipe object on read. These endpoints manage the current user's own rating on a recipe.
+Ratings are embedded inside the recipe object on read (`rating[]` in preview and detail). These endpoints manage the current user's own rating on a recipe. Rating does not change the recipe's `updatedAt`.
 
 ### `PUT /api/v1/recipes/:id/ratings/me`
 
@@ -665,13 +682,22 @@ Set or update the current user's rating for a recipe. Requires at least `viewer`
 }
 ```
 
+**Errors:**
+- `403 Forbidden` — user is not owner/editor/viewer.
+- `404 Not Found` — recipe does not exist.
+- `422 Unprocessable` — `rating` outside 1–5 or not an integer.
+
 ---
 
 ### `DELETE /api/v1/recipes/:id/ratings/me`
 
-Remove the current user's rating from a recipe.
+Remove the current user's rating from a recipe. Requires at least `viewer` access.
 
-**Response `204 No Content`**
+**Response `204 No Content`** — also when the user had no rating.
+
+**Errors:**
+- `403 Forbidden` — user is not owner/editor/viewer.
+- `404 Not Found` — recipe does not exist.
 
 ---
 

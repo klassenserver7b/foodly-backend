@@ -49,6 +49,7 @@ diesel::table! {
         main_image_id -> Nullable<BigInt>,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        nutrition -> Nullable<Jsonb>,
     }
 }
 

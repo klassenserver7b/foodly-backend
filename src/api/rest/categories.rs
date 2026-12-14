@@ -125,7 +125,11 @@ async fn list_categories(
         None
     };
 
-    Ok(Json(PaginatedResponse { data, cursor }))
+    Ok(Json(PaginatedResponse {
+        data,
+        cursor,
+        total: None,
+    }))
 }
 
 async fn create_category(

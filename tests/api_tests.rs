@@ -1818,3 +1818,601 @@ async fn test_invite_create_and_list_show_usage() {
         Some(("Invitee".to_string(), "used@example.com".to_string()))
     );
 }
+
+// ─── Search dates, total, ratings, Favoriten, nutrition (Foodly-FE #475) ──
+
+mod search_ratings_nutrition {
+    use super::*;
+
+    async fn send(
+        app: &axum::Router,
+        method: &str,
+        uri: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if body.is_some() {
+            req = req.header(header::CONTENT_TYPE, "application/json");
+        }
+        let body = body.map_or_else(Body::empty, |json| {
+            Body::from(serde_json::to_vec(&json).unwrap())
+        });
+        let response = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, json)
+    }
+
+    async fn user_id(state: &AppState, email: &str) -> i64 {
+        #[derive(diesel::QueryableByName)]
+        struct Row {
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            id: i64,
+        }
+        let mut conn = state.pool.get().await.unwrap();
+        diesel_async::RunQueryDsl::get_result::<Row>(
+            diesel::sql_query("SELECT id FROM users WHERE email = $1")
+                .bind::<diesel::sql_types::Text, _>(email),
+            &mut conn,
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    async fn ids_in_order(state: &AppState, sql: &str) -> Vec<i64> {
+        #[derive(diesel::QueryableByName)]
+        struct Row {
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            id: i64,
+        }
+        let mut conn = state.pool.get().await.unwrap();
+        diesel_async::RunQueryDsl::load::<Row>(diesel::sql_query(sql), &mut conn)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect()
+    }
+
+    async fn exec(state: &AppState, sql: &str) {
+        let mut conn = state.pool.get().await.unwrap();
+        conn.batch_execute(sql).await.unwrap();
+    }
+
+    /// Follows every cursor of a search and returns all ids in order.
+    async fn search_all(app: &axum::Router, token: &str, limit: i64, body: Value) -> Vec<i64> {
+        let mut ids = vec![];
+        let mut page = 1;
+        loop {
+            let (status, json) = send(
+                app,
+                "POST",
+                &format!("/api/v1/recipes/search?page={page}&limit={limit}"),
+                token,
+                Some(body.clone()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            ids.extend(
+                json["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["id"].as_i64().unwrap()),
+            );
+            match json["cursor"].as_str() {
+                Some(c) => page = c.parse().unwrap(),
+                None => return ids,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn date_sorts_page_through_every_recipe_once() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let uid = user_id(&state, "a@example.com").await;
+        // 150 recipes with many equal timestamps, so the id tie-breaker matters.
+        exec(
+            &state,
+            &format!(
+                "INSERT INTO recipes (owner_id, name, created_at, updated_at) \
+                 SELECT {uid}, 'R' || g, \
+                        timestamptz '2026-01-01' + (g % 37) * interval '1 minute', \
+                        timestamptz '2026-06-01' - (g % 23) * interval '1 minute' \
+                 FROM generate_series(1, 150) g"
+            ),
+        )
+        .await;
+
+        for (field, column) in [
+            ("createdAt", "created_at"),
+            ("created_at", "created_at"),
+            ("updatedAt", "updated_at"),
+            ("updated_at", "updated_at"),
+        ] {
+            for order in ["desc", "asc"] {
+                let got = search_all(
+                    &app,
+                    &token,
+                    100,
+                    serde_json::json!({ "sort": { "field": field, "order": order } }),
+                )
+                .await;
+                let expected = ids_in_order(
+                    &state,
+                    &format!("SELECT id FROM recipes ORDER BY {column} {order}, id ASC"),
+                )
+                .await;
+                assert_eq!(got.len(), 150);
+                assert_eq!(got, expected, "{field} {order}");
+            }
+        }
+
+        let (status, json) = send(
+            &app,
+            "POST",
+            "/api/v1/recipes/search",
+            &token,
+            Some(serde_json::json!({ "sort": { "field": "modified", "order": "desc" } })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let message = json.to_string();
+        assert!(
+            message.contains("createdAt") && message.contains("updatedAt"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn total_counts_all_matches_with_the_same_filters() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token_a, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let (token_b, _) = register_test_user(&app, "B", "b@example.com", "password123").await;
+        let uid_a = user_id(&state, "a@example.com").await;
+
+        let mut own = vec![];
+        for name in ["One", "Two", "Three"] {
+            own.push(
+                create_test_recipe(&app, &token_a, name).await["id"]
+                    .as_i64()
+                    .unwrap(),
+            );
+        }
+        let shared = create_test_recipe(&app, &token_b, "Shared").await["id"]
+            .as_i64()
+            .unwrap();
+        create_test_recipe(&app, &token_b, "Hidden").await;
+        add_recipe_member(&state, "recipe_viewers", shared, uid_a).await;
+        exec(
+            &state,
+            &format!(
+                "INSERT INTO tags (id) VALUES ('Suppe') ON CONFLICT DO NOTHING; \
+                 INSERT INTO recipe_tags (recipe_id, tag_id, position) VALUES \
+                 ({}, 'Suppe', 0), ({shared}, 'Suppe', 0)",
+                own[0]
+            ),
+        )
+        .await;
+
+        let total = |body: Value| {
+            let app = app.clone();
+            let token = token_a.clone();
+            async move {
+                let (status, json) = send(
+                    &app,
+                    "POST",
+                    "/api/v1/recipes/search?limit=1",
+                    &token,
+                    Some(body),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{json}");
+                assert_eq!(json["data"].as_array().unwrap().len(), 1);
+                json["total"].as_i64().unwrap()
+            }
+        };
+        assert_eq!(total(serde_json::json!({})).await, 4);
+        assert_eq!(
+            total(serde_json::json!({ "filters": { "accessRights": ["owner"] } })).await,
+            3
+        );
+        assert_eq!(
+            total(serde_json::json!({ "filters": { "tags": ["Suppe"] } })).await,
+            2
+        );
+        assert_eq!(
+            total(
+                serde_json::json!({ "filters": { "tags": ["Suppe"], "accessRights": ["owner"] } })
+            )
+            .await,
+            1
+        );
+
+        // A page past the end still reports the total.
+        let (_, json) = send(
+            &app,
+            "POST",
+            "/api/v1/recipes/search?page=9&limit=1",
+            &token_a,
+            None,
+        )
+        .await;
+        assert_eq!(json["data"].as_array().unwrap().len(), 0);
+        assert_eq!(json["total"], 4);
+    }
+
+    #[tokio::test]
+    async fn ratings_set_change_delete_and_access() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = register_test_user(&app, "O", "o@example.com", "password123").await;
+        let (viewer, _) = register_test_user(&app, "V", "v@example.com", "password123").await;
+        let (stranger, _) = register_test_user(&app, "S", "s@example.com", "password123").await;
+        let owner_id = user_id(&state, "o@example.com").await;
+        let viewer_id = user_id(&state, "v@example.com").await;
+
+        let recipe = create_test_recipe(&app, &owner, "Rated").await;
+        let id = recipe["id"].as_i64().unwrap();
+        add_recipe_member(&state, "recipe_viewers", id, viewer_id).await;
+        let uri = format!("/api/v1/recipes/{id}/ratings/me");
+
+        let (status, json) = send(
+            &app,
+            "PUT",
+            &uri,
+            &owner,
+            Some(serde_json::json!({ "rating": 4 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json, serde_json::json!({ "user": owner_id, "rating": 4 }));
+        let (status, _) = send(
+            &app,
+            "PUT",
+            &uri,
+            &owner,
+            Some(serde_json::json!({ "rating": 5 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(
+            &app,
+            "PUT",
+            &uri,
+            &viewer,
+            Some(serde_json::json!({ "rating": 2 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "viewers may rate");
+
+        let expected = serde_json::json!([
+            { "user": owner_id, "rating": 5 },
+            { "user": viewer_id, "rating": 2 },
+        ]);
+        let detail = get_recipe_json(&app, &owner, id).await;
+        assert_eq!(detail["rating"], expected);
+        assert_eq!(
+            detail["updatedAt"], recipe["updatedAt"],
+            "rating must not touch updatedAt"
+        );
+        let (_, list) = send(&app, "POST", "/api/v1/recipes/search", &viewer, None).await;
+        assert_eq!(list["data"][0]["rating"], expected);
+
+        let (status, json) = send(&app, "DELETE", &uri, &owner, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(json, Value::Null);
+        let (status, _) = send(&app, "DELETE", &uri, &owner, None).await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "deleting a missing rating is fine"
+        );
+        let detail = get_recipe_json(&app, &viewer, id).await;
+        assert_eq!(
+            detail["rating"],
+            serde_json::json!([{ "user": viewer_id, "rating": 2 }])
+        );
+
+        for rating in [0, 6, -1, 70000] {
+            let (status, _) = send(
+                &app,
+                "PUT",
+                &uri,
+                &owner,
+                Some(serde_json::json!({ "rating": rating })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "rating {rating}");
+        }
+        let (status, _) = send(
+            &app,
+            "PUT",
+            &uri,
+            &stranger,
+            Some(serde_json::json!({ "rating": 3 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(&app, "DELETE", &uri, &stranger, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            &app,
+            "PUT",
+            "/api/v1/recipes/999999/ratings/me",
+            &owner,
+            Some(serde_json::json!({ "rating": 3 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = send(
+            &app,
+            "DELETE",
+            "/api/v1/recipes/999999/ratings/me",
+            &owner,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // Access is checked before the value: 404 / 403 win over 422.
+        let (status, _) = send(
+            &app,
+            "PUT",
+            "/api/v1/recipes/999999/ratings/me",
+            &owner,
+            Some(serde_json::json!({ "rating": 0 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = send(
+            &app,
+            "PUT",
+            &uri,
+            &stranger,
+            Some(serde_json::json!({ "rating": 0 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn rating_sort_keeps_unrated_last_in_both_directions() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        register_test_user(&app, "B", "b@example.com", "password123").await;
+        let a = user_id(&state, "a@example.com").await;
+        let b = user_id(&state, "b@example.com").await;
+
+        let mut r = vec![];
+        for name in ["r0", "r1", "r2", "r3", "r4"] {
+            r.push(
+                create_test_recipe(&app, &token, name).await["id"]
+                    .as_i64()
+                    .unwrap(),
+            );
+        }
+        // Averages: r0 = 4 (5, 3), r1 = 4, r2 = 2, r3 and r4 unrated.
+        exec(
+            &state,
+            &format!(
+                "INSERT INTO user_ratings (recipe_id, user_id, rating) VALUES \
+                 ({r0}, {a}, 5), ({r0}, {b}, 3), ({r1}, {a}, 4), ({r2}, {b}, 2)",
+                r0 = r[0],
+                r1 = r[1],
+                r2 = r[2]
+            ),
+        )
+        .await;
+
+        let desc = search_all(
+            &app,
+            &token,
+            2,
+            serde_json::json!({ "sort": { "field": "rating", "order": "desc" } }),
+        )
+        .await;
+        assert_eq!(desc, vec![r[0], r[1], r[2], r[3], r[4]]);
+        let asc = search_all(
+            &app,
+            &token,
+            2,
+            serde_json::json!({ "sort": { "field": "rating", "order": "asc" } }),
+        )
+        .await;
+        assert_eq!(asc, vec![r[2], r[0], r[1], r[3], r[4]]);
+    }
+
+    #[tokio::test]
+    async fn register_creates_favoriten() {
+        let app = app(test_state().await);
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let (status, json) = send(&app, "GET", "/api/v1/categories", &token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let cats = json["data"].as_array().unwrap();
+        assert_eq!(cats.len(), 1);
+        assert_eq!(cats[0]["name"], "Favoriten");
+        assert_eq!(cats[0]["color"], "#e11d48");
+        assert_eq!(cats[0]["order"], 0);
+        assert_eq!(cats[0]["recipes"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn favoriten_migration_runs_once_for_users_without_categories() {
+        let state = test_state().await;
+        exec(
+            &state,
+            "INSERT INTO users (name, email, password_hash) VALUES \
+             ('Empty', 'empty@example.com', 'x'), ('Has', 'has@example.com', 'x'); \
+             INSERT INTO user_categories (user_id, name, sort_order, color) \
+             SELECT id, 'Eigene', 0, '#000000' FROM users WHERE email = 'has@example.com'; \
+             DELETE FROM data_migrations WHERE name = '008_default_favorites';",
+        )
+        .await;
+        let categories = |email: &'static str| {
+            let state = state.clone();
+            async move {
+                #[derive(diesel::QueryableByName)]
+                struct Row {
+                    #[diesel(sql_type = diesel::sql_types::Text)]
+                    name: String,
+                }
+                let mut conn = state.pool.get().await.unwrap();
+                diesel_async::RunQueryDsl::load::<Row>(
+                    diesel::sql_query(
+                        "SELECT c.name FROM user_categories c JOIN users u ON u.id = c.user_id \
+                         WHERE u.email = $1 ORDER BY c.id",
+                    )
+                    .bind::<diesel::sql_types::Text, _>(email),
+                    &mut conn,
+                )
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|r| r.name)
+                .collect::<Vec<_>>()
+            }
+        };
+
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(categories("empty@example.com").await, ["Favoriten"]);
+        assert_eq!(categories("has@example.com").await, ["Eigene"]);
+
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(categories("empty@example.com").await, ["Favoriten"]);
+        assert_eq!(categories("has@example.com").await, ["Eigene"]);
+
+        // A deleted Favoriten does not come back on the next startup.
+        exec(
+            &state,
+            "DELETE FROM user_categories WHERE name = 'Favoriten'",
+        )
+        .await;
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        assert!(categories("empty@example.com").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn nutrition_round_trip() {
+        let app = app(test_state().await);
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let nutrition = serde_json::json!({ "kcal": 520.0, "fat": 21.5, "carbs": 60.0, "protein": 18.0, "salt": 1.2 });
+        let body = |extra: Value| {
+            let mut b = serde_json::json!({ "name": "Suppe", "sections": [] });
+            b.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            b
+        };
+
+        let (status, created) = send(
+            &app,
+            "POST",
+            "/api/v1/recipes",
+            &token,
+            Some(body(serde_json::json!({ "nutrition": nutrition }))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(created["nutrition"], nutrition);
+        let id = created["id"].as_i64().unwrap();
+        let uri = format!("/api/v1/recipes/{id}");
+
+        let (status, plain) = send(
+            &app,
+            "POST",
+            "/api/v1/recipes",
+            &token,
+            Some(body(serde_json::json!({}))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            plain["nutrition"],
+            Value::Null,
+            "POST without nutrition means none"
+        );
+
+        let (status, kept) =
+            send(&app, "PUT", &uri, &token, Some(body(serde_json::json!({})))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(kept["nutrition"], nutrition, "absent field keeps the value");
+
+        let (_, search) = send(&app, "POST", "/api/v1/recipes/search", &token, None).await;
+        assert!(
+            search["data"][0].get("nutrition").is_none(),
+            "preview has no nutrition"
+        );
+
+        let (status, copy) = send(&app, "POST", &format!("{uri}/copy"), &token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(copy["nutrition"], nutrition);
+
+        let changed =
+            serde_json::json!({ "kcal": 100.0, "fat": 0.0, "carbs": 1.0, "protein": 2.0 });
+        let (_, updated) = send(
+            &app,
+            "PUT",
+            &uri,
+            &token,
+            Some(body(serde_json::json!({ "nutrition": changed }))),
+        )
+        .await;
+        assert_eq!(updated["nutrition"], changed);
+
+        let (_, cleared) = send(
+            &app,
+            "PUT",
+            &uri,
+            &token,
+            Some(body(serde_json::json!({ "nutrition": null }))),
+        )
+        .await;
+        assert_eq!(cleared["nutrition"], Value::Null);
+        assert_eq!(
+            get_recipe_json(&app, &token, id).await["nutrition"],
+            Value::Null
+        );
+
+        let negative = serde_json::json!({ "nutrition": { "kcal": -1.0, "fat": 0.0, "carbs": 0.0, "protein": 0.0 } });
+        let (status, _) = send(
+            &app,
+            "POST",
+            "/api/v1/recipes",
+            &token,
+            Some(body(negative.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = send(&app, "PUT", &uri, &token, Some(body(negative))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = send(
+            &app,
+            "PUT",
+            &uri,
+            &token,
+            Some(body(serde_json::json!({ "nutrition": { "kcal": 1.0, "fat": 0.0, "carbs": 0.0, "protein": 0.0, "sugar": -0.5 } }))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}

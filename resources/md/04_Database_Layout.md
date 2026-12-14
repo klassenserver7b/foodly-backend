@@ -128,7 +128,8 @@ CREATE TABLE recipes (
     notes            TEXT[]      NOT NULL DEFAULT '{}',
     main_image_id    BIGINT      REFERENCES images(id) ON DELETE SET NULL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    nutrition        JSONB                                 -- per serving, NULL = none (009)
 );
 
 CREATE INDEX idx_recipes_owner ON recipes(owner_id);
@@ -521,7 +522,7 @@ SELECT g.* FROM groups g JOIN group_members gm ON g.id = gm.group_id WHERE gm.us
 
 ## Migration Strategy
 
-Migrations are stored in `src/db/migrations/` as sequentially numbered `.sql` files and are applied **at startup** by the backend: `db::init_pool()` connects, then executes every file in order via `AsyncConnection::batch_execute`. Each migration is fully guarded with `IF NOT EXISTS`, so re-running on an already-migrated database is a no-op:
+Migrations are stored in `src/db/migrations/` as sequentially numbered `.sql` files and are applied **at startup** by the backend: `db::init_pool()` connects, then executes every file in order via `AsyncConnection::batch_execute`. Each schema migration is guarded with `IF NOT EXISTS`, so re-running on an already-migrated database is a no-op:
 
 ```
 src/db/migrations/
@@ -531,7 +532,15 @@ src/db/migrations/
 ├── 004_recipes.sql               -- recipes, recipe_tags, recipe_images, sections, steps,
 │                                 -- recipe_ingredients, recipe_editors, recipe_viewers, user_ratings
 ├── 005_user_organizations.sql    -- user_categories, user_category_recipes, groups, group_members
-└── 006_add_access_since.sql      -- ALTER: added_at on recipe_editors / recipe_viewers (upgrade path)
+├── 006_add_access_since.sql      -- ALTER: added_at on recipe_editors / recipe_viewers (upgrade path)
+├── 007_invite_codes.sql          -- invite_codes
+├── 008_default_favorites.sql     -- data_migrations; one-off: "Favoriten" for users without categories
+└── 009_recipe_nutrition.sql      -- ALTER: recipes.nutrition JSONB
 ```
+
+**One-off data migrations** can't rely on `IF NOT EXISTS`: a `WHERE NOT EXISTS` insert would re-apply on every
+restart after a user undid it. They claim a row in `data_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ)`
+in the same statement and only act when the claim inserted it (see `008_default_favorites.sql`). A row there means
+"done"; deleting it makes that migration run once more on the next start.
 
 `006_add_access_since.sql` exists purely as an idempotent upgrade for databases created before `added_at` was folded into `004_recipes.sql`; on a fresh database both produce the same schema.

@@ -29,7 +29,10 @@ pub async fn lock_image_hash(conn: &mut AsyncPgConnection, hash: &str) -> diesel
 
 /// Idempotent schema migrations applied in order on startup.
 ///
-/// The files guard every statement with `IF NOT EXISTS`, so re-running is safe.
+/// They re-run on every startup, so each must be idempotent: schema changes are
+/// guarded by `IF NOT EXISTS`; one-off data migrations claim a row in
+/// `data_migrations` and only act when the claim inserted it (see 008). A plain
+/// `WHERE NOT EXISTS` is not enough there: it re-applies after users undo it.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/001_users_and_auth.sql"),
     include_str!("migrations/002_catalog.sql"),
@@ -38,6 +41,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/005_user_organizations.sql"),
     include_str!("migrations/006_add_access_since.sql"),
     include_str!("migrations/007_invite_codes.sql"),
+    include_str!("migrations/008_default_favorites.sql"),
+    include_str!("migrations/009_recipe_nutrition.sql"),
 ];
 
 /// Initializes the diesel-async connection pool and applies pending migrations.
@@ -62,7 +67,7 @@ pub async fn init_pool() -> anyhow::Result<DbPool> {
     Ok(pool)
 }
 
-/// Applies all migrations; every statement is guarded by `IF NOT EXISTS`.
+/// Applies all migrations (idempotent, see [`MIGRATIONS`]).
 pub async fn run_migrations(pool: &DbPool) -> anyhow::Result<()> {
     use diesel_async::SimpleAsyncConnection;
 

@@ -18,7 +18,7 @@ use crate::{
     models::auth::{
         LoginPayload, RefreshPayload, RegisterPayload, TokenPairResponse, UserWithTokens,
     },
-    schema::{invite_codes, refresh_tokens, users},
+    schema::{invite_codes, refresh_tokens, user_categories, users},
     services::auth::{
         create_access_token, generate_refresh_token, hash_password, hash_token, jwt_expiry_minutes,
         jwt_secret, refresh_token_expiry_days, verify_password,
@@ -45,6 +45,9 @@ pub fn protected_router() -> Router<AppState> {
 const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$nhLgEhJ6GGcRqjzCh2Cibw$qMEyg1seXV3uM6myzINmp1SF2iRCSlChggiIXbdCLp4";
 
 // ─── Register ──────────────────────────────────────────────────────────
+
+const DEFAULT_CATEGORY_NAME: &str = "Favoriten";
+const DEFAULT_CATEGORY_COLOR: &str = "#e11d48";
 
 async fn register(
     State(state): State<AppState>,
@@ -144,6 +147,18 @@ async fn register(
                 ))
                 .returning((users::id, users::name, users::email, users::profile_picture))
                 .get_result(conn)
+                .await?;
+
+            // Every account starts with one ordinary, empty category (see
+            // migration 008 for users created before this existed).
+            diesel::insert_into(user_categories::table)
+                .values((
+                    user_categories::user_id.eq(inserted.0),
+                    user_categories::name.eq(DEFAULT_CATEGORY_NAME),
+                    user_categories::sort_order.eq(0),
+                    user_categories::color.eq(DEFAULT_CATEGORY_COLOR),
+                ))
+                .execute(conn)
                 .await?;
 
             if let Some(code) = &invite_code {

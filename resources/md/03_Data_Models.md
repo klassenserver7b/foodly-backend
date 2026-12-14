@@ -13,7 +13,8 @@
    despite the name, nothing is cursor-encoded. The recipes list endpoint returns only preview data (no sections,
    ingredients, or steps), requiring a fetch to `GET /api/v1/recipes/:id` for full details. Small bounded catalogs
    (tags, ingredients) are unpaginated, but still wrapped in the usual envelope: `{ "data": [...] }`
-   (`CatalogResponse<T>`), not a bare top-level array.
+   (`CatalogResponse<T>`), not a bare top-level array. Recipe list/search responses add `"total"`: the number of
+   matches across all pages with the same filters.
 
 3. **Timestamps**: All entities that support creation/update tracking use ISO 8601 UTC strings. `updatedAt` on recipes
    reflects content changes only — not permission/sharing changes.
@@ -44,7 +45,7 @@
 | `name`           | `string`          | Recipe title. May contain `{tagId}` tokens for inline tag rendering.            |
 | `tags`           | `TagId[]`         | Array of tag IDs (= tag names).                                                 |
 | `source`         | `string \| null`  | URL or freetext source attribution.                                             |
-| `rating`         | `UserRating[]`    | *(Currently always `[]`: the server hardcodes it. `user_ratings` rows are not yet loaded into responses.)* |
+| `rating`         | `{ user: UserId, rating: int }[]` | Every user's rating (1–5), ordered by user id; in previews and full responses. |
 | `time`           | `string \| null`  | Human-readable time string (may contain `{tagId}` tokens).                      |
 | `workMinutes`    | `int \| null`     | Active working time in minutes (for filtering).                                 |
 | `overallMinutes` | `int \| null`     | Total time including waiting (for filtering).                                   |
@@ -54,8 +55,13 @@
 | `mainImage`      | `ImageRef \| null` | Hero image for list thumbnail / detail header. `null` = none.                   |
 | `images`         | `ImageRef[]`      | Additional gallery images (does not include `mainImage`).                       |
 | `sections`       | `Section[]`       | *(Embedded in full responses; omitted in list previews.)*                       |
+| `nutrition`      | `Nutrition \| null` | Per serving. Full responses only; `null` = none. Optional on write (see below). |
 | `createdAt`      | `timestamp`       | Recipe creation date.                                                           |
 | `updatedAt`      | `timestamp`       | Last **content** update (not sharing/permission changes).                       |
+
+> **Nutrition.** `{ kcal, fat, carbs, protein, sugar?, fiber?, salt? }`, all numbers `>= 0` (grams, `kcal` in kcal),
+> stored as `recipes.nutrition JSONB`. On `PUT` a missing `nutrition` field keeps the stored value and `null` clears
+> it; on `POST` a missing field means none. Copies take it over.
 
 > **Images on read vs. write.** `Recipe` and `RecipePreview` responses embed expanded image references —
 > `mainImage: { id, hash, name } | null` and `images: [{ id, hash, name }]` — so the frontend can build the serve URL
@@ -135,8 +141,8 @@ the `name` (so the frontend can render without fetching the catalog).
 | `user`   | `UserId`   | FK to user.   |
 | `rating` | `int`      | 1–5.          |
 
-> Never exposed as a standalone wire type. The frontend only sees ratings as `recipe.rating[]`, but that field is
-> currently hardcoded to `[]` on every response — ratings from `user_ratings` are not yet wired into responses.
+> Never exposed as a standalone wire type. The frontend sees ratings as `recipe.rating[]` (`{ user, rating }`) and
+> writes its own via `PUT`/`DELETE /recipes/:id/ratings/me`. Ratings do not touch the recipe's `updatedAt`.
 
 ### Image
 
@@ -170,6 +176,8 @@ needs to render — the `hash` for the serve URL and the display `name` — and 
 | `color`      | `string`               | Primary color (hex, e.g. `"#e11d48"`).       |
 | `colorLight` | `string \| null`       | Optional light-mode override color.          |
 | `colorDark`  | `string \| null`       | Optional dark-mode override color.           |
+
+> New accounts start with one ordinary category `Favoriten` (`order` 0, `#e11d48`, empty); see `POST /auth/register`.
 
 ### Group
 

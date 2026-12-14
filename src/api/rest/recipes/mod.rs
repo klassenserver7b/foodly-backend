@@ -6,7 +6,7 @@ mod helpers;
 
 use crate::models::recipe::{
     CreateRecipe, ImageRef, Order, Recipe, RecipeAccessRights, RecipeFilters, RecipePreview,
-    RecipeSearchQuery, RecipeShareState,
+    RecipeSearchQuery, RecipeShareState, SetRating, UserRating,
 };
 use crate::{AppState, error::AppError};
 use axum::{
@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::schema::{
     images, recipe_editors, recipe_images, recipe_tags, recipe_viewers, recipes,
-    user_category_recipes,
+    user_category_recipes, user_ratings,
 };
 
 /// Dynamically composed WHERE condition over `recipes` for the search query.
@@ -58,6 +58,10 @@ pub fn router() -> Router<AppState> {
             get(get_recipe).put(update_recipe).delete(delete_recipe),
         )
         .route("/{id}/copy", post(copy_recipe))
+        .route(
+            "/{id}/ratings/me",
+            axum::routing::put(set_my_rating).delete(delete_my_rating),
+        )
 }
 
 /// Hard ceiling for the `page` query parameter. `offset = (page - 1) * limit`
@@ -75,6 +79,9 @@ pub struct PaginationQuery {
 pub struct PaginatedResponse<T> {
     pub data: Vec<T>,
     pub cursor: Option<String>,
+    /// Number of matches across all pages; only the recipe list/search sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
 }
 
 /// Column tuple shared by the recipe metadata queries (matches `RecipeRow`).
@@ -107,10 +114,10 @@ async fn get_recipe(
 
     let mut conn = state.pool.get().await?;
 
-    let rec = recipes::table
+    let (rec, nutrition) = recipes::table
         .filter(recipes::id.eq(r_id))
-        .select(recipe_cols!())
-        .first::<RecipeRow>(&mut conn)
+        .select((recipe_cols!(), recipes::nutrition))
+        .first::<(RecipeRow, Option<serde_json::Value>)>(&mut conn)
         .await
         .optional()?
         .ok_or_else(|| AppError::NotFound("Recipe not found".into()))?;
@@ -201,6 +208,16 @@ async fn get_recipe(
 
     let sections = helpers::fetch_sections(r_id, &mut conn).await?;
 
+    let rating: Vec<UserRating> = user_ratings::table
+        .filter(user_ratings::recipe_id.eq(r_id))
+        .order(user_ratings::user_id.asc())
+        .select((user_ratings::user_id, user_ratings::rating))
+        .load::<(i64, i16)>(&mut conn)
+        .await?
+        .into_iter()
+        .map(|(user, rating)| UserRating { user, rating })
+        .collect();
+
     let recipe = Recipe {
         id,
         owner: owner_id,
@@ -209,7 +226,7 @@ async fn get_recipe(
         name,
         tags,
         source,
-        rating: vec![],
+        rating,
         time: time_display,
         work_minutes,
         overall_minutes,
@@ -219,6 +236,7 @@ async fn get_recipe(
         main_image,
         images: gallery_images,
         sections,
+        nutrition: helpers::nutrition_from_json(nutrition),
         created_at: Some(created_at.to_rfc3339()),
         updated_at: Some(updated_at.to_rfc3339()),
         my_access_since,
@@ -253,6 +271,9 @@ async fn create_recipe(
                     recipes::size_text.eq(payload.size_text.clone()),
                     recipes::notes.eq(payload.notes.clone()),
                     recipes::main_image_id.eq(payload.main_image),
+                    recipes::nutrition.eq(helpers::nutrition_json(
+                        payload.nutrition.as_ref().and_then(Option::as_ref),
+                    )?),
                 ))
                 .returning(recipes::id)
                 .get_result(conn)
@@ -347,6 +368,61 @@ async fn copy_recipe(
     create_recipe(State(state), Extension(user_id), Json(create_payload)).await
 }
 
+/// `PUT /recipes/{id}/ratings/me`: sets or replaces the caller's rating.
+/// Any access level may rate; ratings live outside `recipes`, so the
+/// recipe's `updated_at` stays untouched.
+async fn set_my_rating(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<i64>,
+    Path(r_id): Path<i64>,
+    Json(payload): Json<SetRating>,
+) -> Result<Json<UserRating>, AppError> {
+    let mut conn = state.pool.get().await?;
+    helpers::check_can_view(r_id, user_id, &mut conn).await?;
+
+    let rating = i16::try_from(payload.rating)
+        .ok()
+        .filter(|r| (1..=5).contains(r))
+        .ok_or_else(|| AppError::Unprocessable("rating must be between 1 and 5".into()))?;
+
+    diesel::insert_into(user_ratings::table)
+        .values((
+            user_ratings::recipe_id.eq(r_id),
+            user_ratings::user_id.eq(user_id),
+            user_ratings::rating.eq(rating),
+        ))
+        .on_conflict((user_ratings::recipe_id, user_ratings::user_id))
+        .do_update()
+        .set(user_ratings::rating.eq(rating))
+        .execute(&mut conn)
+        .await?;
+
+    Ok(Json(UserRating {
+        user: user_id,
+        rating,
+    }))
+}
+
+/// `DELETE /recipes/{id}/ratings/me`: 204 whether or not a rating existed.
+async fn delete_my_rating(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<i64>,
+    Path(r_id): Path<i64>,
+) -> Result<axum::http::StatusCode, AppError> {
+    let mut conn = state.pool.get().await?;
+    helpers::check_can_view(r_id, user_id, &mut conn).await?;
+
+    diesel::delete(
+        user_ratings::table
+            .filter(user_ratings::recipe_id.eq(r_id))
+            .filter(user_ratings::user_id.eq(user_id)),
+    )
+    .execute(&mut conn)
+    .await?;
+
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 /// Build the visibility guard: owner, editor, or viewer.
 fn visibility_guard(u_id: i64) -> Cond<'static> {
     Box::new(
@@ -429,6 +505,10 @@ const SORT_FIELDS: &[&str] = &[
     "total_time",
     "rating",
     "accessSince",
+    "createdAt",
+    "created_at",
+    "updatedAt",
+    "updated_at",
 ];
 
 /// Rejects unknown `sort.field` values instead of silently ordering by id,
@@ -448,34 +528,13 @@ fn unsupported_sort_field(field: &str) -> AppError {
     ))
 }
 
-async fn fetch_recipes(
-    state: &AppState,
-    user_id: i64,
-    pagination: PaginationQuery,
-    query: RecipeSearchQuery,
-) -> Result<PaginatedResponse<RecipePreview>, AppError> {
-    let u_id = user_id;
-    let limit = pagination.limit.unwrap_or(20).min(100);
-    let page = pagination.page.unwrap_or(1).clamp(1, MAX_PAGE);
-    let offset = (page - 1) * limit;
-
-    // Reject oversized filter arrays before building the (EXISTS-per-value) SQL.
-    if let Some(f) = &query.filters {
-        validate_filter_limits(f)?;
-    }
-
-    if let Some(s) = &query.sort {
-        validate_sort_field(&s.field)?;
-    }
-
-    let mut conn = state.pool.get().await?;
-
-    let mut q = recipes::table.select(recipe_cols!()).into_boxed();
-
+/// The WHERE condition of a search: visibility plus the requested filters.
+/// Built once for the page query and once for `total`, so both always match.
+fn search_condition(u_id: i64, filters: Option<&RecipeFilters>) -> Cond<'static> {
     // Visibility guard is always applied.
-    q = q.filter(visibility_guard(u_id));
+    let mut guard = visibility_guard(u_id);
 
-    if let Some(f) = &query.filters {
+    if let Some(f) = filters {
         let has_access = nonempty(&f.access_rights).is_some();
         let has_shares = nonempty(&f.share_states).is_some();
 
@@ -533,7 +592,7 @@ async fn fetch_recipes(
                 }
             }
 
-            q = q.filter(or_cond);
+            guard = and(guard, or_cond);
         }
 
         // AND-filters: every requested value must be present on the recipe.
@@ -552,7 +611,7 @@ async fn fetch_recipes(
                     )) as Cond),
                 );
             }
-            q = q.filter(cond);
+            guard = and(guard, cond);
         }
 
         if let Some(tags) = nonempty(&f.tags) {
@@ -570,7 +629,7 @@ async fn fetch_recipes(
                     )) as Cond),
                 );
             }
-            q = q.filter(cond);
+            guard = and(guard, cond);
         }
 
         if let Some(ings) = nonempty(&f.ingredients) {
@@ -590,13 +649,57 @@ async fn fetch_recipes(
                     )) as Cond),
                 );
             }
-            q = q.filter(cond);
+            guard = and(guard, cond);
         }
 
         if let Some(max_time) = f.max_work_time {
-            q = q.filter(Box::new(recipes::work_minutes.assume_not_null().le(max_time)) as Cond);
+            guard = and(
+                guard,
+                Box::new(recipes::work_minutes.assume_not_null().le(max_time)) as Cond,
+            );
         }
     }
+
+    guard
+}
+
+fn and(a: Cond<'static>, b: Cond<'static>) -> Cond<'static> {
+    Box::new(a.and(b))
+}
+
+async fn fetch_recipes(
+    state: &AppState,
+    user_id: i64,
+    pagination: PaginationQuery,
+    query: RecipeSearchQuery,
+) -> Result<PaginatedResponse<RecipePreview>, AppError> {
+    let u_id = user_id;
+    let limit = pagination.limit.unwrap_or(20).min(100);
+    let page = pagination.page.unwrap_or(1).clamp(1, MAX_PAGE);
+    let offset = (page - 1) * limit;
+
+    // Reject oversized filter arrays before building the (EXISTS-per-value) SQL.
+    if let Some(f) = &query.filters {
+        validate_filter_limits(f)?;
+    }
+
+    if let Some(s) = &query.sort {
+        validate_sort_field(&s.field)?;
+    }
+
+    let mut conn = state.pool.get().await?;
+
+    let total: i64 = recipes::table
+        .into_boxed()
+        .filter(search_condition(u_id, query.filters.as_ref()))
+        .count()
+        .get_result(&mut conn)
+        .await?;
+
+    let mut q = recipes::table
+        .select(recipe_cols!())
+        .into_boxed()
+        .filter(search_condition(u_id, query.filters.as_ref()));
 
     // Sorting
     if let Some(s) = &query.sort {
@@ -624,11 +727,27 @@ async fn fetch_recipes(
                 }
             }
             "rating" => {
-                // COALESCE makes the value non-null, so NULLS LAST is moot.
+                // No COALESCE: unrated recipes have a NULL average and NULLS
+                // LAST keeps them at the end in both directions. (`AVG` is numeric;
+                // the declared SQL type is irrelevant inside ORDER BY.)
                 let dir = if desc { "DESC" } else { "ASC" };
                 q = q.then_order_by(diesel::dsl::sql::<diesel::sql_types::Double>(&format!(
-                    "(SELECT COALESCE(AVG(rating), 0.0) FROM user_ratings WHERE recipe_id = recipes.id) {dir} NULLS LAST"
+                    "(SELECT AVG(rating) FROM user_ratings WHERE recipe_id = recipes.id) {dir} NULLS LAST"
                 )));
+            }
+            "createdAt" | "created_at" => {
+                if desc {
+                    q = q.then_order_by(recipes::created_at.desc());
+                } else {
+                    q = q.then_order_by(recipes::created_at.asc());
+                }
+            }
+            "updatedAt" | "updated_at" => {
+                if desc {
+                    q = q.then_order_by(recipes::updated_at.desc());
+                } else {
+                    q = q.then_order_by(recipes::updated_at.asc());
+                }
             }
             "accessSince" => {
                 // Mirrors the per-row `myAccessSince` computation: owner uses
@@ -732,6 +851,21 @@ async fn fetch_recipes(
             .await?
     };
 
+    let ratings: Vec<(i64, i64, i16)> = if ids.is_empty() {
+        vec![]
+    } else {
+        user_ratings::table
+            .filter(user_ratings::recipe_id.eq_any(&ids))
+            .order(user_ratings::user_id.asc())
+            .select((
+                user_ratings::recipe_id,
+                user_ratings::user_id,
+                user_ratings::rating,
+            ))
+            .load(&mut conn)
+            .await?
+    };
+
     // Batch-load the main images for the page (join via recipes.main_image_id).
     let main_image_ids: Vec<i64> = records.iter().filter_map(|r| r.10).collect();
     let main_images: Vec<(i64, String, Option<String>)> = if main_image_ids.is_empty() {
@@ -799,7 +933,11 @@ async fn fetch_recipes(
             name,
             tags: rec_tags,
             source,
-            rating: vec![],
+            rating: ratings
+                .iter()
+                .filter(|(rid, _, _)| *rid == id)
+                .map(|&(_, user, rating)| UserRating { user, rating })
+                .collect(),
             time: time_display,
             work_minutes,
             overall_minutes,
@@ -820,7 +958,11 @@ async fn fetch_recipes(
         None
     };
 
-    Ok(PaginatedResponse { data, cursor })
+    Ok(PaginatedResponse {
+        data,
+        cursor,
+        total: Some(total),
+    })
 }
 
 async fn list_recipes(
