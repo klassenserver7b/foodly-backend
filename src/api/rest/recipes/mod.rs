@@ -730,7 +730,7 @@ async fn fetch_recipes(
     query: RecipeSearchQuery,
 ) -> Result<PaginatedResponse<RecipePreview>, AppError> {
     let u_id = user_id;
-    let limit = pagination.limit.unwrap_or(20).min(100);
+    let limit = pagination.limit.unwrap_or(20).clamp(1, 100);
     let page = pagination.page.unwrap_or(1).clamp(1, MAX_PAGE);
     let offset = (page - 1) * limit;
 

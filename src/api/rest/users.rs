@@ -41,11 +41,39 @@ pub fn router_with_rate_limit(mode: RateLimitMode) -> Router<AppState> {
         mode,
     );
     Router::new()
-        .route("/me", get(get_me).patch(patch_me).put(put_me))
+        .route("/me", get(get_me))
+        .merge(with_profile_update_rate_limit(
+            Router::new().route("/me", axum::routing::patch(patch_me).put(put_me)),
+            mode,
+        ))
         .merge(profile_picture)
         .route("/me/units", get(my_units))
         .route("/", get(bulk_get_users))
         .route("/search", get(search_users))
+}
+
+/// PATCH/PUT `/me` check `currentPassword` on an email change; without a
+/// limit a stolen access token would be an unthrottled password oracle (and
+/// could fill the argon2 queue). 5 per user in a burst, then one per 30 s.
+fn with_profile_update_rate_limit(
+    router: Router<AppState>,
+    mode: RateLimitMode,
+) -> Router<AppState> {
+    if mode == RateLimitMode::Disabled {
+        return router;
+    }
+    let governor_conf = std::sync::Arc::new(
+        tower_governor::governor::GovernorConfigBuilder::default()
+            .per_second(30)
+            .burst_size(5)
+            .key_extractor(crate::UserKeyExtractor)
+            .finish()
+            .expect("constant governor config is valid"),
+    );
+    router.route_layer(
+        tower_governor::GovernorLayer::new(governor_conf)
+            .error_handler(crate::governor_error_response),
+    )
 }
 
 async fn get_me(
@@ -75,43 +103,17 @@ async fn patch_me(
     Extension(user_id): Extension<i64>,
     Json(payload): Json<UserUpdatePayload>,
 ) -> Result<Json<User>, AppError> {
-    if let Some(name) = &payload.name
-        && name.trim().is_empty()
-    {
-        return Err(AppError::Unprocessable("name cannot be empty".to_string()));
-    }
-
-    if let Some(email) = &payload.email
-        && email.trim().is_empty()
-    {
-        return Err(AppError::Unprocessable("email cannot be empty".to_string()));
-    }
-
-    let mut conn = state.pool.get().await?;
-
-    // Read current values for the COALESCE-like partial update
-    let (current_name, current_email): (String, String) = users::table
-        .filter(users::id.eq(user_id))
-        .select((users::name, users::email))
-        .first(&mut conn)
-        .await?;
-
-    let new_name = payload.name.unwrap_or(current_name);
-    let new_email = payload.email.unwrap_or(current_email);
-
-    let user = diesel::update(users::table)
-        .filter(users::id.eq(user_id))
-        .set((users::name.eq(new_name), users::email.eq(new_email)))
-        .returning((users::id, users::name, users::email, users::profile_picture))
-        .get_result::<(i64, String, String, Option<String>)>(&mut conn)
-        .await?;
-
-    Ok(Json(User {
-        id: user.0,
-        name: user.1,
-        email: user.2,
-        profile_picture: user.3,
-    }))
+    update_profile(
+        &state,
+        user_id,
+        ProfileUpdate {
+            name: payload.name,
+            email: payload.email,
+            current_password: payload.current_password,
+            refresh_token: payload.refresh_token,
+        },
+    )
+    .await
 }
 
 async fn put_me(
@@ -119,23 +121,103 @@ async fn put_me(
     Extension(user_id): Extension<i64>,
     Json(payload): Json<UserPutPayload>,
 ) -> Result<Json<User>, AppError> {
-    if payload.name.trim().is_empty() {
-        return Err(AppError::Unprocessable("name cannot be empty".to_string()));
+    update_profile(
+        &state,
+        user_id,
+        ProfileUpdate {
+            name: Some(payload.name),
+            email: Some(payload.email),
+            current_password: payload.current_password,
+            refresh_token: payload.refresh_token,
+        },
+    )
+    .await
+}
+
+/// `None` keeps the current value (PATCH semantics; PUT passes both).
+struct ProfileUpdate {
+    name: Option<String>,
+    email: Option<String>,
+    current_password: Option<String>,
+    refresh_token: Option<String>,
+}
+
+/// Shared by PATCH and PUT. Changing the email requires the current password,
+/// because a stolen access token alone must not be enough to take over the
+/// account (the email is the login), and afterwards revokes every other
+/// session of the user.
+async fn update_profile(
+    state: &AppState,
+    user_id: i64,
+    update: ProfileUpdate,
+) -> Result<Json<User>, AppError> {
+    use crate::schema::refresh_tokens;
+    use crate::services::{auth, validation};
+
+    let name = update.name.map(|n| n.trim().to_string());
+    let email = update.email.map(|e| e.trim().to_string());
+    if let Some(name) = &name {
+        validation::validate_user_name(name)?;
     }
-    if payload.email.trim().is_empty() {
-        return Err(AppError::Unprocessable("email cannot be empty".to_string()));
+    if let Some(email) = &email {
+        validation::validate_email(email)?;
     }
 
     let mut conn = state.pool.get().await?;
 
-    let user = diesel::update(users::table)
+    let (current_name, current_email, password_hash): (String, String, String) = users::table
         .filter(users::id.eq(user_id))
-        .set((
-            users::name.eq(payload.name.clone()),
-            users::email.eq(payload.email.clone()),
-        ))
-        .returning((users::id, users::name, users::email, users::profile_picture))
-        .get_result::<(i64, String, String, Option<String>)>(&mut conn)
+        .select((users::name, users::email, users::password_hash))
+        .first(&mut conn)
+        .await?;
+
+    let new_name = name.unwrap_or(current_name);
+    // Any textual change counts, including a case-only one: it changes what
+    // the account shows and is cheap to confirm.
+    let email_changes = email.as_ref().is_some_and(|e| *e != current_email);
+    let new_email = email.unwrap_or(current_email);
+
+    if email_changes {
+        let password = update.current_password.ok_or_else(|| {
+            AppError::ForbiddenWithCode(
+                "PASSWORD_REQUIRED",
+                "changing the email requires currentPassword".into(),
+            )
+        })?;
+        if !auth::verify_password_async(password, password_hash)
+            .await
+            .unwrap_or(false)
+        {
+            return Err(AppError::ForbiddenWithCode(
+                "PASSWORD_INVALID",
+                "currentPassword is wrong".into(),
+            ));
+        }
+    }
+
+    let keep_token = update.refresh_token.as_deref().map(auth::hash_token);
+    let user = conn
+        .transaction::<_, AppError, _>(async move |conn| {
+            let user = diesel::update(users::table)
+                .filter(users::id.eq(user_id))
+                .set((users::name.eq(new_name), users::email.eq(new_email)))
+                .returning((users::id, users::name, users::email, users::profile_picture))
+                .get_result::<(i64, String, String, Option<String>)>(conn)
+                .await?;
+
+            if email_changes {
+                let others = refresh_tokens::table.filter(refresh_tokens::user_id.eq(user_id));
+                match keep_token {
+                    Some(keep) => {
+                        diesel::delete(others.filter(refresh_tokens::token_hash.ne(keep)))
+                            .execute(conn)
+                            .await?
+                    }
+                    None => diesel::delete(others).execute(conn).await?,
+                };
+            }
+            Ok(user)
+        })
         .await?;
 
     Ok(Json(User {
@@ -519,6 +601,8 @@ mod tests {
         let payload = UserUpdatePayload {
             name: Some("".to_string()),
             email: None,
+            current_password: None,
+            refresh_token: None,
         };
         assert!(payload.name.as_ref().unwrap().trim().is_empty());
     }
@@ -528,6 +612,8 @@ mod tests {
         let payload = UserPutPayload {
             name: TEST_NAME.to_string(),
             email: TEST_EMAIL.to_string(),
+            current_password: None,
+            refresh_token: None,
         };
         assert!(!payload.name.trim().is_empty());
     }

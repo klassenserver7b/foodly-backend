@@ -20,10 +20,11 @@ use crate::{
     },
     schema::{invite_codes, refresh_tokens, user_categories, users},
     services::auth::{
-        create_access_token, generate_refresh_token, hash_password, hash_token, jwt_expiry_minutes,
-        jwt_secret, refresh_token_expiry_days, verify_password,
+        create_access_token, generate_refresh_token, hash_password_async, hash_token,
+        jwt_expiry_minutes, jwt_secret, refresh_token_expiry_days, verify_password_async,
     },
     services::invites::{RegistrationMode, normalize_code},
+    services::validation::{validate_email, validate_user_name},
 };
 
 pub fn public_router() -> Router<AppState> {
@@ -88,19 +89,16 @@ async fn register(
         }
     };
 
-    if payload.name.trim().is_empty() {
-        return Err(AppError::Unprocessable("name cannot be empty".into()));
-    }
-    if payload.email.trim().is_empty() {
-        return Err(AppError::Unprocessable("email cannot be empty".into()));
-    }
+    validate_user_name(&payload.name)?;
+    validate_email(&payload.email)?;
     if payload.password.len() < 8 {
         return Err(AppError::Unprocessable(
             "password must be at least 8 characters".into(),
         ));
     }
 
-    let hashed = hash_password(&payload.password)
+    let hashed = hash_password_async(payload.password.clone())
+        .await
         .map_err(|e| AppError::Internal(anyhow::anyhow!("hash: {e}")))?;
 
     let name = payload.name.trim().to_string();
@@ -236,11 +234,14 @@ async fn login(
 
     let Some((id, name, email, profile_picture, password_hash)) = user else {
         // User not found — verify against dummy hash for timing equalization
-        let _ = verify_password(&payload.password, DUMMY_HASH);
+        let _ = verify_password_async(payload.password, DUMMY_HASH.to_string()).await;
         return Err(AppError::Unauthorized("invalid credentials".into()));
     };
 
-    if !verify_password(&payload.password, &password_hash).unwrap_or(false) {
+    if !verify_password_async(payload.password, password_hash)
+        .await
+        .unwrap_or(false)
+    {
         return Err(AppError::Unauthorized("invalid credentials".into()));
     }
 

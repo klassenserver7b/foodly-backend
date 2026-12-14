@@ -1,0 +1,125 @@
+//! Shared input limits and validators for user-supplied text.
+//!
+//! Violations map to `422 Unprocessable` with a message naming the field.
+
+use crate::error::AppError;
+
+pub const MAX_USER_NAME_CHARS: usize = 60;
+/// RFC 5321 path limit.
+pub const MAX_EMAIL_CHARS: usize = 254;
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_TEXT_CHARS: usize = 10_000;
+pub const MAX_RECIPE_STEPS: usize = 100;
+pub const MAX_RECIPE_INGREDIENTS: usize = 200;
+/// Counts not named in the issue, but each item costs work on insert
+/// (sections one statement each), so they are bounded too.
+pub const MAX_RECIPE_SECTIONS: usize = 100;
+pub const MAX_RECIPE_NOTES: usize = 100;
+pub const MAX_RECIPE_TAGS: usize = 100;
+
+/// Rejects `value` if it is longer than `max` characters (not bytes).
+pub fn check_max_chars(field: &str, value: &str, max: usize) -> Result<(), AppError> {
+    if value.chars().count() > max {
+        return Err(AppError::Unprocessable(format!(
+            "{field} must be at most {max} characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Like [`check_max_chars`] for an optional value.
+pub fn check_opt_max_chars(field: &str, value: Option<&str>, max: usize) -> Result<(), AppError> {
+    value.map_or(Ok(()), |v| check_max_chars(field, v, max))
+}
+
+/// A user's display name: non-blank and at most [`MAX_USER_NAME_CHARS`].
+pub fn validate_user_name(name: &str) -> Result<(), AppError> {
+    if name.trim().is_empty() {
+        return Err(AppError::Unprocessable("name cannot be empty".into()));
+    }
+    check_max_chars("name", name.trim(), MAX_USER_NAME_CHARS)
+}
+
+/// An email address (already trimmed by the caller or not; it is trimmed
+/// here): at most [`MAX_EMAIL_CHARS`] and of the shape `local@domain.tld`.
+///
+/// Deliberately a plausibility check, not full RFC 5322: no quoted local
+/// parts, no IP-literal domains, no whitespace or control characters.
+pub fn validate_email(email: &str) -> Result<(), AppError> {
+    let email = email.trim();
+    if email.is_empty() {
+        return Err(AppError::Unprocessable("email cannot be empty".into()));
+    }
+    check_max_chars("email", email, MAX_EMAIL_CHARS)?;
+    if !is_plausible_email(email) {
+        return Err(AppError::Unprocessable(
+            "email is not a valid address".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn is_plausible_email(email: &str) -> bool {
+    if email.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    if local.is_empty() || local.len() > 64 || domain.contains('@') {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    labels.len() >= 2
+        && labels
+            .iter()
+            .all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_ordinary_addresses() {
+        for ok in [
+            "kolja@example.com",
+            "a.b+tag@sub.example.co",
+            "  x@y.de  ",
+            "ümlaut@bücher.de",
+        ] {
+            assert!(validate_email(ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_addresses() {
+        for bad in [
+            "",
+            "plain",
+            "@example.com",
+            "a@",
+            "a@localhost",
+            "a@b@c.de",
+            "a b@c.de",
+            "a@.de",
+            "a@c..de",
+            "a@-c.de",
+        ] {
+            assert!(validate_email(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn rejects_overlong_email() {
+        let email = format!("a@{}.de", "b".repeat(MAX_EMAIL_CHARS));
+        assert!(validate_email(&email).is_err());
+    }
+
+    #[test]
+    fn name_limit_counts_characters() {
+        assert!(validate_user_name(&"ä".repeat(MAX_USER_NAME_CHARS)).is_ok());
+        assert!(validate_user_name(&"ä".repeat(MAX_USER_NAME_CHARS + 1)).is_err());
+        assert!(validate_user_name("   ").is_err());
+    }
+}

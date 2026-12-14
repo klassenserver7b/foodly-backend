@@ -275,8 +275,8 @@ async fn test_create_recipe_rejects_too_many_ingredients() {
     let app = app(test_state().await);
     let (token, _) = register_test_user(&app, "Bulk User", "bulk@example.com", "password123").await;
 
-    // 1001 ingredients — one more than MAX_RECIPE_ITEMS.
-    let ingredients: Vec<Value> = (0..=1000)
+    // 201 ingredients — one more than MAX_RECIPE_INGREDIENTS.
+    let ingredients: Vec<Value> = (0..=200)
         .map(|i| serde_json::json!({ "text": format!("ingredient {i}") }))
         .collect();
 
@@ -303,7 +303,7 @@ async fn test_create_recipe_rejects_too_many_ingredients() {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let json: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
-        json["error"]["message"], "sections accept at most 1000 ingredients in total",
+        json["error"]["message"], "sections accept at most 200 ingredients in total",
         "over-cap ingredient list must be rejected with a clear message"
     );
 }
@@ -586,6 +586,354 @@ async fn test_refresh_reuse_rotated_token() {
         StatusCode::UNAUTHORIZED,
         "reused rotated refresh token must 401"
     );
+}
+
+// ─── Profile changes and field limits (Foodly-FE #500) ──────────────────
+
+/// Sends a JSON request (`body = None` sends none) and returns status + JSON body
+/// (`Value::Null` when the body is empty or not JSON).
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let req = match body {
+        Some(body) => req
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&body).unwrap())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let response = app.clone().oneshot(req).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn refresh_status(app: &axum::Router, refresh: &str) -> StatusCode {
+    send_json(
+        app,
+        "POST",
+        "/api/v1/auth/refresh",
+        None,
+        Some(serde_json::json!({ "refreshToken": refresh })),
+    )
+    .await
+    .0
+}
+
+#[tokio::test]
+async fn test_email_change_requires_current_password() {
+    let app = app(test_state().await);
+    let (access, _) =
+        register_test_user(&app, "Mail User", "mail@example.com", "password123").await;
+
+    for (method, body) in [
+        ("PATCH", serde_json::json!({ "email": "new@example.com" })),
+        (
+            "PUT",
+            serde_json::json!({ "name": "Mail User", "email": "new@example.com" }),
+        ),
+    ] {
+        let (status, json) =
+            send_json(&app, method, "/api/v1/users/me", Some(&access), Some(body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} without password");
+        assert_eq!(json["error"]["code"], "PASSWORD_REQUIRED");
+    }
+
+    let (status, json) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/users/me",
+        Some(&access),
+        Some(
+            serde_json::json!({ "email": "new@example.com", "currentPassword": "wrong-password" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json["error"]["code"], "PASSWORD_INVALID");
+
+    // Neither attempt changed anything.
+    let (_, me) = send_json(&app, "GET", "/api/v1/users/me", Some(&access), None).await;
+    assert_eq!(me["email"], "mail@example.com");
+
+    // Without an email change no password is needed, also for PUT.
+    let (status, me) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/users/me",
+        Some(&access),
+        Some(serde_json::json!({ "name": "Renamed", "email": "mail@example.com" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["name"], "Renamed");
+}
+
+#[tokio::test]
+async fn test_email_change_revokes_other_sessions() {
+    let app = app(test_state().await);
+    let (access, current) =
+        register_test_user(&app, "Mail User", "mail@example.com", "password123").await;
+    let (_, other) = login_test_user(&app, "mail@example.com", "password123").await;
+
+    let (status, me) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/users/me",
+        Some(&access),
+        Some(serde_json::json!({
+            "email": "  new@example.com ",
+            "currentPassword": "password123",
+            "refreshToken": current,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["email"], "new@example.com", "email is stored trimmed");
+
+    assert_eq!(refresh_status(&app, &other).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(refresh_status(&app, &current).await, StatusCode::OK);
+
+    login_test_user(&app, "new@example.com", "password123").await;
+}
+
+#[tokio::test]
+async fn test_email_change_without_refresh_token_revokes_all_sessions() {
+    let app = app(test_state().await);
+    let (access, current) =
+        register_test_user(&app, "Mail User", "mail@example.com", "password123").await;
+
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/users/me",
+        Some(&access),
+        Some(serde_json::json!({
+            "name": "Mail User",
+            "email": "new@example.com",
+            "currentPassword": "password123",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        refresh_status(&app, &current).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn test_profile_field_limits() {
+    let app = app(test_state().await);
+    let (access, _) =
+        register_test_user(&app, "Limit User", "limit@example.com", "password123").await;
+
+    let long_email = format!("a@{}.de", "b".repeat(260));
+    let bad_bodies = [
+        serde_json::json!({ "name": "x".repeat(61) }),
+        serde_json::json!({ "email": "not-an-email", "currentPassword": "password123" }),
+        serde_json::json!({ "email": long_email, "currentPassword": "password123" }),
+    ];
+    for body in bad_bodies {
+        let (status, _) = send_json(
+            &app,
+            "PATCH",
+            "/api/v1/users/me",
+            Some(&access),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+
+    let (status, me) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/users/me",
+        Some(&access),
+        Some(serde_json::json!({ "name": "ä".repeat(60) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "60 characters are allowed");
+    assert_eq!(me["name"], "ä".repeat(60));
+
+    for (name, email) in [
+        ("x".repeat(61), "ok@example.com".to_string()),
+        ("Ok".to_string(), "missing-at.example.com".to_string()),
+        ("Ok".to_string(), long_email.clone()),
+    ] {
+        let (status, _) = send_json(
+            &app,
+            "POST",
+            "/api/v1/auth/register",
+            None,
+            Some(serde_json::json!({ "name": name, "email": email, "password": "password123" })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "register {name} / {email}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_recipe_field_limits() {
+    let app = app(test_state().await);
+    let (access, _) =
+        register_test_user(&app, "Recipe User", "recipe@example.com", "password123").await;
+
+    let section = |steps: Vec<String>| serde_json::json!([{ "name": null, "ingredients": [], "steps": steps }]);
+    let cases = [
+        (
+            serde_json::json!({ "name": "x".repeat(201) }),
+            "name must be at most 200 characters",
+        ),
+        (
+            serde_json::json!({ "name": "Ok", "source": "x".repeat(10_001) }),
+            "source must be at most 10000 characters",
+        ),
+        (
+            serde_json::json!({ "name": "Ok", "notes": ["x".repeat(10_001)] }),
+            "notes must be at most 10000 characters",
+        ),
+        (
+            serde_json::json!({ "name": "Ok", "sections": section(vec!["x".repeat(10_001)]) }),
+            "sections.steps must be at most 10000 characters",
+        ),
+        (
+            serde_json::json!({ "name": "Ok", "sections": section(vec!["step".to_string(); 101]) }),
+            "sections accept at most 100 steps in total",
+        ),
+        (
+            serde_json::json!({ "name": "Ok", "tags": ["x".repeat(201)] }),
+            "tags must be at most 200 characters",
+        ),
+        (
+            serde_json::json!({ "name": "Ok", "sections": vec![serde_json::json!({ "name": null, "ingredients": [], "steps": [] }); 101] }),
+            "sections accepts at most 100 entries",
+        ),
+        (
+            serde_json::json!({ "name": "Ok", "sections": [{
+                "name": null,
+                "ingredients": [{ "text": "x".repeat(10_001) }],
+                "steps": [],
+            }] }),
+            "ingredients.text must be at most 10000 characters",
+        ),
+    ];
+    for (body, message) in cases {
+        let (status, json) =
+            send_json(&app, "POST", "/api/v1/recipes", Some(&access), Some(body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{message}");
+        assert_eq!(json["error"]["message"], message);
+    }
+
+    // Exactly at the limits is fine.
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/recipes",
+        Some(&access),
+        Some(serde_json::json!({
+            "name": "x".repeat(200),
+            "notes": ["x".repeat(10_000)],
+            "sections": section(vec!["step".to_string(); 100]),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_category_field_limits() {
+    let app = app(test_state().await);
+    let (access, _) = register_test_user(&app, "Cat User", "cat@example.com", "password123").await;
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/categories",
+        Some(&access),
+        Some(serde_json::json!({ "name": "x".repeat(201), "color": "#fff" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        json["error"]["message"],
+        "name must be at most 200 characters"
+    );
+}
+
+#[tokio::test]
+async fn test_profile_update_is_rate_limited() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "U", "rate500@example.com", "password123").await;
+    let user_id = me_id(&app, &token).await;
+
+    // As in test_profile_picture_upload_is_rate_limited: the full app runs
+    // with rate limiting disabled, so mount the users router directly.
+    let users = foodly_backend::api::rest::users::router_with_rate_limit(
+        foodly_backend::RateLimitMode::Direct,
+    )
+    .with_state(state);
+    let body = serde_json::json!({ "email": "x@example.com", "currentPassword": "guess" });
+    let mut statuses = Vec::new();
+    for _ in 0..6 {
+        let mut request = Request::builder()
+            .method("PATCH")
+            .uri("/me")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        request.extensions_mut().insert(user_id);
+        statuses.push(users.clone().oneshot(request).await.unwrap().status());
+    }
+    assert!(
+        statuses[..5].iter().all(|s| *s == StatusCode::FORBIDDEN),
+        "burst of 5 allowed: {statuses:?}"
+    );
+    assert_eq!(statuses[5], StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn test_negative_limit_is_clamped() {
+    let app = app(test_state().await);
+    let (access, _) =
+        register_test_user(&app, "Page User", "page@example.com", "password123").await;
+    create_test_recipe(&app, &access, "Only").await;
+
+    for uri in [
+        "/api/v1/recipes?limit=-1",
+        "/api/v1/categories?limit=-1",
+        "/api/v1/recipes?limit=0",
+    ] {
+        let (status, json) = send_json(&app, "GET", uri, Some(&access), None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert!(json["data"].is_array(), "{uri}");
+    }
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/recipes/search?limit=-5",
+        Some(&access),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["data"].as_array().unwrap().len(), 1);
 }
 
 // ─── Image tests ────────────────────────────────────────────────────────

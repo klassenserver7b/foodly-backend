@@ -5,6 +5,14 @@
 {$API_DOMAIN} {
 	encode zstd gzip
 
+	# No includeSubDomains/preload: the frontend's domain decides that for itself.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+
 	# Uploads are capped at 8 MiB in the backend; leave room for multipart overhead.
 	request_body {
 		max_size 10MB

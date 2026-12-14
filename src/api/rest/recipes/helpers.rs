@@ -12,24 +12,66 @@ use crate::schema::{
     recipe_tags, recipe_viewers, recipes, sections, steps,
 };
 
-/// Upper bound on ingredients summed across all sections of a recipe.
-///
-/// Ingredient lists used to be inserted one row per statement; an unbounded
-/// list meant tens of thousands of sequential round-trips inside a single
-/// transaction. The batch insert below removes that cost, and this cap keeps
-/// the statement size itself bounded.
-pub(super) const MAX_RECIPE_ITEMS: usize = 1000;
-
-/// Rejects payloads whose combined ingredient count exceeds [`MAX_RECIPE_ITEMS`].
+/// Rejects payloads over the field limits in [`crate::services::validation`]:
+/// title length, free-text lengths, and the step and ingredient counts summed
+/// across all sections (which also bounds the batch insert statements).
 pub(super) fn validate_recipe_limits(payload: &CreateRecipe) -> Result<(), AppError> {
-    let total: usize = payload
-        .sections
-        .iter()
-        .map(|section| section.ingredients.len())
-        .sum();
-    if total > MAX_RECIPE_ITEMS {
+    use crate::services::validation::{
+        MAX_RECIPE_INGREDIENTS, MAX_RECIPE_NOTES, MAX_RECIPE_SECTIONS, MAX_RECIPE_STEPS,
+        MAX_RECIPE_TAGS, MAX_TEXT_CHARS, MAX_TITLE_CHARS, check_max_chars, check_opt_max_chars,
+    };
+
+    for (field, count, max) in [
+        ("sections", payload.sections.len(), MAX_RECIPE_SECTIONS),
+        ("notes", payload.notes.len(), MAX_RECIPE_NOTES),
+        ("tags", payload.tags.len(), MAX_RECIPE_TAGS),
+    ] {
+        if count > max {
+            return Err(AppError::Unprocessable(format!(
+                "{field} accepts at most {max} entries"
+            )));
+        }
+    }
+    for tag in &payload.tags {
+        check_max_chars("tags", tag, MAX_TITLE_CHARS)?;
+    }
+
+    check_max_chars("name", &payload.name, MAX_TITLE_CHARS)?;
+    check_opt_max_chars("source", payload.source.as_deref(), MAX_TEXT_CHARS)?;
+    check_opt_max_chars("time", payload.time.as_deref(), MAX_TEXT_CHARS)?;
+    check_opt_max_chars("sizeText", payload.size_text.as_deref(), MAX_TEXT_CHARS)?;
+    for note in &payload.notes {
+        check_max_chars("notes", note, MAX_TEXT_CHARS)?;
+    }
+
+    let mut steps = 0;
+    let mut ingredients = 0;
+    for section in &payload.sections {
+        check_opt_max_chars("sections.name", section.name.as_deref(), MAX_TEXT_CHARS)?;
+        for step in &section.steps {
+            check_max_chars("sections.steps", step, MAX_TEXT_CHARS)?;
+        }
+        for item in &section.ingredients {
+            check_opt_max_chars("ingredients.text", item.text.as_deref(), MAX_TEXT_CHARS)?;
+            check_opt_max_chars("ingredients.amount", item.amount.as_deref(), MAX_TEXT_CHARS)?;
+            check_opt_max_chars(
+                "ingredients.amountPrefix",
+                item.amount_prefix.as_deref(),
+                MAX_TEXT_CHARS,
+            )?;
+            check_opt_max_chars("ingredients.unit", item.unit.as_deref(), MAX_TEXT_CHARS)?;
+        }
+        steps += section.steps.len();
+        ingredients += section.ingredients.len();
+    }
+    if steps > MAX_RECIPE_STEPS {
         return Err(AppError::Unprocessable(format!(
-            "sections accept at most {MAX_RECIPE_ITEMS} ingredients in total"
+            "sections accept at most {MAX_RECIPE_STEPS} steps in total"
+        )));
+    }
+    if ingredients > MAX_RECIPE_INGREDIENTS {
+        return Err(AppError::Unprocessable(format!(
+            "sections accept at most {MAX_RECIPE_INGREDIENTS} ingredients in total"
         )));
     }
     if matches!(&payload.nutrition, Some(Some(n)) if !n.is_valid()) {

@@ -4,7 +4,7 @@
 //! refresh, logout, and session management using JWT access tokens
 //! and opaque refresh tokens stored as SHA-256 hashes.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use argon2::{
     Argon2, PasswordHash,
@@ -93,6 +93,40 @@ pub fn verify_password(password: &str, hash: &str) -> anyhow::Result<bool> {
         Ok(()) => Ok(true),
         Err(_) => Ok(false),
     }
+}
+
+/// Caps concurrent argon2 runs at the number of CPU cores, so a burst of
+/// logins queues instead of starving the blocking pool and the runtime.
+static ARGON2_PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+
+fn argon2_permits() -> Arc<tokio::sync::Semaphore> {
+    ARGON2_PERMITS
+        .get_or_init(|| {
+            let cores = std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get);
+            Arc::new(tokio::sync::Semaphore::new(cores))
+        })
+        .clone()
+}
+
+/// [`hash_password`] on the blocking pool, limited by the argon2 semaphore.
+/// Use this from async handlers: argon2 takes tens of milliseconds of CPU.
+pub async fn hash_password_async(password: String) -> anyhow::Result<String> {
+    let permit = argon2_permits().acquire_owned().await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        hash_password(&password)
+    })
+    .await?
+}
+
+/// [`verify_password`] on the blocking pool, limited by the argon2 semaphore.
+pub async fn verify_password_async(password: String, hash: String) -> anyhow::Result<bool> {
+    let permit = argon2_permits().acquire_owned().await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        verify_password(&password, &hash)
+    })
+    .await?
 }
 
 /// Generate a random refresh token (32 bytes, hex-encoded).

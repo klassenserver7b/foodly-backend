@@ -30,7 +30,7 @@ List endpoints that can grow unbounded (like recipes) use **offset-based paginat
 | Parameter | Type             | Default | Description                                                        |
 |-----------|------------------|---------|--------------------------------------------------------------------|
 | `page`    | `integer`        | `1`     | The page number to fetch (1-indexed). Server clamps to `1..=10000`. |
-| `limit`   | `integer`        | `20`    | Max items per page (server caps at 100).                           |
+| `limit`   | `integer`        | `20`    | Max items per page. Server clamps to `1..=100`.                    |
 
 Values outside those ranges are clamped rather than rejected, so an
 out-of-range page yields an empty list instead of an error. Because the offset
@@ -137,7 +137,8 @@ the same transaction. It can be renamed or deleted like any other category and i
 - `403 Forbidden` with `code: "INVITE_INVALID"` — `invite` mode and the code is missing, unknown or already used.
 - `403 Forbidden` with `code: "REGISTRATION_CLOSED"` — `closed` mode.
 - `409 Conflict` — email already registered.
-- `422 Unprocessable` — validation failure (missing fields, weak password, etc.).
+- `422 Unprocessable` — validation failure (missing fields, weak password, name longer than 60 characters,
+  invalid email or longer than 254 characters, etc.).
 
 ---
 
@@ -244,14 +245,30 @@ Update the authenticated user's profile fields. Only provided fields are updated
 **Request:**
 ```json
 {
-  "name": "Kolja M."
+  "name": "Kolja M.",
+  "email": "kolja.m@example.com",
+  "currentPassword": "password123",
+  "refreshToken": "dGhpcyBpcyBhIHJlZnJlc2g..."
 }
 ```
+
+Name and email are trimmed. `name`: 1–60 characters. `email`: at most 254 characters and of the
+form `local@domain.tld`.
+
+**Changing the email** (any textual change of the stored value) requires `currentPassword`. On
+success every refresh token of the user is revoked except `refreshToken`, the caller's own, if
+sent; without it all sessions end. `currentPassword` and `refreshToken` are ignored when the email
+stays the same.
+
+`PATCH` and `PUT /users/me` together are rate limited per user (burst 5, then one every 30 s;
+`429 TOO_MANY_REQUESTS`), so the password check cannot be used to guess passwords.
 
 **Response `200 OK`:** *(returns the full updated user object, same shape as `GET /users/me`)*
 
 **Errors:**
-- `422 Unprocessable` — name empty, etc.
+- `403 PASSWORD_REQUIRED` — email changes but `currentPassword` is missing.
+- `403 PASSWORD_INVALID` — `currentPassword` is wrong.
+- `422 Unprocessable` — name empty or longer than 60 characters, email invalid or too long.
 
 ---
 
@@ -265,14 +282,20 @@ deserialization rather than silently keeping the old value.
 ```json
 {
   "name": "Kolja M.",
-  "email": "kolja@example.com"
+  "email": "kolja@example.com",
+  "currentPassword": "password123",
+  "refreshToken": "dGhpcyBpcyBhIHJlZnJlc2g..."
 }
 ```
+
+Same rules as `PATCH`: `currentPassword` is required only if `email` differs from the stored one,
+and then other sessions are revoked.
 
 **Response `200 OK`:** *(returns the full updated user object, same shape as `GET /users/me`)*
 
 **Errors:**
-- `422 Unprocessable` — `name` or `email` empty.
+- `403 PASSWORD_REQUIRED` / `403 PASSWORD_INVALID` — see `PATCH`.
+- `422 Unprocessable` — `name` or `email` empty, too long or (email) invalid.
 
 ---
 
@@ -599,6 +622,12 @@ Create a new recipe. The authenticated user becomes the `owner`.
 **Errors:**
 - `422 Unprocessable` — validation failure (empty name, image the caller may not use, etc.).
 
+> **Field limits** (create and update, `422` with a message naming the field): `name` at most 200
+> characters; `source`, `time`, `sizeText`, every `notes` entry, section `name`, every step and every
+> ingredient `text`/`amount`/`amountPrefix`/`unit` at most 10 000 characters; at most 100 steps and
+> 200 ingredients summed across all sections; at most 100 sections, 100 notes and 100 tags of at most
+> 200 characters each.
+
 ---
 
 ### `PUT /api/v1/recipes/:id`
@@ -853,6 +882,9 @@ Create a new category.
 ```
 
 **Response `200 OK`:** *(full category object; `recipes` starts as `[]`, `order` is auto-assigned)*
+
+`name` and `color` must be non-empty; `name`, `color`, `colorLight` and `colorDark` at most 200
+characters (`422` otherwise, also for `PUT`).
 
 ---
 

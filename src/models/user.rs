@@ -10,15 +10,30 @@ pub struct User {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UserUpdatePayload {
     pub name: Option<String>,
     pub email: Option<String>,
+    /// Required (and verified) when `email` changes.
+    #[serde(default)]
+    pub current_password: Option<String>,
+    /// The caller's own refresh token: it survives the revocation that
+    /// follows an email change. Without it every session is revoked.
+    #[serde(default)]
+    pub refresh_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UserPutPayload {
     pub name: String,
     pub email: String,
+    /// Required (and verified) when `email` changes.
+    #[serde(default)]
+    pub current_password: Option<String>,
+    /// See [`UserUpdatePayload::refresh_token`].
+    #[serde(default)]
+    pub refresh_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

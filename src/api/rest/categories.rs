@@ -47,7 +47,7 @@ async fn list_categories(
     Query(pagination): Query<PaginationQuery>,
 ) -> Result<Json<PaginatedResponse<Category>>, AppError> {
     let u_id = user_id;
-    let limit = pagination.limit.unwrap_or(20).min(100);
+    let limit = pagination.limit.unwrap_or(20).clamp(1, 100);
     let page = pagination.page.unwrap_or(1).clamp(1, MAX_PAGE);
     let offset = (page - 1) * limit;
 
@@ -132,17 +132,33 @@ async fn list_categories(
     }))
 }
 
-async fn create_category(
-    State(state): State<AppState>,
-    Extension(user_id): Extension<i64>,
-    Json(payload): Json<CreateCategory>,
-) -> Result<Json<Category>, AppError> {
+/// Non-empty name and color; name and colors at most
+/// [`MAX_TITLE_CHARS`](crate::services::validation::MAX_TITLE_CHARS) characters.
+fn validate_category(payload: &CreateCategory) -> Result<(), AppError> {
+    use crate::services::validation::{MAX_TITLE_CHARS, check_max_chars, check_opt_max_chars};
+
     if payload.name.is_empty() {
         return Err(AppError::Unprocessable("Name cannot be empty".into()));
     }
     if payload.color.is_empty() {
         return Err(AppError::Unprocessable("Color cannot be empty".into()));
     }
+    check_max_chars("name", &payload.name, MAX_TITLE_CHARS)?;
+    check_max_chars("color", &payload.color, MAX_TITLE_CHARS)?;
+    check_opt_max_chars(
+        "colorLight",
+        payload.color_light.as_deref(),
+        MAX_TITLE_CHARS,
+    )?;
+    check_opt_max_chars("colorDark", payload.color_dark.as_deref(), MAX_TITLE_CHARS)
+}
+
+async fn create_category(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<i64>,
+    Json(payload): Json<CreateCategory>,
+) -> Result<Json<Category>, AppError> {
+    validate_category(&payload)?;
 
     let u_id = user_id;
     let mut conn = state.pool.get().await?;
@@ -179,12 +195,7 @@ async fn update_category(
     Path(id): Path<i64>,
     Json(payload): Json<CreateCategory>,
 ) -> Result<Json<Category>, AppError> {
-    if payload.name.is_empty() {
-        return Err(AppError::Unprocessable("Name cannot be empty".into()));
-    }
-    if payload.color.is_empty() {
-        return Err(AppError::Unprocessable("Color cannot be empty".into()));
-    }
+    validate_category(&payload)?;
 
     let u_id = user_id;
     let mut conn = state.pool.get().await?;
