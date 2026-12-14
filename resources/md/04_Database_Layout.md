@@ -110,6 +110,19 @@ CREATE INDEX idx_images_owner_id ON images(owner_id);
 > The actual image binary lives on disk at `<storage_root>/<hash[0:2]>/<hash[2:4]>/<hash>`. `owner_id`
 > records who uploaded the image so that only the owner may delete it.
 
+### `image_uploaders`
+
+Everyone who uploaded an image's bytes (the owner included). Recipes may only reference images the user
+owns or has uploaded, or that are already attached to the recipe.
+
+```sql
+CREATE TABLE image_uploaders (
+    image_id BIGINT NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    user_id  BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (image_id, user_id)
+);
+```
+
 ---
 
 ### `recipes`

@@ -579,10 +579,16 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > as image ids (or `null` / `[]`), while responses return full `ImageRef` objects
 > `{ id, hash, name }` (`mainImage` is `null` when unset).
 
+> A recipe may only reference images the caller owns or has uploaded (re-uploading identical bytes
+> counts), plus — on `PUT` — images already attached to this recipe, so an editor keeps the owner's photos.
+> `POST /recipes/:id/copy` may reuse the source recipe's images (the copy keeps referencing them, so their owner
+> cannot delete them while the copy exists). Anything else, including unknown ids, is
+> `422` with a message naming the field (`mainImage: …` / `images[2]: …`).
+
 **Response `200 OK`:** *(full recipe object, same shape as `GET /recipes/:id`)*
 
 **Errors:**
-- `422 Unprocessable` — validation failure (empty name, etc.).
+- `422 Unprocessable` — validation failure (empty name, image the caller may not use, etc.).
 
 ---
 
@@ -598,7 +604,8 @@ stored value stays, `null` clears it.)*
 **Errors:**
 - `403 Forbidden` — user is viewer or has no access.
 - `404 Not Found` — recipe does not exist.
-- `422 Unprocessable` — validation failure (empty name, negative `nutrition` value, etc.).
+- `422 Unprocessable` — validation failure (empty name, negative `nutrition` value, an image the caller may not
+  use — see `POST /recipes`, etc.).
 
 ---
 
@@ -1058,7 +1065,7 @@ Upload an image. **Requires authentication** (`Authorization: Bearer <token>`). 
 
 **Response `201 Created`** for a new image, **`200 OK`** when re-uploading identical
 bytes (the content hash already exists, so the existing row is returned — the upload
-is idempotent):
+is idempotent; the owner stays, but the caller is recorded as an uploader and may use the image in recipes):
 ```json
 {
   "id": 7,

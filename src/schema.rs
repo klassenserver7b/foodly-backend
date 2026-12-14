@@ -208,6 +208,13 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    image_uploaders (image_id, user_id) {
+        image_id -> BigInt,
+        user_id -> BigInt,
+    }
+}
+
 // Foreign-key relations used by DSL joins in the codebase.
 diesel::joinable!(recipe_ingredients -> sections (section_id));
 diesel::joinable!(recipe_ingredients -> ingredients (ingredient_id));
@@ -237,4 +244,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     groups,
     group_members,
     invite_codes,
+    image_uploaders,
 );

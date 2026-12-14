@@ -19,7 +19,7 @@ use crate::models::image::Image;
 use crate::services::storage;
 use crate::{AppState, RateLimitMode, SecureClientIpKeyExtractor};
 
-use crate::schema::{images, recipe_images, recipes, users};
+use crate::schema::{image_uploaders, images, recipe_images, recipes, users};
 
 /// Largest accepted image body (upload and URL import).
 pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -133,6 +133,17 @@ pub async fn store_image(
                     .await?;
                 (image, StatusCode::OK)
             };
+
+            // Uploading the bytes entitles the caller to reference the image
+            // in their recipes, even when someone else uploaded it first.
+            diesel::insert_into(image_uploaders::table)
+                .values((
+                    image_uploaders::image_id.eq(image.0),
+                    image_uploaders::user_id.eq(user_id),
+                ))
+                .on_conflict_do_nothing()
+                .execute(conn)
+                .await?;
 
             Ok((image, status_code))
         })

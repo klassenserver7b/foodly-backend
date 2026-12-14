@@ -5,10 +5,11 @@ use crate::models::recipe::{
 use diesel::prelude::*;
 use diesel::result::OptionalExtension;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use std::collections::HashSet;
 
 use crate::schema::{
-    ingredients, recipe_editors, recipe_images, recipe_ingredients, recipe_tags, recipe_viewers,
-    recipes, sections, steps,
+    image_uploaders, images, ingredients, recipe_editors, recipe_images, recipe_ingredients,
+    recipe_tags, recipe_viewers, recipes, sections, steps,
 };
 
 /// Upper bound on ingredients summed across all sections of a recipe.
@@ -248,6 +249,74 @@ pub(super) async fn insert_recipe_images(
         .on_conflict_do_nothing()
         .execute(conn)
         .await?;
+    Ok(())
+}
+
+/// Rejects image ids in `images` / `mainImage` the user may not attach (422).
+///
+/// Allowed are images the user owns or has uploaded, and images already
+/// attached (gallery or main image) to one of `attached_to`: the recipe being
+/// edited, so an editor keeps the owner's photos, or the source of a copy.
+/// Unknown ids are rejected the same way, so ids cannot be probed.
+pub(super) async fn check_image_refs(
+    u_id: i64,
+    payload: &CreateRecipe,
+    attached_to: &[i64],
+    conn: &mut AsyncPgConnection,
+) -> Result<(), AppError> {
+    let requested: Vec<i64> = payload
+        .images
+        .iter()
+        .copied()
+        .chain(payload.main_image)
+        .collect();
+    if requested.is_empty() {
+        return Ok(());
+    }
+
+    let allowed: HashSet<i64> = images::table
+        .filter(images::id.eq_any(&requested))
+        .filter(
+            images::owner_id
+                .assume_not_null()
+                .eq(u_id)
+                .or(diesel::dsl::exists(
+                    image_uploaders::table
+                        .filter(image_uploaders::image_id.eq(images::id))
+                        .filter(image_uploaders::user_id.eq(u_id)),
+                ))
+                .or(diesel::dsl::exists(
+                    recipe_images::table
+                        .filter(recipe_images::recipe_id.eq_any(attached_to))
+                        .filter(recipe_images::image_id.eq(images::id)),
+                ))
+                .or(diesel::dsl::exists(
+                    recipes::table
+                        .filter(recipes::id.eq_any(attached_to))
+                        .filter(recipes::main_image_id.eq(images::id.nullable())),
+                )),
+        )
+        .select(images::id)
+        .load::<i64>(conn)
+        .await?
+        .into_iter()
+        .collect();
+
+    if let Some(id) = payload.main_image.filter(|id| !allowed.contains(id)) {
+        return Err(AppError::Unprocessable(format!(
+            "mainImage: image {id} does not exist or may not be used"
+        )));
+    }
+    if let Some((pos, id)) = payload
+        .images
+        .iter()
+        .enumerate()
+        .find(|(_, id)| !allowed.contains(id))
+    {
+        return Err(AppError::Unprocessable(format!(
+            "images[{pos}]: image {id} does not exist or may not be used"
+        )));
+    }
     Ok(())
 }
 

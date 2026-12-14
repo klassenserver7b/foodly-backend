@@ -3628,3 +3628,231 @@ mod sharing_groups {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }
+
+// ─── Recipe image references (Foodly-FE #496) ──────────────────────────
+
+/// Upload `bytes` as `token` and return the image id (any 2xx).
+async fn upload_image_id(app: &axum::Router, token: &str, bytes: &[u8]) -> i64 {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/images")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "image/png")
+                .body(Body::from(bytes.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(response.status().is_success(), "image upload failed");
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    json["id"].as_i64().unwrap()
+}
+
+/// `POST /recipes` (no `id`) or `PUT /recipes/{id}` with the given images.
+async fn send_recipe_with_images(
+    app: &axum::Router,
+    token: &str,
+    id: Option<i64>,
+    main_image: Option<i64>,
+    images: &[i64],
+) -> (StatusCode, Value) {
+    let payload = serde_json::json!({
+        "name": "Bilder", "tags": [], "source": null, "time": null,
+        "workMinutes": null, "overallMinutes": null, "sizeNumber": null,
+        "sizeText": null, "notes": [], "mainImage": main_image,
+        "images": images, "sections": []
+    });
+    let (method, uri) = id.map_or_else(
+        || ("POST", "/api/v1/recipes".to_string()),
+        |id| ("PUT", format!("/api/v1/recipes/{id}")),
+    );
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn test_recipe_rejects_foreign_and_unknown_image_ids() {
+    let app = app(test_state().await);
+    let (token_a, _) = register_test_user(&app, "A", "img496a@example.com", "Password123!").await;
+    let (token_b, _) = register_test_user(&app, "B", "img496b@example.com", "Password123!").await;
+    let foreign = upload_image_id(&app, &token_a, &test_png(b"496 private of A")).await;
+    let own = upload_image_id(&app, &token_b, &test_png(b"496 own of B")).await;
+
+    let (status, body) = send_recipe_with_images(&app, &token_b, None, None, &[own, foreign]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("images[1]:"),
+        "field error must name the offending entry: {body}"
+    );
+    let (status, body) = send_recipe_with_images(&app, &token_b, None, Some(foreign), &[]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("mainImage:")
+    );
+    let (status, _) = send_recipe_with_images(&app, &token_b, None, None, &[i64::MAX]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "unknown id");
+
+    let (status, recipe) = send_recipe_with_images(&app, &token_b, None, Some(own), &[own]).await;
+    assert_eq!(status, StatusCode::OK, "own images are fine");
+    let r_id = recipe["id"].as_i64().unwrap();
+
+    let (status, _) = send_recipe_with_images(&app, &token_b, Some(r_id), None, &[foreign]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "PUT gallery");
+    let (status, _) =
+        send_recipe_with_images(&app, &token_b, Some(r_id), Some(foreign), &[own]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "PUT mainImage");
+
+    // The rejected PUTs changed nothing.
+    let stored = get_recipe_json(&app, &token_b, r_id).await;
+    assert_eq!(stored["mainImage"]["id"], own);
+    assert_eq!(stored["images"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn test_recipe_editor_keeps_owner_images_but_adds_only_own() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token_o, _) = register_test_user(&app, "O", "img496o@example.com", "Password123!").await;
+    let (token_e, _) = register_test_user(&app, "E", "img496e@example.com", "Password123!").await;
+    let editor_id = me_id(&app, &token_e).await;
+    let gallery = upload_image_id(&app, &token_o, &test_png(b"496 owner gallery")).await;
+    let main = upload_image_id(&app, &token_o, &test_png(b"496 owner main")).await;
+    let unattached = upload_image_id(&app, &token_o, &test_png(b"496 owner other")).await;
+    let editors_own = upload_image_id(&app, &token_e, &test_png(b"496 editor own")).await;
+
+    let (status, recipe) =
+        send_recipe_with_images(&app, &token_o, None, Some(main), &[gallery]).await;
+    assert_eq!(status, StatusCode::OK);
+    let r_id = recipe["id"].as_i64().unwrap();
+    add_recipe_member(&state, "recipe_editors", r_id, editor_id).await;
+
+    let (status, _) =
+        send_recipe_with_images(&app, &token_e, Some(r_id), Some(main), &[gallery]).await;
+    assert_eq!(status, StatusCode::OK, "editor saves the owner's images");
+    let (status, _) =
+        send_recipe_with_images(&app, &token_e, Some(r_id), Some(gallery), &[main]).await;
+    assert_eq!(status, StatusCode::OK, "attached images may switch roles");
+    let (status, _) = send_recipe_with_images(
+        &app,
+        &token_e,
+        Some(r_id),
+        Some(gallery),
+        &[main, unattached],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "owner's image that is not on this recipe"
+    );
+    let (status, _) = send_recipe_with_images(
+        &app,
+        &token_e,
+        Some(r_id),
+        Some(gallery),
+        &[main, editors_own],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "editor adds an own image");
+}
+
+#[tokio::test]
+async fn test_recipe_image_reuploaded_by_second_user_is_usable() {
+    let app = app(test_state().await);
+    let (token_a, _) = register_test_user(&app, "A", "img496r1@example.com", "Password123!").await;
+    let (token_b, _) = register_test_user(&app, "B", "img496r2@example.com", "Password123!").await;
+    let bytes = test_png(b"496 same photo from the same recipe page");
+    let first = upload_image_id(&app, &token_a, &bytes).await;
+    let second = upload_image_id(&app, &token_b, &bytes).await;
+    assert_eq!(first, second, "content-addressed: same row");
+
+    let (status, _) = send_recipe_with_images(&app, &token_b, None, Some(second), &[second]).await;
+    assert_eq!(status, StatusCode::OK, "B uploaded the bytes too");
+}
+
+#[tokio::test]
+async fn test_recipe_copy_keeps_source_images() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token_o, _) = register_test_user(&app, "O", "img496c1@example.com", "Password123!").await;
+    let (token_v, _) = register_test_user(&app, "V", "img496c2@example.com", "Password123!").await;
+    let viewer_id = me_id(&app, &token_v).await;
+    let img = upload_image_id(&app, &token_o, &test_png(b"496 copy source")).await;
+    let (status, recipe) = send_recipe_with_images(&app, &token_o, None, Some(img), &[img]).await;
+    assert_eq!(status, StatusCode::OK);
+    let r_id = recipe["id"].as_i64().unwrap();
+    add_recipe_member(&state, "recipe_viewers", r_id, viewer_id).await;
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/recipes/{r_id}/copy"))
+                .header(header::AUTHORIZATION, format!("Bearer {token_v}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let copy: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(copy["mainImage"]["id"], img);
+    assert_eq!(copy["images"][0]["id"], img);
+}
+
+#[tokio::test]
+async fn test_recipe_may_use_own_profile_picture_bytes() {
+    let app = app(test_state().await);
+    let (token_a, _) = register_test_user(&app, "A", "img496p1@example.com", "Password123!").await;
+    let (token_b, _) = register_test_user(&app, "B", "img496p2@example.com", "Password123!").await;
+    let bytes = test_png(b"496 photo that B also uses as profile picture");
+    let id = upload_image_id(&app, &token_a, &bytes).await;
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/users/me/profile-picture")
+                .header(header::AUTHORIZATION, format!("Bearer {token_b}"))
+                .header(header::CONTENT_TYPE, "image/png")
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let (status, _) = send_recipe_with_images(&app, &token_b, None, Some(id), &[]).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "B uploaded the bytes as profile picture"
+    );
+}

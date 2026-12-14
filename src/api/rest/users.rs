@@ -19,7 +19,7 @@ use crate::{
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
-use crate::schema::{images, recipe_ingredients, recipes, sections, users};
+use crate::schema::{image_uploaders, images, recipe_ingredients, recipes, sections, users};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -176,6 +176,17 @@ async fn update_profile_picture(
             ))
             .on_conflict(images::hash)
             .do_nothing()
+            .execute(conn)
+            .await?;
+        // As in `store_image`: the uploader may use the image in recipes.
+        diesel::insert_into(image_uploaders::table)
+            .values(
+                images::table
+                    .filter(images::hash.eq(&new_hash))
+                    .select((images::id, user_id.into_sql::<diesel::sql_types::BigInt>())),
+            )
+            .into_columns((image_uploaders::image_id, image_uploaders::user_id))
+            .on_conflict_do_nothing()
             .execute(conn)
             .await?;
 

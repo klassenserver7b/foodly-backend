@@ -266,6 +266,17 @@ async fn create_recipe(
     Extension(user_id): Extension<i64>,
     Json(payload): Json<CreateRecipe>,
 ) -> Result<Json<Recipe>, AppError> {
+    insert_recipe(state, user_id, payload, None).await
+}
+
+/// Creates a recipe owned by `user_id`. `copied_from` is the source recipe of
+/// a copy: its images may be reused even if they belong to someone else.
+async fn insert_recipe(
+    state: AppState,
+    user_id: i64,
+    payload: CreateRecipe,
+    copied_from: Option<i64>,
+) -> Result<Json<Recipe>, AppError> {
     if payload.name.is_empty() {
         return Err(AppError::Unprocessable("Name cannot be empty".into()));
     }
@@ -276,6 +287,8 @@ async fn create_recipe(
 
     let rec_id = conn
         .transaction::<_, AppError, _>(async move |conn| {
+            let attached_to: Vec<i64> = copied_from.into_iter().collect();
+            helpers::check_image_refs(u_id, &payload, &attached_to, conn).await?;
             let rec_id: i64 = diesel::insert_into(recipes::table)
                 .values((
                     recipes::owner_id.eq(u_id),
@@ -327,6 +340,7 @@ async fn update_recipe(
 
     conn.transaction::<_, AppError, _>(async move |conn| {
         helpers::check_can_edit(r_id, u_id, conn).await?;
+        helpers::check_image_refs(u_id, &payload, &[r_id], conn).await?;
         helpers::update_recipe_metadata(r_id, &payload, conn).await?;
         helpers::replace_recipe_tags(r_id, payload.tags.clone(), conn).await?;
         helpers::replace_recipe_images(r_id, payload.images.clone(), conn).await?;
@@ -382,7 +396,7 @@ async fn copy_recipe(
 
     let create_payload = helpers::create_recipe_copy(original);
 
-    create_recipe(State(state), Extension(user_id), Json(create_payload)).await
+    insert_recipe(state, user_id, create_payload, Some(id)).await
 }
 
 /// `PUT /recipes/{id}/ratings/me`: sets or replaces the caller's rating.
