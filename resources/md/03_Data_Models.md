@@ -206,10 +206,14 @@ needs to render — the `hash` for the serve URL and the display `name` — and 
 | `owner`   | `UserId`        | Creator of the group. Only the owner can modify it.   |
 | `members` | `UserId[]`      | List of member user IDs (does not include the owner). |
 
-> **Groups ↔ Recipes:** Groups are **not** linked to recipes in the data model. When sharing a recipe via a group, the
-> frontend expands the group's members and adds them individually to the recipe's `editors`/`viewers`. This means adding
-> someone to a group later does **not** retroactively grant them access to previously-shared recipes. This trade-off is
-> documented and may be revisited.
+Constraints: `name` trimmed, 1–60 characters; at most 50 `members`, only existing users, never the owner. Owner and
+members can read a group; only the owner can modify or delete it.
+
+> **Groups ↔ Recipes (decision F1 a):** Groups are **not** linked to recipes in the data model. When sharing a recipe
+> via a group, the frontend expands the group's members and adds them individually to the recipe's `editors`/`viewers`.
+> This means adding someone to a group later does **not** retroactively grant them access to previously-shared recipes.
+> The "recipes of a group" are derived: recipes that every person of the group (owner and members) can access as owner,
+> editor or viewer (`filters.group` in `POST /recipes/search`). Deleting a group leaves recipe access untouched.
 
 ---
 
@@ -227,6 +231,9 @@ needs to render — the `hash` for the serve URL and the display `name` — and 
 | Read / write comments  | ✅     | ✅      | ✅      | ❌     |
 | Delete any comment     | ✅     | ❌      | ❌      | ❌     |
 | Delete own comment     | ✅     | ✅      | ✅      | ❌     |
+
+`editors` and `viewers` exclude each other: putting a user into one list removes them from the other. A user who
+switches roles keeps their `added_at` (`myAccessSince`).
 
 ---
 

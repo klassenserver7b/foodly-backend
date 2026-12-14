@@ -3095,3 +3095,536 @@ mod url_import {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }
+
+// ─── Sharing and groups (Foodly-FE #479) ──────────────────────────────────
+
+mod sharing_groups {
+    use super::*;
+
+    /// Sends `method uri` with an optional JSON body as `token`; returns the
+    /// status and the parsed body (`Value::Null` when empty).
+    async fn send(
+        app: &axum::Router,
+        token: &str,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if body.is_some() {
+            req = req.header(header::CONTENT_TYPE, "application/json");
+        }
+        let body = body.map_or_else(Body::empty, |b| Body::from(serde_json::to_vec(&b).unwrap()));
+        let response = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, json)
+    }
+
+    async fn user(app: &axum::Router, name: &str) -> (String, i64) {
+        let email = format!("{}@example.com", name.to_lowercase());
+        let (token, _) = register_test_user(app, name, &email, "password123").await;
+        let id = me_id(app, &token).await;
+        (token, id)
+    }
+
+    async fn share(
+        app: &axum::Router,
+        token: &str,
+        recipe: i64,
+        list: &str,
+        ids: &[i64],
+    ) -> (StatusCode, Value) {
+        send(
+            app,
+            token,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}/{list}"),
+            Some(serde_json::json!({ "userIds": ids })),
+        )
+        .await
+    }
+
+    async fn search(app: &axum::Router, token: &str, filters: Value) -> (StatusCode, Vec<Value>) {
+        let (status, json) = send(
+            app,
+            token,
+            "POST",
+            "/api/v1/recipes/search",
+            Some(serde_json::json!({ "filters": filters })),
+        )
+        .await;
+        let data = json["data"].as_array().cloned().unwrap_or_default();
+        (status, data)
+    }
+
+    fn ids(v: &Value) -> Vec<i64> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_i64().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn owner_sets_editors_and_viewers_exclusively() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, owner_id) = user(&app, "Owner").await;
+        let (bob, bob_id) = user(&app, "Bob").await;
+        let (_carol, carol_id) = user(&app, "Carol").await;
+        let recipe = create_test_recipe(&app, &owner, "Suppe").await["id"]
+            .as_i64()
+            .unwrap();
+        let updated_before = get_recipe_json(&app, &owner, recipe).await["updatedAt"].clone();
+
+        // Duplicates collapse.
+        let (status, body) =
+            share(&app, &owner, recipe, "viewers", &[bob_id, carol_id, bob_id]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(ids(&body["viewers"]), vec![bob_id, carol_id]);
+        assert!(ids(&body["editors"]).is_empty());
+
+        let since = get_recipe_json(&app, &bob, recipe).await["myAccessSince"].clone();
+        assert!(since.is_string());
+
+        // Promoting Bob moves him out of viewers and keeps his access date.
+        let (status, body) = share(&app, &owner, recipe, "editors", &[bob_id]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ids(&body["editors"]), vec![bob_id]);
+        assert_eq!(ids(&body["viewers"]), vec![carol_id]);
+        let bob_view = get_recipe_json(&app, &bob, recipe).await;
+        assert_eq!(bob_view["myAccessSince"], since);
+        assert_eq!(ids(&bob_view["editors"]), vec![bob_id]);
+
+        // Re-sending the same list keeps Bob's date; a newcomer gets a fresh one.
+        let (dave, dave_id) = user(&app, "Dave").await;
+        let (status, body) = share(&app, &owner, recipe, "editors", &[bob_id, dave_id]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ids(&body["editors"]), vec![bob_id, dave_id]);
+        assert_eq!(
+            get_recipe_json(&app, &bob, recipe).await["myAccessSince"],
+            since
+        );
+        let dave_since = get_recipe_json(&app, &dave, recipe).await["myAccessSince"].clone();
+        assert!(dave_since.is_string());
+        assert_ne!(dave_since, since);
+
+        // Demoting Dave back to viewer keeps his date too.
+        let (status, body) = share(&app, &owner, recipe, "viewers", &[carol_id, dave_id]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ids(&body["editors"]), vec![bob_id]);
+        assert_eq!(ids(&body["viewers"]), vec![carol_id, dave_id]);
+        assert_eq!(
+            get_recipe_json(&app, &dave, recipe).await["myAccessSince"],
+            dave_since
+        );
+
+        // Setting viewers without Carol and Dave drops them, Bob stays editor.
+        let (status, body) = share(&app, &owner, recipe, "viewers", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ids(&body["editors"]), vec![bob_id]);
+        assert!(ids(&body["viewers"]).is_empty());
+
+        // Sharing is not a content change.
+        let after = get_recipe_json(&app, &owner, recipe).await;
+        assert_eq!(after["updatedAt"], updated_before);
+        assert_eq!(after["owner"].as_i64(), Some(owner_id));
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_shares() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (editor, editor_id) = user(&app, "Editor").await;
+        let (viewer, viewer_id) = user(&app, "Viewer").await;
+        let (stranger, _) = user(&app, "Stranger").await;
+        let recipe = create_test_recipe(&app, &owner, "Kuchen").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "editors", &[editor_id]).await;
+        share(&app, &owner, recipe, "viewers", &[viewer_id]).await;
+
+        for token in [&editor, &viewer, &stranger] {
+            for list in ["editors", "viewers"] {
+                let (status, _) = share(&app, token, recipe, list, &[]).await;
+                assert_eq!(status, StatusCode::FORBIDDEN);
+            }
+        }
+        let (status, _) = share(&app, &owner, 999_999, "viewers", &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn share_rejects_owner_unknown_and_too_many_ids() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, owner_id) = user(&app, "Owner").await;
+        let (_bob, bob_id) = user(&app, "Bob").await;
+        let recipe = create_test_recipe(&app, &owner, "Brot").await["id"]
+            .as_i64()
+            .unwrap();
+
+        let (status, _) = share(&app, &owner, recipe, "editors", &[owner_id]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = share(&app, &owner, recipe, "viewers", &[bob_id, 999_999]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let many: Vec<i64> = (1_000..1_101).collect();
+        let (status, body) = share(&app, &owner, recipe, "viewers", &many).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body["error"]["message"].as_str().unwrap().contains("100"));
+
+        // Nothing was written by the rejected requests.
+        let r = get_recipe_json(&app, &owner, recipe).await;
+        assert!(ids(&r["viewers"]).is_empty());
+        assert!(ids(&r["editors"]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn shared_recipe_appears_in_recipient_search() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (bob, bob_id) = user(&app, "Bob").await;
+        let recipe = create_test_recipe(&app, &owner, "Salat").await["id"]
+            .as_i64()
+            .unwrap();
+
+        let found = |data: &[Value]| data.iter().any(|r| r["id"].as_i64() == Some(recipe));
+
+        share(&app, &owner, recipe, "viewers", &[bob_id]).await;
+        let (_, data) = search(
+            &app,
+            &bob,
+            serde_json::json!({ "accessRights": ["viewer"] }),
+        )
+        .await;
+        assert!(found(&data));
+        let (_, data) = search(
+            &app,
+            &bob,
+            serde_json::json!({ "accessRights": ["editor"] }),
+        )
+        .await;
+        assert!(!found(&data));
+
+        share(&app, &owner, recipe, "editors", &[bob_id]).await;
+        let (_, data) = search(
+            &app,
+            &bob,
+            serde_json::json!({ "accessRights": ["editor"] }),
+        )
+        .await;
+        assert!(found(&data));
+        let (_, data) = search(
+            &app,
+            &bob,
+            serde_json::json!({ "accessRights": ["viewer"] }),
+        )
+        .await;
+        assert!(!found(&data));
+
+        share(&app, &owner, recipe, "editors", &[]).await;
+        let (_, data) = search(&app, &bob, serde_json::json!({})).await;
+        assert!(!found(&data));
+    }
+
+    #[tokio::test]
+    async fn group_lifecycle_and_permissions() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, owner_id) = user(&app, "Owner").await;
+        let (member, member_id) = user(&app, "Member").await;
+        let (_other, other_id) = user(&app, "Other").await;
+        let (stranger, _) = user(&app, "Stranger").await;
+
+        let (status, group) = send(
+            &app,
+            &owner,
+            "POST",
+            "/api/v1/groups",
+            Some(serde_json::json!({ "name": "  Familie ", "members": [member_id, member_id] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{group}");
+        assert_eq!(group["name"], "Familie");
+        assert_eq!(group["owner"].as_i64(), Some(owner_id));
+        assert_eq!(ids(&group["members"]), vec![member_id]);
+        let g = group["id"].as_i64().unwrap();
+        let uri = format!("/api/v1/groups/{g}");
+
+        // A second group to check the name order.
+        send(
+            &app,
+            &owner,
+            "POST",
+            "/api/v1/groups",
+            Some(serde_json::json!({ "name": "Arbeit", "members": [] })),
+        )
+        .await;
+
+        // Member sees it in the list and by id, the stranger doesn't.
+        let (_, list) = send(&app, &member, "GET", "/api/v1/groups", None).await;
+        let names: Vec<&str> = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["Familie"]);
+        let (_, list) = send(&app, &owner, "GET", "/api/v1/groups", None).await;
+        let names: Vec<&str> = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["Arbeit", "Familie"]);
+        let (status, _) = send(&app, &member, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(&app, &stranger, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (_, list) = send(&app, &stranger, "GET", "/api/v1/groups", None).await;
+        assert!(list["data"].as_array().unwrap().is_empty());
+
+        // Member may not change or delete; stranger gets 404.
+        let rename = Some(serde_json::json!({ "name": "Meins" }));
+        let (status, _) = send(&app, &member, "PUT", &uri, rename.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(&app, &member, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(&app, &stranger, "PUT", &uri, rename).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = send(&app, &stranger, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // Permission beats validation: an invalid body still gets 403/404.
+        let bad = Some(serde_json::json!({ "name": "" }));
+        let (status, _) = send(&app, &member, "PUT", &uri, bad.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(&app, &stranger, "PUT", &uri, bad.clone()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // The owner's invalid updates are rejected and change nothing.
+        let many: Vec<i64> = (1_000..1_051).collect();
+        for body in [
+            serde_json::json!({ "name": "" }),
+            serde_json::json!({ "name": "y".repeat(61) }),
+            serde_json::json!({ "members": [owner_id] }),
+            serde_json::json!({ "members": [999_999] }),
+            serde_json::json!({ "members": many }),
+        ] {
+            let (status, _) = send(&app, &owner, "PUT", &uri, Some(body)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let (_, body) = send(&app, &owner, "GET", &uri, None).await;
+        assert_eq!(body["name"], "Familie");
+        assert_eq!(ids(&body["members"]), vec![member_id]);
+
+        // Owner renames, then swaps the members (name stays).
+        let (status, body) = send(
+            &app,
+            &owner,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({ "name": "Familie & Freunde" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["name"], "Familie & Freunde");
+        assert_eq!(ids(&body["members"]), vec![member_id]);
+        let (status, body) = send(
+            &app,
+            &owner,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({ "members": [other_id] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["name"], "Familie & Freunde");
+        assert_eq!(ids(&body["members"]), vec![other_id]);
+        let (status, _) = send(&app, &member, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Deleting the group leaves recipe access alone.
+        let recipe = create_test_recipe(&app, &owner, "Eintopf").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "viewers", &[other_id]).await;
+        let (status, _) = send(&app, &owner, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = send(&app, &owner, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let r = get_recipe_json(&app, &owner, recipe).await;
+        assert_eq!(ids(&r["viewers"]), vec![other_id]);
+    }
+
+    #[tokio::test]
+    async fn group_validation() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, owner_id) = user(&app, "Owner").await;
+        let post = |body: Value| {
+            let app = app.clone();
+            let owner = owner.clone();
+            async move {
+                send(&app, &owner, "POST", "/api/v1/groups", Some(body))
+                    .await
+                    .0
+            }
+        };
+
+        assert_eq!(
+            post(serde_json::json!({ "name": "   ", "members": [] })).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            post(serde_json::json!({ "name": "x".repeat(61), "members": [] })).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            post(serde_json::json!({ "name": "ä".repeat(60), "members": [] })).await,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            post(serde_json::json!({ "name": "G", "members": [owner_id] })).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            post(serde_json::json!({ "name": "G", "members": [999_999] })).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let many: Vec<i64> = (1_000..1_051).collect();
+        assert_eq!(
+            post(serde_json::json!({ "name": "G", "members": many })).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    #[tokio::test]
+    async fn search_filter_group_needs_access_for_everyone() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (_ben, ben_id) = user(&app, "Ben").await;
+        let (stranger, _) = user(&app, "Stranger").await;
+
+        let (_, group) = send(
+            &app,
+            &owner,
+            "POST",
+            "/api/v1/groups",
+            Some(serde_json::json!({ "name": "WG", "members": [anna_id, ben_id] })),
+        )
+        .await;
+        let g = group["id"].as_i64().unwrap();
+
+        let id_of = |v: Value| v["id"].as_i64().unwrap();
+        let all = id_of(create_test_recipe(&app, &owner, "Alle").await);
+        let partly = id_of(create_test_recipe(&app, &owner, "Teil").await);
+        let mixed = id_of(create_test_recipe(&app, &owner, "Gemischt").await);
+        let _private = id_of(create_test_recipe(&app, &owner, "Privat").await);
+        share(&app, &owner, all, "viewers", &[anna_id, ben_id]).await;
+        share(&app, &owner, partly, "viewers", &[anna_id]).await;
+        share(&app, &owner, mixed, "editors", &[anna_id]).await;
+        share(&app, &owner, mixed, "viewers", &[ben_id]).await;
+        // A recipe of a member shared with everyone else counts too.
+        let annas = id_of(create_test_recipe(&app, &anna, "Annas").await);
+        let owner_id = me_id(&app, &owner).await;
+        share(&app, &anna, annas, "viewers", &[owner_id, ben_id]).await;
+
+        let found = |data: Vec<Value>| -> Vec<i64> {
+            let mut v: Vec<i64> = data.into_iter().map(id_of).collect();
+            v.sort_unstable();
+            v
+        };
+        let mut expected = vec![all, mixed, annas];
+        expected.sort_unstable();
+
+        let (status, data) = search(&app, &owner, serde_json::json!({ "group": g })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(found(data), expected);
+
+        // A member sees the same recipes; combined with other filters.
+        let (_, data) = search(&app, &anna, serde_json::json!({ "group": g })).await;
+        assert_eq!(found(data), expected);
+        let (_, data) = search(
+            &app,
+            &owner,
+            serde_json::json!({ "group": g, "accessRights": ["owner"] }),
+        )
+        .await;
+        let mut own = vec![all, mixed];
+        own.sort_unstable();
+        assert_eq!(found(data), own);
+
+        // Combined with a sort: the order follows the sort field.
+        let (status, json) = send(
+            &app,
+            &owner,
+            "POST",
+            "/api/v1/recipes/search",
+            Some(serde_json::json!({
+                "filters": { "group": g },
+                "sort": { "field": "name", "order": "asc" }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let names: Vec<&str> = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["Alle", "Annas", "Gemischt"]);
+        // `total` counts with the group filter, across pages: 5 recipes visible to
+        // the owner (4 own + Anna's), 3 of them shared with the whole group.
+        assert_eq!(json["total"], 3);
+        let (_, all_visible) = send(
+            &app,
+            &owner,
+            "POST",
+            "/api/v1/recipes/search?limit=1",
+            Some(serde_json::json!({})),
+        )
+        .await;
+        assert_eq!(all_visible["total"], 5);
+        let (status, paged) = send(
+            &app,
+            &owner,
+            "POST",
+            "/api/v1/recipes/search?limit=1&page=2",
+            Some(serde_json::json!({ "filters": { "group": g } })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(paged["total"], 3);
+        assert_eq!(paged["data"].as_array().unwrap().len(), 1);
+        // Combined with another filter, `total` follows both.
+        let (_, owned) = send(
+            &app,
+            &owner,
+            "POST",
+            "/api/v1/recipes/search",
+            Some(serde_json::json!({ "filters": { "group": g, "accessRights": ["owner"] } })),
+        )
+        .await;
+        assert_eq!(owned["total"], 2);
+
+        let (status, _) = search(&app, &stranger, serde_json::json!({ "group": g })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = search(&app, &owner, serde_json::json!({ "group": 999_999 })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}

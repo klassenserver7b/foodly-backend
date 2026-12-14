@@ -409,7 +409,8 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
     "ingredients": [5],
     "maxWorkTime": 30,
     "accessRights": ["owner", "editor", "viewer"],
-    "shareStates": ["private", "shared", "collaborative"]
+    "shareStates": ["private", "shared", "collaborative"],
+    "group": 4
   },
   "sort": {
     "field": "rating", // "name", "workTime" | "work_time", "totalTime" | "total_time", "rating", "accessSince", "createdAt" | "created_at", "updatedAt" | "updated_at"
@@ -417,7 +418,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
   }
 }
 ```
-*(All fields are optional. Filters use strict AND logic where arrays are provided. The ID/string filter arrays (`categories`, `tags`, `ingredients`) accept at most **100** entries; the enum filter arrays (`accessRights`, `shareStates`) accept at most **10** entries (duplicates are deduped and there are only three variants each). Requests exceeding a cap are rejected with `422 Unprocessable` (`"categories accepts at most 100 entries"`, `"accessRights accepts at most 10 entries"`, etc.). Sort fields are case-sensitive; the snake_case spellings `work_time`, `total_time`, `created_at` and `updated_at` are accepted as aliases of `workTime`, `totalTime`, `createdAt` and `updatedAt`. Every sort ends with `id ASC` as tie-breaker, so paging never repeats or skips a recipe. `rating` sorts by the average of all ratings; recipes without a rating come last in **both** directions.)*
+*(All fields are optional. Filters use strict AND logic where arrays are provided. The ID/string filter arrays (`categories`, `tags`, `ingredients`) accept at most **100** entries; the enum filter arrays (`accessRights`, `shareStates`) accept at most **10** entries (duplicates are deduped and there are only three variants each). Requests exceeding a cap are rejected with `422 Unprocessable` (`"categories accepts at most 100 entries"`, `"accessRights accepts at most 10 entries"`, etc.). `group` (a group id) keeps only recipes that **every person of the group** — its owner and all members — can access as owner, editor, or viewer ("recipes of the group", see [Groups](#groups)); it combines with all other filters and sorts, and `total` counts with it. A group the requesting user cannot see (neither owner nor member, or unknown) is rejected with `404 Not Found`. Sort fields are case-sensitive; the snake_case spellings `work_time`, `total_time`, `created_at` and `updated_at` are accepted as aliases of `workTime`, `totalTime`, `createdAt` and `updatedAt`. Every sort ends with `id ASC` as tie-breaker, so paging never repeats or skips a recipe. `rating` sorts by the average of all ratings; recipes without a rating come last in **both** directions.)*
 
 **Response `200 OK`:**
 ```json
@@ -456,6 +457,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
 - `400 Bad Request` — malformed query string (`page` / `limit` not integers), or a request body that is not valid JSON syntax. Both are rejected by the axum extractors before the handler runs.
 - `415 Unsupported Media Type` — a body was sent without `Content-Type: application/json`.
 - `401 Unauthorized` — missing/invalid access token.
+- `404 Not Found` — `filters.group` names a group the user is neither owner nor member of.
 - `422 Unprocessable` — a filter array exceeds its cap (see above), a body field has the wrong type, or `sort.field` is not a known field. The sort error message lists the accepted spellings and repeats the rejected value, e.g. `sort.field must be one of name, workTime, work_time, totalTime, total_time, rating, accessSince, createdAt, created_at, updatedAt, updated_at (got "worktime")`. Unknown sort fields are rejected rather than silently falling back to ordering by id.
 
 ---
@@ -624,7 +626,9 @@ Create a personal copy of a recipe. The authenticated user becomes the owner of 
 
 ## Recipe Sharing
 
-Managing who can view/edit a recipe. Only the `owner` may change permissions.
+Managing who can view/edit a recipe. Only the `owner` may change permissions (editors cannot share).
+
+Both endpoints replace **one** list and return **both** lists, because the two lists exclude each other: a user put into one list is removed from the other. A user who switches roles keeps their access date (`added_at`, exposed as `myAccessSince`); a user who stays in a list keeps theirs; a newly added user gets the current time. Duplicate ids are collapsed. Sharing does **not** change the recipe's `updatedAt`.
 
 ### `PUT /api/v1/recipes/:id/editors`
 
@@ -637,21 +641,24 @@ Set the editor list for a recipe (replaces the current list).
 }
 ```
 
-**Response `200 OK`:**
+**Response `200 OK`:** *(both lists after the change, each sorted by user id)*
 ```json
 {
-  "editors": [2, 5]
+  "editors": [2, 5],
+  "viewers": [3]
 }
 ```
 
 **Errors:**
-- `403 Forbidden` — user is not owner.
+- `403 Forbidden` — user is not the owner (also for editors and viewers of the recipe).
+- `404 Not Found` — recipe does not exist.
+- `422 Unprocessable` — `userIds` contains the owner, an unknown user id, or more than **100** distinct ids.
 
 ---
 
 ### `PUT /api/v1/recipes/:id/viewers`
 
-Set the viewer list for a recipe (replaces the current list).
+Set the viewer list for a recipe (replaces the current list). Same rules, response and errors as `PUT /editors`.
 
 **Request:**
 ```json
@@ -663,12 +670,10 @@ Set the viewer list for a recipe (replaces the current list).
 **Response `200 OK`:**
 ```json
 {
+  "editors": [2],
   "viewers": [3, 7]
 }
 ```
-
-**Errors:**
-- `403 Forbidden` — user is not owner.
 
 ---
 
@@ -918,11 +923,13 @@ Reorder all categories at once. Expects the full list of category IDs in the des
 
 ## Groups
 
-Groups are user-curated sets of users, used for quick bulk-assignment when sharing recipes. A group has a single `owner` (its creator).
+Groups are user-curated lists of users, used for quick bulk-assignment when sharing recipes. A group has a single `owner` (its creator); `members` never contains the owner. A group grants **no** access by itself: sharing via a group adds its people individually to the recipe's `editors`/`viewers`. The "recipes of a group" are the recipes shared with **every** person of the group (`filters.group` in [`POST /recipes/search`](#post-apiv1recipessearch)); someone added to the group later does not see older recipes automatically.
+
+Owner and members see a group; only the owner changes or deletes it (`403` for members). Anyone else gets `404`.
 
 ### `GET /api/v1/groups`
 
-List all groups where the authenticated user is `owner` or `member`.
+List all groups where the authenticated user is `owner` or `member`, sorted by name (case-insensitive). Not paginated.
 
 **Response `200 OK`:**
 ```json
@@ -940,6 +947,15 @@ List all groups where the authenticated user is `owner` or `member`.
 
 ---
 
+### `GET /api/v1/groups/:id`
+
+A single group (full group object as above).
+
+**Errors:**
+- `404 Not Found` — group does not exist or the user is neither owner nor member.
+
+---
+
 ### `POST /api/v1/groups`
 
 Create a new group. The authenticated user becomes the `owner`.
@@ -952,13 +968,18 @@ Create a new group. The authenticated user becomes the `owner`.
 }
 ```
 
+`name` is trimmed and must be 1–60 characters. `members` (optional, default `[]`) must not contain the owner, only known user ids, at most **50** distinct ids; duplicates are collapsed.
+
 **Response `201 Created`:** *(full group object)*
+
+**Errors:**
+- `422 Unprocessable` — invalid `name` or `members` (see above).
 
 ---
 
 ### `PUT /api/v1/groups/:id`
 
-Update a group (name and/or members). Requires `owner` role.
+Update a group. Both fields are optional; an absent field stays unchanged, `members` replaces the whole list. Same validation as `POST`. Requires `owner` role.
 
 **Request:**
 ```json
@@ -971,7 +992,9 @@ Update a group (name and/or members). Requires `owner` role.
 **Response `200 OK`:** *(full group object)*
 
 **Errors:**
-- `403 Forbidden` — user is not group owner.
+- `403 Forbidden` — user is a member, not the owner.
+- `404 Not Found` — group does not exist or the user is neither owner nor member.
+- `422 Unprocessable` — invalid `name` or `members`.
 
 ---
 
@@ -982,7 +1005,8 @@ Delete a group. Does **not** affect recipe access — users already added to rec
 **Response `204 No Content`**
 
 **Errors:**
-- `403 Forbidden` — user is not group owner.
+- `403 Forbidden` — user is a member, not the owner.
+- `404 Not Found` — group does not exist or the user is neither owner nor member.
 
 ---
 
@@ -1366,6 +1390,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/categories/:id/recipes`      | yes  | Set recipes in category                          |
 | `PUT`    | `/api/v1/categories/order`            | yes  | Reorder categories                               |
 | `GET`    | `/api/v1/groups`                      | yes  | List own groups                                  |
+| `GET`    | `/api/v1/groups/:id`                  | yes  | Get one group                                    |
 | `POST`   | `/api/v1/groups`                      | yes  | Create group                                     |
 | `PUT`    | `/api/v1/groups/:id`                  | yes  | Update group                                     |
 | `DELETE` | `/api/v1/groups/:id`                  | yes  | Delete group                                     |

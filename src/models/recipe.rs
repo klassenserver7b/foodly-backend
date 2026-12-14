@@ -265,6 +265,8 @@ pub struct RecipeFilters {
     pub max_work_time: Option<i32>,
     pub access_rights: Option<Vec<RecipeAccessRights>>,
     pub share_states: Option<Vec<RecipeShareState>>,
+    /// Recipes every person of this group (owner and members) has access to.
+    pub group: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

@@ -5,6 +5,7 @@
 mod comments;
 mod helpers;
 mod notes;
+mod sharing;
 
 use crate::models::recipe::{
     CreateRecipe, ImageRef, Order, Recipe, RecipeAccessRights, RecipeFilters, RecipePreview,
@@ -14,7 +15,7 @@ use crate::{AppState, error::AppError};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use diesel::prelude::*;
 use diesel::result::OptionalExtension;
@@ -76,6 +77,8 @@ pub fn router() -> Router<AppState> {
             "/{id}/comments/{comment_id}",
             delete(comments::delete_comment),
         )
+        .route("/{id}/editors", put(sharing::set_editors))
+        .route("/{id}/viewers", put(sharing::set_viewers))
 }
 
 /// Hard ceiling for the `page` query parameter. `offset = (page - 1) * limit`
@@ -455,6 +458,26 @@ fn visibility_guard(u_id: i64) -> Cond<'static> {
     )
 }
 
+/// Recipes that every person of group `g_id` (owner and members) can see as
+/// owner, editor or viewer: no person of the group may lack access.
+fn group_access_guard(g_id: i64) -> Cond<'static> {
+    Box::new(
+        // The EXISTS keeps a group deleted after the 404 check from turning
+        // the NOT EXISTS (over an empty person list) into "no filter".
+        diesel::dsl::sql::<Bool>("(EXISTS (SELECT 1 FROM groups WHERE id = ")
+            .bind::<diesel::sql_types::BigInt, _>(g_id)
+            .sql(") AND NOT EXISTS (SELECT 1 FROM (SELECT owner_id AS uid FROM groups WHERE id = ")
+            .bind::<diesel::sql_types::BigInt, _>(g_id)
+        .sql(" UNION SELECT user_id FROM group_members WHERE group_id = ")
+        .bind::<diesel::sql_types::BigInt, _>(g_id)
+        .sql(
+            ") AS p WHERE recipes.owner_id <> p.uid \
+             AND NOT EXISTS (SELECT 1 FROM recipe_editors e WHERE e.recipe_id = recipes.id AND e.user_id = p.uid) \
+             AND NOT EXISTS (SELECT 1 FROM recipe_viewers v WHERE v.recipe_id = recipes.id AND v.user_id = p.uid)))",
+        ),
+    )
+}
+
 fn nonempty<T>(opt: &Option<Vec<T>>) -> Option<&Vec<T>> {
     opt.as_ref().filter(|v| !v.is_empty())
 }
@@ -549,6 +572,11 @@ fn search_condition(u_id: i64, filters: Option<&RecipeFilters>) -> Cond<'static>
     let mut guard = visibility_guard(u_id);
 
     if let Some(f) = filters {
+        // The group's visibility (404) is checked by the caller, which has the connection.
+        if let Some(g_id) = f.group {
+            guard = and(guard, group_access_guard(g_id));
+        }
+
         let has_access = nonempty(&f.access_rights).is_some();
         let has_shares = nonempty(&f.share_states).is_some();
 
@@ -702,6 +730,10 @@ async fn fetch_recipes(
     }
 
     let mut conn = state.pool.get().await?;
+
+    if let Some(g_id) = query.filters.as_ref().and_then(|f| f.group) {
+        crate::api::rest::groups::visible_group(&mut conn, g_id, u_id).await?;
+    }
 
     let total: i64 = recipes::table
         .into_boxed()
