@@ -9,7 +9,7 @@ mod sharing;
 
 use crate::models::recipe::{
     CreateRecipe, ImageRef, Order, Recipe, RecipeAccessRights, RecipeFilters, RecipePreview,
-    RecipeSearchQuery, RecipeShareState, SetRating, UserRating,
+    RecipeSearchQuery, RecipeShareState, SetRating, UserRating, rating_to_quarters,
 };
 use crate::{AppState, error::AppError};
 use axum::{
@@ -228,11 +228,11 @@ async fn get_recipe(
     let rating: Vec<UserRating> = user_ratings::table
         .filter(user_ratings::recipe_id.eq(r_id))
         .order(user_ratings::user_id.asc())
-        .select((user_ratings::user_id, user_ratings::rating))
+        .select((user_ratings::user_id, user_ratings::rating_quarters))
         .load::<(i64, i16)>(&mut conn)
         .await?
         .into_iter()
-        .map(|(user, rating)| UserRating { user, rating })
+        .map(|(user, quarters)| UserRating::from_quarters(user, quarters))
         .collect();
 
     let recipe = Recipe {
@@ -411,27 +411,23 @@ async fn set_my_rating(
     let mut conn = state.pool.get().await?;
     helpers::check_can_view(r_id, user_id, &mut conn).await?;
 
-    let rating = i16::try_from(payload.rating)
-        .ok()
-        .filter(|r| (1..=5).contains(r))
-        .ok_or_else(|| AppError::Unprocessable("rating must be between 1 and 5".into()))?;
+    let quarters = rating_to_quarters(payload.rating).ok_or_else(|| {
+        AppError::Unprocessable("rating must be between 1 and 5 in steps of 0.25".into())
+    })?;
 
     diesel::insert_into(user_ratings::table)
         .values((
             user_ratings::recipe_id.eq(r_id),
             user_ratings::user_id.eq(user_id),
-            user_ratings::rating.eq(rating),
+            user_ratings::rating_quarters.eq(quarters),
         ))
         .on_conflict((user_ratings::recipe_id, user_ratings::user_id))
         .do_update()
-        .set(user_ratings::rating.eq(rating))
+        .set(user_ratings::rating_quarters.eq(quarters))
         .execute(&mut conn)
         .await?;
 
-    Ok(Json(UserRating {
-        user: user_id,
-        rating,
-    }))
+    Ok(Json(UserRating::from_quarters(user_id, quarters)))
 }
 
 /// `DELETE /recipes/{id}/ratings/me`: 204 whether or not a rating existed.
@@ -792,7 +788,7 @@ async fn fetch_recipes(
                 // the declared SQL type is irrelevant inside ORDER BY.)
                 let dir = if desc { "DESC" } else { "ASC" };
                 q = q.then_order_by(diesel::dsl::sql::<diesel::sql_types::Double>(&format!(
-                    "(SELECT AVG(rating) FROM user_ratings WHERE recipe_id = recipes.id) {dir} NULLS LAST"
+                    "(SELECT AVG(rating_quarters) / 4.0 FROM user_ratings WHERE recipe_id = recipes.id) {dir} NULLS LAST"
                 )));
             }
             "createdAt" | "created_at" => {
@@ -920,7 +916,7 @@ async fn fetch_recipes(
             .select((
                 user_ratings::recipe_id,
                 user_ratings::user_id,
-                user_ratings::rating,
+                user_ratings::rating_quarters,
             ))
             .load(&mut conn)
             .await?
@@ -996,7 +992,7 @@ async fn fetch_recipes(
             rating: ratings
                 .iter()
                 .filter(|(rid, _, _)| *rid == id)
-                .map(|&(_, user, rating)| UserRating { user, rating })
+                .map(|&(_, user, quarters)| UserRating::from_quarters(user, quarters))
                 .collect(),
             time: time_display,
             work_minutes,

@@ -152,7 +152,7 @@ diesel::table! {
     user_ratings (recipe_id, user_id) {
         recipe_id -> BigInt,
         user_id -> BigInt,
-        rating -> SmallInt,
+        rating_quarters -> SmallInt,
     }
 }
 

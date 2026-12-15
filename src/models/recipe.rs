@@ -5,18 +5,40 @@
 
 use serde::{Deserialize, Serialize};
 
+/// One user's rating, 1.00–5.00 in 0.25 steps (Foodly-FE #534).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserRating {
     pub user: i64,
-    pub rating: i16,
+    pub rating: f64,
 }
 
-/// Body of `PUT /recipes/{id}/ratings/me`. Wider than the stored `SMALLINT`
-/// so out-of-range values reach the 1–5 check (422) instead of failing JSON
-/// decoding.
+impl UserRating {
+    /// Builds the wire value from the stored `user_ratings.rating_quarters`.
+    #[must_use]
+    pub fn from_quarters(user: i64, quarters: i16) -> Self {
+        Self {
+            user,
+            rating: f64::from(quarters) / 4.0,
+        }
+    }
+}
+
+/// Body of `PUT /recipes/{id}/ratings/me`.
 #[derive(Debug, Deserialize)]
 pub struct SetRating {
-    pub rating: i64,
+    pub rating: f64,
+}
+
+/// Converts a rating to the stored quarter count (4–20). `None` unless the
+/// value is a multiple of 0.25 between 1 and 5. Multiples of 0.25 are exact
+/// in binary floating point, so the `fract` check has no rounding slack.
+#[must_use]
+pub fn rating_to_quarters(rating: f64) -> Option<i16> {
+    let quarters = rating * 4.0;
+    if !(4.0..=20.0).contains(&quarters) || quarters.fract() != 0.0 {
+        return None;
+    }
+    Some(quarters as i16)
 }
 
 /// Nutrition values per serving, stored as JSONB on the recipe.
@@ -296,4 +318,34 @@ pub enum RecipeShareState {
 pub enum Order {
     Asc,
     Desc,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rating_to_quarters;
+
+    #[test]
+    fn accepts_quarter_steps_between_one_and_five() {
+        assert_eq!(rating_to_quarters(1.0), Some(4));
+        assert_eq!(rating_to_quarters(4.25), Some(17));
+        assert_eq!(rating_to_quarters(4.0), Some(16));
+        assert_eq!(rating_to_quarters(5.0), Some(20));
+    }
+
+    #[test]
+    fn rejects_other_values() {
+        for r in [
+            4.3,
+            0.75,
+            5.25,
+            0.0,
+            -1.0,
+            4.125,
+            f64::NAN,
+            f64::INFINITY,
+            1e300,
+        ] {
+            assert_eq!(rating_to_quarters(r), None, "{r}");
+        }
+    }
 }

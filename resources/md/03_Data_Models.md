@@ -45,7 +45,7 @@
 | `name`           | `string`          | Recipe title. May contain `{tagId}` tokens for inline tag rendering.            |
 | `tags`           | `TagId[]`         | Array of tag IDs (= tag names).                                                 |
 | `source`         | `string \| null`  | URL or freetext source attribution.                                             |
-| `rating`         | `{ user: UserId, rating: int }[]` | Every user's rating (1–5), ordered by user id; in previews and full responses. |
+| `rating`         | `{ user: UserId, rating: number }[]` | Every user's rating (1.00–5.00 in 0.25 steps), ordered by user id; in previews and full responses. |
 | `time`           | `string \| null`  | Human-readable time string (may contain `{tagId}` tokens).                      |
 | `workMinutes`    | `int \| null`     | Active working time in minutes (for filtering).                                 |
 | `overallMinutes` | `int \| null`     | Total time including waiting (for filtering).                                   |
@@ -168,7 +168,7 @@ the `name` (so the frontend can render without fetching the catalog).
 |----------|------------|---------------|
 | `recipe` | `RecipeId` | FK to recipe. |
 | `user`   | `UserId`   | FK to user.   |
-| `rating` | `int`      | 1–5.          |
+| `rating` | `number`   | 1.00–5.00 in 0.25 steps; stored as `rating_quarters` (4–20). |
 
 > Never exposed as a standalone wire type. The frontend sees ratings as `recipe.rating[]` (`{ user, rating }`) and
 > writes its own via `PUT`/`DELETE /recipes/:id/ratings/me`. Ratings do not touch the recipe's `updatedAt`.

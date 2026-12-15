@@ -2469,7 +2469,10 @@ mod search_ratings_nutrition {
         let json = if bytes.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap()
+            // Axum's own rejections (e.g. a wrongly typed field) answer in plain
+            // text; keep it instead of failing the decode.
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         };
         (status, json)
     }
@@ -2701,7 +2704,25 @@ mod search_ratings_nutrition {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(json, serde_json::json!({ "user": owner_id, "rating": 4 }));
+        assert_eq!(json, serde_json::json!({ "user": owner_id, "rating": 4.0 }));
+        let (status, json) = send(
+            &app,
+            "PUT",
+            &uri,
+            &owner,
+            Some(serde_json::json!({ "rating": 4.25 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json,
+            serde_json::json!({ "user": owner_id, "rating": 4.25 })
+        );
+        let detail = get_recipe_json(&app, &owner, id).await;
+        assert_eq!(
+            detail["rating"],
+            serde_json::json!([{ "user": owner_id, "rating": 4.25 }])
+        );
         let (status, _) = send(
             &app,
             "PUT",
@@ -2722,8 +2743,8 @@ mod search_ratings_nutrition {
         assert_eq!(status, StatusCode::OK, "viewers may rate");
 
         let expected = serde_json::json!([
-            { "user": owner_id, "rating": 5 },
-            { "user": viewer_id, "rating": 2 },
+            { "user": owner_id, "rating": 5.0 },
+            { "user": viewer_id, "rating": 2.0 },
         ]);
         let detail = get_recipe_json(&app, &owner, id).await;
         assert_eq!(detail["rating"], expected);
@@ -2733,6 +2754,33 @@ mod search_ratings_nutrition {
         );
         let (_, list) = send(&app, "POST", "/api/v1/recipes/search", &viewer, None).await;
         assert_eq!(list["data"][0]["rating"], expected);
+        let (status, _) = send(
+            &app,
+            "PUT",
+            &uri,
+            &owner,
+            Some(serde_json::json!({ "rating": 1 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "lower bound");
+        let (status, _) = send(
+            &app,
+            "PUT",
+            &uri,
+            &owner,
+            Some(serde_json::json!({ "rating": 1.75 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, list) = send(&app, "POST", "/api/v1/recipes/search", &viewer, None).await;
+        assert_eq!(
+            list["data"][0]["rating"],
+            serde_json::json!([
+                { "user": owner_id, "rating": 1.75 },
+                { "user": viewer_id, "rating": 2.0 },
+            ]),
+            "previews carry quarter ratings too"
+        );
 
         let (status, json) = send(&app, "DELETE", &uri, &owner, None).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
@@ -2746,10 +2794,22 @@ mod search_ratings_nutrition {
         let detail = get_recipe_json(&app, &viewer, id).await;
         assert_eq!(
             detail["rating"],
-            serde_json::json!([{ "user": viewer_id, "rating": 2 }])
+            serde_json::json!([{ "user": viewer_id, "rating": 2.0 }])
         );
 
-        for rating in [0, 6, -1, 70000] {
+        for rating in [
+            serde_json::json!(0),
+            serde_json::json!(6),
+            serde_json::json!(-1),
+            serde_json::json!(70000),
+            serde_json::json!(4.3),
+            serde_json::json!(0.75),
+            serde_json::json!(5.25),
+            serde_json::json!(4.125),
+            serde_json::json!("4,25"),
+            serde_json::json!("4.25"),
+            Value::Null,
+        ] {
             let (status, _) = send(
                 &app,
                 "PUT",
@@ -2760,6 +2820,12 @@ mod search_ratings_nutrition {
             .await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "rating {rating}");
         }
+        let detail = get_recipe_json(&app, &viewer, id).await;
+        assert_eq!(
+            detail["rating"],
+            serde_json::json!([{ "user": viewer_id, "rating": 2.0 }]),
+            "rejected ratings change nothing"
+        );
         let (status, _) = send(
             &app,
             "PUT",
@@ -2827,12 +2893,13 @@ mod search_ratings_nutrition {
                     .unwrap(),
             );
         }
-        // Averages: r0 = 4 (5, 3), r1 = 4, r2 = 2, r3 and r4 unrated.
+        // Averages: r0 = 4.25, r1 = 4 (5, 3), r2 = 2, r3 and r4 unrated.
+        // r0 and r1 differ by one quarter only.
         exec(
             &state,
             &format!(
-                "INSERT INTO user_ratings (recipe_id, user_id, rating) VALUES \
-                 ({r0}, {a}, 5), ({r0}, {b}, 3), ({r1}, {a}, 4), ({r2}, {b}, 2)",
+                "INSERT INTO user_ratings (recipe_id, user_id, rating_quarters) VALUES \
+                 ({r0}, {a}, 17), ({r1}, {a}, 20), ({r1}, {b}, 12), ({r2}, {b}, 8)",
                 r0 = r[0],
                 r1 = r[1],
                 r2 = r[2]
@@ -2855,7 +2922,56 @@ mod search_ratings_nutrition {
             serde_json::json!({ "sort": { "field": "rating", "order": "asc" } }),
         )
         .await;
-        assert_eq!(asc, vec![r[2], r[0], r[1], r[3], r[4]]);
+        assert_eq!(asc, vec![r[2], r[1], r[0], r[3], r[4]]);
+    }
+
+    /// Migration 016 on a database still in the pre-016 shape (whole-star
+    /// `rating` column, 1–5 check): values survive exactly and a further
+    /// startup leaves them alone.
+    #[tokio::test]
+    async fn rating_quarters_migration_keeps_existing_ratings() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        register_test_user(&app, "B", "b@example.com", "password123").await;
+        let a = user_id(&state, "a@example.com").await;
+        let b = user_id(&state, "b@example.com").await;
+        let id = create_test_recipe(&app, &token, "Old").await["id"]
+            .as_i64()
+            .unwrap();
+
+        // The rollback documented in 016 turns the schema back into the pre-016 one.
+        exec(
+            &state,
+            &format!(
+                "ALTER TABLE user_ratings DROP CONSTRAINT user_ratings_rating_quarters_check; \
+                 ALTER TABLE user_ratings RENAME COLUMN rating_quarters TO rating; \
+                 ALTER TABLE user_ratings ADD CONSTRAINT user_ratings_rating_check \
+                     CHECK (rating >= 1 AND rating <= 5); \
+                 INSERT INTO user_ratings (recipe_id, user_id, rating) VALUES ({id}, {a}, 1), ({id}, {b}, 5);"
+            ),
+        )
+        .await;
+
+        let expected = serde_json::json!([
+            { "user": a, "rating": 1.0 },
+            { "user": b, "rating": 5.0 },
+        ]);
+        for _ in 0..2 {
+            foodly_backend::db::run_migrations(&state.pool)
+                .await
+                .unwrap();
+            let detail = get_recipe_json(&app, &token, id).await;
+            assert_eq!(detail["rating"], expected);
+        }
+
+        let mut conn = state.pool.get().await.unwrap();
+        let out_of_range = conn
+            .batch_execute(&format!(
+                "UPDATE user_ratings SET rating_quarters = 21 WHERE recipe_id = {id}"
+            ))
+            .await;
+        assert!(out_of_range.is_err(), "check constraint 4–20 is in place");
     }
 
     #[tokio::test]

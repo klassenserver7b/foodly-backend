@@ -338,7 +338,8 @@ CREATE INDEX idx_recipe_ingredients_section ON recipe_ingredients(section_id);
 CREATE TABLE user_ratings (
     recipe_id BIGINT NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
     user_id   BIGINT NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
-    rating    SMALLINT NOT NULL CHECK (rating >= 1 AND rating <= 5),
+    -- Rating in quarters: 4 = 1.00 … 17 = 4.25 … 20 = 5.00 (migration 016).
+    rating_quarters SMALLINT NOT NULL CHECK (rating_quarters BETWEEN 4 AND 20),
 
     PRIMARY KEY (recipe_id, user_id)
 );
@@ -551,7 +552,7 @@ erDiagram
     user_ratings {
         bigint recipe_id PK_FK
         bigint user_id PK_FK
-        smallint rating
+        smallint rating_quarters
     }
 
     user_categories {
@@ -659,7 +660,9 @@ src/db/migrations/
 ├── 008_default_favorites.sql     -- data_migrations; one-off: "Favoriten" for users without categories
 ├── 009_recipe_nutrition.sql      -- ALTER: recipes.nutrition JSONB
 │   …
-└── 014_ingredient_catalog.sql    -- ALTER ingredients (plural, category, …), ingredient_aliases, ingredient_unit_weights
+├── 014_ingredient_catalog.sql    -- ALTER ingredients (plural, category, …), ingredient_aliases, ingredient_unit_weights
+├── 015_ingredient_starter_list.sql -- generated starter list of catalog ingredients
+└── 016_rating_quarters.sql       -- user_ratings.rating (1–5) → rating_quarters (4–20), values × 4, once
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every

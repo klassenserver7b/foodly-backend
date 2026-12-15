@@ -459,7 +459,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
   }
 }
 ```
-*(All fields are optional. Filters use strict AND logic where arrays are provided. The ID/string filter arrays (`categories`, `tags`, `ingredients`) accept at most **100** entries; the enum filter arrays (`accessRights`, `shareStates`) accept at most **10** entries (duplicates are deduped and there are only three variants each). Requests exceeding a cap are rejected with `422 Unprocessable` (`"categories accepts at most 100 entries"`, `"accessRights accepts at most 10 entries"`, etc.). `group` (a group id) keeps only recipes that **every person of the group** — its owner and all members — can access as owner, editor, or viewer ("recipes of the group", see [Groups](#groups)); it combines with all other filters and sorts, and `total` counts with it. A group the requesting user cannot see (neither owner nor member, or unknown) is rejected with `404 Not Found`. Sort fields are case-sensitive; the snake_case spellings `work_time`, `total_time`, `created_at` and `updated_at` are accepted as aliases of `workTime`, `totalTime`, `createdAt` and `updatedAt`. Every sort ends with `id ASC` as tie-breaker, so paging never repeats or skips a recipe. `rating` sorts by the average of all ratings; recipes without a rating come last in **both** directions.)*
+*(All fields are optional. Filters use strict AND logic where arrays are provided. The ID/string filter arrays (`categories`, `tags`, `ingredients`) accept at most **100** entries; the enum filter arrays (`accessRights`, `shareStates`) accept at most **10** entries (duplicates are deduped and there are only three variants each). Requests exceeding a cap are rejected with `422 Unprocessable` (`"categories accepts at most 100 entries"`, `"accessRights accepts at most 10 entries"`, etc.). `group` (a group id) keeps only recipes that **every person of the group** — its owner and all members — can access as owner, editor, or viewer ("recipes of the group", see [Groups](#groups)); it combines with all other filters and sorts, and `total` counts with it. A group the requesting user cannot see (neither owner nor member, or unknown) is rejected with `404 Not Found`. Sort fields are case-sensitive; the snake_case spellings `work_time`, `total_time`, `created_at` and `updated_at` are accepted as aliases of `workTime`, `totalTime`, `createdAt` and `updatedAt`. Every sort ends with `id ASC` as tie-breaker, so paging never repeats or skips a recipe. `rating` sorts by the average of all ratings (quarter steps count); recipes without a rating come last in **both** directions.)*
 
 **Response `200 OK`:**
 ```json
@@ -473,7 +473,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
       "name": "Spaghetti Bolognese",
       "tags": ["Hauptgericht", "Italienisch"],
       "source": "https://example.com/bolognese",
-      "rating": [{ "user": 1, "rating": 5 }, { "user": 3, "rating": 4 }],
+      "rating": [{ "user": 1, "rating": 5.0 }, { "user": 3, "rating": 4.25 }],
       "time": "45 min",
       "workMinutes": 20,
       "overallMinutes": 45,
@@ -517,7 +517,7 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
   "name": "Spaghetti Bolognese",
   "tags": ["Hauptgericht", "Italienisch"],
   "source": "https://example.com/bolognese",
-  "rating": [{ "user": 1, "rating": 5 }, { "user": 3, "rating": 4 }],
+  "rating": [{ "user": 1, "rating": 5.0 }, { "user": 3, "rating": 4.25 }],
   "time": "45 min",
   "workMinutes": 20,
   "overallMinutes": 45,
@@ -742,24 +742,26 @@ Set or update the current user's rating for a recipe. Requires at least `viewer`
 **Request:**
 ```json
 {
-  "rating": 4
+  "rating": 4.25
 }
 ```
 
-> `rating` is an integer 1–5.
+> `rating` is a JSON number from 1 to 5 in steps of 0.25 (`1`, `1.25`, … `4.75`, `5`). Whole numbers such as `4` stay
+> valid. Anything else (e.g. `4.3`, `0.75`, `5.25`) or a non-number (e.g. the string `"4,25"`) is rejected.
 
 **Response `200 OK`:**
 ```json
 {
   "user": 1,
-  "rating": 4
+  "rating": 4.25
 }
 ```
 
 **Errors:**
 - `403 Forbidden` — user is not owner/editor/viewer.
 - `404 Not Found` — recipe does not exist.
-- `422 Unprocessable` — `rating` outside 1–5 or not an integer.
+- `400 Bad Request` — body is not valid JSON (this includes a number literal beyond the `f64` range, e.g. `1e400`).
+- `422 Unprocessable` — `rating` outside 1–5, not a multiple of 0.25, or not a number.
 
 ---
 
