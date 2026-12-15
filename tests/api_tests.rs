@@ -4550,6 +4550,213 @@ async fn test_recipe_copy_keeps_source_images() {
     assert_eq!(copy["images"][0]["id"], img);
 }
 
+// ─── Copy with edited content (Foodly-FE #541) ──────────────────────────
+
+/// Payload for `POST /recipes/{id}/copy` with a body: an edited draft of the source.
+fn edited_copy_payload(name: &str, main_image: Option<i64>, images: &[i64]) -> Value {
+    serde_json::json!({
+        "name": name, "tags": [], "source": null, "time": null,
+        "workMinutes": null, "overallMinutes": null, "sizeNumber": null,
+        "sizeText": null, "notes": [], "mainImage": main_image, "images": images,
+        "sections": [{
+            "name": "Teig",
+            "ingredients": [
+                { "ingredient": null, "text": "Mehl", "amount": "500", "amountPrefix": null, "unit": "g" },
+                { "ingredient": null, "text": "Hefe", "amount": "1", "amountPrefix": null, "unit": "Würfel" }
+            ],
+            "steps": ["Kneten"]
+        }]
+    })
+}
+
+/// Source recipe of `owner` with an image, shared read-only with a new viewer.
+/// Returns `(source id, image id, viewer token)`.
+async fn shared_copy_source(
+    state: &AppState,
+    app: &axum::Router,
+    token_owner: &str,
+    viewer_email: &str,
+) -> (i64, i64, String) {
+    let (token_v, _) = register_test_user(app, "V", viewer_email, "Password123!").await;
+    let viewer_id = me_id(app, &token_v).await;
+    let img = upload_image_id(app, token_owner, &test_png(viewer_email.as_bytes())).await;
+    let (status, recipe) = send_recipe_with_images(app, token_owner, None, Some(img), &[img]).await;
+    assert_eq!(status, StatusCode::OK);
+    let r_id = recipe["id"].as_i64().unwrap();
+    add_recipe_member(state, "recipe_viewers", r_id, viewer_id).await;
+    (r_id, img, token_v)
+}
+
+#[tokio::test]
+async fn test_recipe_copy_with_body_creates_edited_copy() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token_o, _) = register_test_user(&app, "O", "copy541a@example.com", "Password123!").await;
+    let (r_id, img, token_v) =
+        shared_copy_source(&state, &app, &token_o, "copy541b@example.com").await;
+    let viewer_id = me_id(&app, &token_v).await;
+
+    let (status, copy) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/recipes/{r_id}/copy"),
+        Some(&token_v),
+        Some(edited_copy_payload("Mein Hefeteig", Some(img), &[img])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{copy}");
+    assert_ne!(copy["id"].as_i64().unwrap(), r_id);
+    assert_eq!(copy["name"], "Mein Hefeteig", "no copy suffix with a body");
+    assert_eq!(copy["owner"], viewer_id);
+    assert_eq!(copy["editors"], serde_json::json!([]));
+    assert_eq!(copy["viewers"], serde_json::json!([]));
+    let ingredients = &copy["sections"][0]["ingredients"];
+    assert_eq!(ingredients.as_array().unwrap().len(), 2);
+    assert_eq!(ingredients[1]["text"], "Hefe");
+    assert_eq!(copy["mainImage"]["id"], img, "source image may be reused");
+    assert_eq!(copy["images"][0]["id"], img);
+
+    let source = get_recipe_json(&app, &token_o, r_id).await;
+    assert_eq!(source["name"], "Bilder", "source stays untouched");
+}
+
+#[tokio::test]
+async fn test_recipe_copy_with_body_rejects_foreign_image_of_other_recipe() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token_o, _) = register_test_user(&app, "O", "copy541c@example.com", "Password123!").await;
+    let (r_id, _, token_v) =
+        shared_copy_source(&state, &app, &token_o, "copy541d@example.com").await;
+    // Another recipe of the owner, also visible to the viewer, but not the copy source.
+    let (other_id, other_img, _) =
+        shared_copy_source(&state, &app, &token_o, "copy541e@example.com").await;
+    add_recipe_member(
+        &state,
+        "recipe_viewers",
+        other_id,
+        me_id(&app, &token_v).await,
+    )
+    .await;
+
+    for (main, gallery) in [(Some(other_img), vec![]), (None, vec![other_img])] {
+        let (status, _) = send_json(
+            &app,
+            "POST",
+            &format!("/api/v1/recipes/{r_id}/copy"),
+            Some(&token_v),
+            Some(edited_copy_payload("Fremd", main, &gallery)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
+
+#[tokio::test]
+async fn test_recipe_copy_with_body_requires_read_access() {
+    let app = app(test_state().await);
+    let (token_o, _) = register_test_user(&app, "O", "copy541f@example.com", "Password123!").await;
+    let (token_x, _) = register_test_user(&app, "X", "copy541g@example.com", "Password123!").await;
+    let r_id = create_test_recipe(&app, &token_o, "Privat").await["id"]
+        .as_i64()
+        .unwrap();
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/recipes/{r_id}/copy"),
+        Some(&token_x),
+        Some(edited_copy_payload("Geklaut", None, &[])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/recipes/999999/copy",
+        Some(&token_x),
+        Some(edited_copy_payload("Nichts", None, &[])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/recipes/{r_id}/copy"),
+        Some(&token_x),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "same without a body");
+}
+
+#[tokio::test]
+async fn test_recipe_copy_without_body_is_unchanged() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token_o, _) = register_test_user(&app, "O", "copy541h@example.com", "Password123!").await;
+    let (r_id, img, token_v) =
+        shared_copy_source(&state, &app, &token_o, "copy541i@example.com").await;
+
+    let (status, copy) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/recipes/{r_id}/copy"),
+        Some(&token_v),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(copy["name"], "Bilder (Copy)");
+    assert_eq!(copy["owner"], me_id(&app, &token_v).await);
+    assert_eq!(copy["viewers"], serde_json::json!([]));
+    assert_eq!(copy["mainImage"]["id"], img);
+}
+
+#[tokio::test]
+async fn test_recipe_copy_empty_json_body_is_plain_copy_and_bad_json_is_400() {
+    let app = app(test_state().await);
+    let (token, _) = register_test_user(&app, "O", "copy541j@example.com", "Password123!").await;
+    let r_id = create_test_recipe(&app, &token, "Suppe").await["id"]
+        .as_i64()
+        .unwrap();
+
+    let copy_with_body = |body: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/recipes/{r_id}/copy"))
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+            )
+        }
+    };
+
+    let (status, copy) = copy_with_body("").await;
+    assert_eq!(status, StatusCode::OK, "JSON header without body: 1:1 copy");
+    assert_eq!(copy["name"], "Suppe (Copy)");
+
+    let (status, _) = copy_with_body("{not json").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = copy_with_body(r#"{"tags": []}"#).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "missing name");
+}
+
 #[tokio::test]
 async fn test_recipe_may_use_own_profile_picture_bytes() {
     let app = app(test_state().await);

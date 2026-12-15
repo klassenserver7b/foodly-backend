@@ -670,11 +670,21 @@ Delete a recipe. Requires `owner` role.
 
 ### `POST /api/v1/recipes/:id/copy`
 
-Create a personal copy of a recipe. The authenticated user becomes the owner of the copy; `editors` and `viewers` are empty on the new copy; `nutrition` is copied, ratings are not. Requires at least `viewer` access on the source recipe.
+Create a personal copy of a recipe. The authenticated user becomes the owner of the copy; `editors` and `viewers` are empty on the new copy; ratings, personal notes (`/notes/me`) and category assignments are not copied. Requires at least `viewer` access on the source recipe.
 
-**Request:** *(empty body)*
+**Request:** one of
+- *(empty body, with or without `Content-Type`)* — copies the source 1:1 (incl. `nutrition` and images) and appends ` (Copy)` to the name.
+- *(same shape as `POST /recipes`)* — creates the recipe from the body as is (name without suffix), e.g. the
+  source edited in the client before saving. Validation and field limits as for `POST /recipes`; the body may
+  reuse the source recipe's images, any other foreign image is `422`.
 
 **Response `200 OK`:** *(full recipe object of the new copy)*
+
+**Errors:**
+- `400 Bad Request` — body is not valid JSON.
+- `403 Forbidden` — no read access to the source recipe (checked before the body).
+- `404 Not Found` — source recipe does not exist.
+- `422 Unprocessable` — body fails validation (missing or empty name, image the caller may not use, etc.).
 
 ---
 

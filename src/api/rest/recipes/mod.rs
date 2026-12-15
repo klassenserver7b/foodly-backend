@@ -14,7 +14,9 @@ use crate::models::recipe::{
 use crate::{AppState, error::AppError};
 use axum::{
     Extension, Json, Router,
+    body::Bytes,
     extract::{Path, Query, State},
+    http::StatusCode,
     routing::{delete, get, post, put},
 };
 use diesel::prelude::*;
@@ -385,16 +387,36 @@ async fn delete_recipe(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
+/// `POST /recipes/{id}/copy`: creates a copy of `{id}` owned by the caller.
+///
+/// With an empty body the source is copied 1:1 with " (Copy)" appended to its
+/// name. With a `CreateRecipe` body, the recipe from the body is created as
+/// is, e.g. the source edited in the client before saving; it may reuse the
+/// source's images. Either way the caller needs read access to `{id}`.
 async fn copy_recipe(
     State(state): State<AppState>,
     Extension(user_id): Extension<i64>,
     Path(id): Path<i64>,
+    body: Bytes,
 ) -> Result<Json<Recipe>, AppError> {
-    let original = get_recipe(State(state.clone()), Extension(user_id), Path(id))
-        .await?
-        .0;
-
-    let create_payload = helpers::create_recipe_copy(original);
+    // An empty body counts as "no body" whatever the `Content-Type`, so
+    // clients that send a JSON header on every POST keep the 1:1 copy.
+    let create_payload = if body.is_empty() {
+        let original = get_recipe(State(state.clone()), Extension(user_id), Path(id))
+            .await?
+            .0;
+        helpers::create_recipe_copy(original)
+    } else {
+        let mut conn = state.pool.get().await?;
+        helpers::check_can_view(id, user_id, &mut conn).await?;
+        drop(conn);
+        Json::<CreateRecipe>::from_bytes(&body)
+            .map_err(|rejection| match rejection.status() {
+                StatusCode::UNPROCESSABLE_ENTITY => AppError::Unprocessable(rejection.body_text()),
+                status => AppError::Coded(status, "BAD_REQUEST", rejection.body_text()),
+            })?
+            .0
+    };
 
     insert_recipe(state, user_id, create_payload, Some(id)).await
 }
