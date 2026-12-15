@@ -22,6 +22,37 @@ diesel::table! {
     ingredients (id) {
         id -> BigInt,
         name -> Text,
+        name_plural -> Nullable<Text>,
+        weight_plural -> Nullable<Bool>,
+        category -> Text,
+        density_g_per_ml -> Nullable<Numeric>,
+        piece_weight_g -> Nullable<Numeric>,
+        kcal_100g -> Nullable<Numeric>,
+        fat_100g -> Nullable<Numeric>,
+        carbs_100g -> Nullable<Numeric>,
+        sugar_100g -> Nullable<Numeric>,
+        protein_100g -> Nullable<Numeric>,
+        fiber_100g -> Nullable<Numeric>,
+        salt_100g -> Nullable<Numeric>,
+        nutrition_source -> Nullable<Text>,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    ingredient_aliases (id) {
+        id -> BigInt,
+        ingredient_id -> BigInt,
+        alias -> Text,
+    }
+}
+
+diesel::table! {
+    ingredient_unit_weights (ingredient_id, unit) {
+        ingredient_id -> BigInt,
+        unit -> Text,
+        grams -> Numeric,
     }
 }
 
@@ -224,11 +255,15 @@ diesel::joinable!(recipe_ingredients -> sections (section_id));
 diesel::joinable!(recipe_ingredients -> ingredients (ingredient_id));
 diesel::joinable!(recipe_images -> images (image_id));
 diesel::joinable!(invite_codes -> users (used_by));
+diesel::joinable!(ingredient_aliases -> ingredients (ingredient_id));
+diesel::joinable!(ingredient_unit_weights -> ingredients (ingredient_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     users,
     tags,
     ingredients,
+    ingredient_aliases,
+    ingredient_unit_weights,
     images,
     recipes,
     sections,

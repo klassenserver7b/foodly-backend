@@ -30,7 +30,8 @@ pub async fn lock_image_hash(conn: &mut AsyncPgConnection, hash: &str) -> diesel
 /// Idempotent schema migrations applied in order on startup.
 ///
 /// They re-run on every startup, so each must be idempotent: schema changes are
-/// guarded by `IF NOT EXISTS`; one-off data migrations claim a row in
+/// guarded by `IF NOT EXISTS` (or, for CHECK constraints meant to be edited
+/// in place, dropped and re-added, see 014); one-off data migrations claim a row in
 /// `data_migrations` and only act when the claim inserted it (see 008). A plain
 /// `WHERE NOT EXISTS` is not enough there: it re-applies after users undo it.
 const MIGRATIONS: &[&str] = &[
@@ -47,6 +48,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/011_image_uploaders.sql"),
     include_str!("migrations/012_image_sizes.sql"),
     include_str!("migrations/013_refresh_token_families.sql"),
+    include_str!("migrations/014_ingredient_catalog.sql"),
 ];
 
 /// Initializes the diesel-async connection pool and applies pending migrations.

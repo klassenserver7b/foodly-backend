@@ -4878,3 +4878,225 @@ async fn test_profile_picture_swap_works_at_quota() {
         "the old picture's bytes are freed by the swap"
     );
 }
+
+// --- Ingredient catalog (Foodly-FE #530) ---
+
+async fn get_ingredients(
+    app: &axum::Router,
+    token: &str,
+    if_none_match: Option<&str>,
+) -> (StatusCode, axum::http::HeaderMap, axum::body::Bytes) {
+    let mut request = Request::builder()
+        .uri("/api/v1/ingredients")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    if let Some(tag) = if_none_match {
+        request = request.header(header::IF_NONE_MATCH, tag);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, body)
+}
+
+async fn try_exec_sql(state: &AppState, sql: &str) -> Result<(), String> {
+    let mut conn = state.pool.get().await.unwrap();
+    conn.batch_execute(sql).await.map_err(|e| e.to_string())
+}
+
+#[tokio::test]
+async fn test_ingredient_catalog_fields_and_nulls() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) =
+        register_test_user(&app, "Catalog", "catalog530@example.com", "password123").await;
+
+    exec_sql(
+        &state,
+        "INSERT INTO ingredients (id, name, name_plural, weight_plural, category,
+             density_g_per_ml, piece_weight_g, kcal_100g, fat_100g, carbs_100g, sugar_100g,
+             protein_100g, fiber_100g, salt_100g, nutrition_source)
+         OVERRIDING SYSTEM VALUE VALUES
+             (12, 'Zwiebel', 'Zwiebeln', true, 'gemuese', 1.035, 80, 40, 0.1, 9.3, 4.2,
+              1.1, 1.7, 0.01, 'USDA FDC 170000'),
+             (13, 'Salz', NULL, NULL, 'gewuerze', NULL, NULL, NULL, NULL, NULL, NULL,
+              NULL, NULL, NULL, NULL),
+             (14, 'Hähnchenbrust', 'Hähnchenbrüste', false, 'fleisch', NULL, NULL, 110, NULL,
+              NULL, NULL, 23.1, NULL, NULL, NULL);
+         INSERT INTO ingredients (id, name) OVERRIDING SYSTEM VALUE VALUES (15, 'Altbestand');
+         INSERT INTO ingredient_aliases (ingredient_id, alias) VALUES (12, 'Gemüsezwiebel'), (12, 'Speisezwiebel');
+         INSERT INTO ingredient_unit_weights (ingredient_id, unit, grams) VALUES (12, '  Stück. ', 80), (12, 'EL', 10);",
+    )
+    .await;
+
+    let (status, _, body) = get_ingredients(&app, &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        json.get("nextCursor").is_none(),
+        "the catalog is unpaginated"
+    );
+    let data = json["data"].as_array().unwrap();
+    assert_eq!(data.len(), 4);
+
+    assert_eq!(
+        data[0],
+        serde_json::json!({
+            "id": 12, "name": "Zwiebel", "plural": "Zwiebeln", "weightPlural": true,
+            "category": "gemuese", "aliases": ["Gemüsezwiebel", "Speisezwiebel"],
+            "densityGPerMl": 1.035, "pieceWeightG": 80.0,
+            "unitWeights": [{ "unit": "el", "grams": 10.0 }, { "unit": "stück", "grams": 80.0 }],
+            "nutritionPer100g": { "kcal": 40.0, "fat": 0.1, "carbs": 9.3, "sugar": 4.2,
+                                  "protein": 1.1, "fiber": 1.7, "salt": 0.01 },
+            "nutritionSource": "USDA FDC 170000"
+        })
+    );
+    // Everything unknown: null, never 0, and no nutrition object.
+    assert_eq!(
+        data[1],
+        serde_json::json!({
+            "id": 13, "name": "Salz", "plural": null, "weightPlural": null,
+            "category": "gewuerze", "aliases": [], "densityGPerMl": null, "pieceWeightG": null,
+            "unitWeights": [], "nutritionPer100g": null, "nutritionSource": null
+        })
+    );
+    // Partly known nutrition: the object is there, the unknown values are null.
+    assert_eq!(data[2]["weightPlural"], false);
+    assert_eq!(
+        data[2]["nutritionPer100g"],
+        serde_json::json!({ "kcal": 110.0, "fat": null, "carbs": null, "sugar": null,
+                            "protein": 23.1, "fiber": null, "salt": null })
+    );
+    // Rows that predate the new columns default to "sonstiges".
+    assert_eq!(data[3]["name"], "Altbestand");
+    assert_eq!(data[3]["category"], "sonstiges");
+}
+
+#[tokio::test]
+async fn test_ingredient_catalog_etag() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) =
+        register_test_user(&app, "Catalog", "etag530@example.com", "password123").await;
+    exec_sql(&state, "INSERT INTO ingredients (name) VALUES ('Zwiebel');").await;
+
+    let (status, headers, _) = get_ingredients(&app, &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let etag = headers[header::ETAG].to_str().unwrap().to_string();
+    assert!(etag.starts_with('"') && etag.ends_with('"'));
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+
+    for tag in [
+        etag.clone(),
+        format!("W/{etag}"),
+        format!("\"other\", {etag}"),
+        "*".into(),
+    ] {
+        let (status, headers, body) = get_ingredients(&app, &token, Some(&tag)).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "If-None-Match: {tag}");
+        assert!(body.is_empty());
+        assert_eq!(headers[header::ETAG].to_str().unwrap(), etag);
+    }
+    let (status, _, _) = get_ingredients(&app, &token, Some("\"other\"")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Any change, also in a side table, gives a new ETag.
+    exec_sql(
+        &state,
+        "INSERT INTO ingredient_aliases (ingredient_id, alias) SELECT id, 'Zwiebeln' FROM ingredients;",
+    )
+    .await;
+    let (status, headers, _) = get_ingredients(&app, &token, Some(&etag)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(headers[header::ETAG].to_str().unwrap(), etag);
+}
+
+#[tokio::test]
+async fn test_ingredient_catalog_constraints() {
+    let state = test_state().await;
+    exec_sql(
+        &state,
+        "INSERT INTO ingredients (id, name) OVERRIDING SYSTEM VALUE VALUES (1, 'Zwiebel'), (2, 'Lauch');
+         INSERT INTO ingredient_aliases (ingredient_id, alias) VALUES (1, 'Gemüsezwiebel');
+         INSERT INTO ingredient_unit_weights (ingredient_id, unit, grams) VALUES (1, 'Stück', 80);",
+    )
+    .await;
+
+    let rejected = [
+        // An alias must not be any ingredient's name, in any case.
+        "INSERT INTO ingredient_aliases (ingredient_id, alias) VALUES (2, 'zwiebel')",
+        "UPDATE ingredient_aliases SET alias = 'LAUCH'",
+        // ... and a name must not be an existing alias.
+        "INSERT INTO ingredients (name) VALUES ('gemüsezwiebel')",
+        "UPDATE ingredients SET name = 'Gemüsezwiebel' WHERE id = 2",
+        // Unique case-insensitively.
+        "INSERT INTO ingredients (name) VALUES ('ZWIEBEL')",
+        "INSERT INTO ingredient_aliases (ingredient_id, alias) VALUES (2, 'GEMÜSEZWIEBEL')",
+        // The unit is normalized before the primary key is checked.
+        "INSERT INTO ingredient_unit_weights (ingredient_id, unit, grams) VALUES (1, ' stück.', 90)",
+        "INSERT INTO ingredient_unit_weights (ingredient_id, unit, grams) VALUES (1, 'g', 0)",
+        "INSERT INTO ingredients (name, category) VALUES ('Apfel', 'milchprodukte')",
+        "INSERT INTO ingredients (name, weight_plural) VALUES ('Apfel', true)",
+        "INSERT INTO ingredients (name, piece_weight_g) VALUES ('Apfel', 0)",
+        "INSERT INTO ingredients (name, kcal_100g) VALUES ('Apfel', -1)",
+        "INSERT INTO ingredients (name) VALUES ('  ')",
+    ];
+    for sql in rejected {
+        assert!(
+            try_exec_sql(&state, sql).await.is_err(),
+            "must be rejected: {sql}"
+        );
+    }
+    let err = try_exec_sql(
+        &state,
+        "INSERT INTO ingredient_aliases (ingredient_id, alias) VALUES (2, 'Zwiebel')",
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("already an ingredient name"), "{err}");
+
+    // Zero nutrition values are real values, and an alias may differ from names.
+    try_exec_sql(
+        &state,
+        "INSERT INTO ingredients (name, name_plural, weight_plural, category, fat_100g)
+             VALUES ('Apfel', 'Äpfel', true, 'obst', 0);
+         INSERT INTO ingredient_aliases (ingredient_id, alias) VALUES (2, 'Porree');",
+    )
+    .await
+    .unwrap();
+
+    // Deleting an ingredient removes its aliases and unit weights.
+    exec_sql(&state, "DELETE FROM ingredients WHERE id = 1;").await;
+    let mut conn = state.pool.get().await.unwrap();
+    #[derive(diesel::QueryableByName)]
+    struct Count {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        n: i64,
+    }
+    let left = diesel_async::RunQueryDsl::get_result::<Count>(
+        diesel::sql_query(
+            "SELECT (SELECT count(*) FROM ingredient_aliases WHERE ingredient_id = 1)
+                  + (SELECT count(*) FROM ingredient_unit_weights WHERE ingredient_id = 1) AS n",
+        ),
+        &mut conn,
+    )
+    .await
+    .unwrap();
+    assert_eq!(left.n, 0);
+    drop(conn);
+
+    // The migration re-runs on every start without touching the data.
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    assert!(
+        try_exec_sql(&state, "INSERT INTO ingredients (name) VALUES ('porree')")
+            .await
+            .is_err()
+    );
+}

@@ -1091,17 +1091,31 @@ List all tags.
 
 ### `GET /api/v1/ingredients`
 
-List the full ingredient catalog. Users cannot add to this — it's curated server-side.
+List the full ingredient catalog (unpaginated, a few hundred entries). Users cannot add to it, and there are no write
+endpoints: the catalog is maintained through migrations. Field reference: [Ingredient (Catalog)](03_Data_Models.md#ingredient-catalog).
 
 **Response `200 OK`:**
 ```json
 {
   "data": [
-    { "id": 1, "name": "Spaghetti" },
-    { "id": 2, "name": "Hackfleisch (Rind)" }
+    { "id": 12, "name": "Zwiebel", "plural": "Zwiebeln", "weightPlural": true, "category": "gemuese",
+      "aliases": ["Gemüsezwiebel"], "densityGPerMl": null, "pieceWeightG": 80,
+      "unitWeights": [{ "unit": "stück", "grams": 80 }],
+      "nutritionPer100g": { "kcal": 40, "fat": 0.1, "carbs": 9.3, "sugar": 4.2, "protein": 1.1, "fiber": 1.7, "salt": 0.01 },
+      "nutritionSource": "USDA FDC 170000" },
+    { "id": 13, "name": "Salz", "plural": null, "weightPlural": null, "category": "gewuerze",
+      "aliases": [], "densityGPerMl": null, "pieceWeightG": null, "unitWeights": [],
+      "nutritionPer100g": null, "nutritionSource": null }
   ]
 }
 ```
+
+`null` always means "unknown", never 0. `nutritionPer100g` is `null` when every value is unknown; otherwise single
+unknown values are `null`. Entries are ordered by `id`, aliases in insertion order, unit weights by `unit`.
+
+**Caching:** the response carries an `ETag` (a hash of the body) and `Cache-Control: private, no-cache`. A request
+whose `If-None-Match` lists the current ETag (weak `W/` tags and `*` match too) gets **`304 Not Modified`** with an
+empty body.
 
 ---
 

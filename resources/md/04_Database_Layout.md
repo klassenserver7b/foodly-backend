@@ -92,12 +92,60 @@ CREATE TABLE tags (
 
 ```sql
 CREATE TABLE ingredients (
-    id   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    name TEXT NOT NULL
+    id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name             TEXT NOT NULL,          -- singular; unique on lower(name)
+    name_plural      TEXT,                   -- NULL = same as name
+    weight_plural    BOOLEAN,                -- plural after g/ml amounts; NULL when name_plural is NULL
+    category         TEXT NOT NULL DEFAULT 'sonstiges',  -- CHECK: fixed category list
+    density_g_per_ml NUMERIC(5,3),
+    piece_weight_g   NUMERIC(7,1),
+    kcal_100g        NUMERIC(6,1),
+    fat_100g         NUMERIC(5,1),
+    carbs_100g       NUMERIC(5,1),
+    sugar_100g       NUMERIC(5,1),
+    protein_100g     NUMERIC(5,1),
+    fiber_100g       NUMERIC(5,1),
+    salt_100g        NUMERIC(5,2),
+    nutrition_source TEXT,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()  -- set by trigger on UPDATE
+);
+CREATE UNIQUE INDEX ingredients_name_lower_key ON ingredients (lower(name));
+```
+
+> Global catalog, curated server-side through migrations (002 created it, 014 extended it). Users cannot add entries.
+> NULL always means "unknown", never 0. `ingredients_values_check` rejects blank names, `weight_plural` without a
+> plural, non-positive density/piece weight and negative nutrition values.
+
+### `ingredient_aliases`
+
+```sql
+CREATE TABLE ingredient_aliases (
+    id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    ingredient_id BIGINT NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+    alias         TEXT NOT NULL CHECK (btrim(alias) <> '')
+);
+CREATE UNIQUE INDEX ingredient_aliases_alias_lower_key ON ingredient_aliases (lower(alias));
+CREATE INDEX idx_ingredient_aliases_ingredient ON ingredient_aliases (ingredient_id);
+```
+
+> An alias must not equal any ingredient `name` (case-insensitive). Triggers on both tables enforce it
+> (`ingredients_reject_alias_as_name`, `ingredient_aliases_reject_name_as_alias`), serialized by an advisory lock on
+> the lowercased word.
+
+### `ingredient_unit_weights`
+
+```sql
+CREATE TABLE ingredient_unit_weights (
+    ingredient_id BIGINT NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+    unit          TEXT NOT NULL CHECK (unit <> ''),
+    grams         NUMERIC(7,1) NOT NULL CHECK (grams > 0),
+    PRIMARY KEY (ingredient_id, unit)
 );
 ```
 
-> Global catalog, curated server-side. Users cannot add entries.
+> A BEFORE trigger normalizes `unit` like the FE's `normalizeUnit` (trim, lowercase, one trailing dot removed), so
+> `"Stück."` is stored as `"stück"`.
 
 ---
 
@@ -453,7 +501,26 @@ erDiagram
 
     ingredients {
         bigint id PK
-        text name
+        text name UK
+        text name_plural
+        boolean weight_plural
+        text category
+        numeric density_g_per_ml
+        numeric piece_weight_g
+        numeric kcal_100g
+        text nutrition_source
+    }
+
+    ingredient_aliases {
+        bigint id PK
+        bigint ingredient_id FK
+        text alias UK
+    }
+
+    ingredient_unit_weights {
+        bigint ingredient_id PK,FK
+        text unit PK
+        numeric grams
     }
 
     tags {
@@ -516,6 +583,8 @@ erDiagram
 
     sections ||--o{ steps : "contains"
     sections ||--o{ recipe_ingredients : "contains"
+    ingredients ||--o{ ingredient_aliases : "known as"
+    ingredients ||--o{ ingredient_unit_weights : "weighs"
     recipe_ingredients |o--o| ingredients : "references"
 
     user_ratings }o--|| recipes : "rates"
@@ -587,8 +656,14 @@ src/db/migrations/
 ├── 006_add_access_since.sql      -- ALTER: added_at on recipe_editors / recipe_viewers (upgrade path)
 ├── 007_invite_codes.sql          -- invite_codes
 ├── 008_default_favorites.sql     -- data_migrations; one-off: "Favoriten" for users without categories
-└── 009_recipe_nutrition.sql      -- ALTER: recipes.nutrition JSONB
+├── 009_recipe_nutrition.sql      -- ALTER: recipes.nutrition JSONB
+│   …
+└── 014_ingredient_catalog.sql    -- ALTER ingredients (plural, category, …), ingredient_aliases, ingredient_unit_weights
 ```
+
+CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every
+start instead of being guarded, so editing the list in the file is enough. Each file runs as one implicit transaction,
+so the table is never without the check.
 
 **One-off data migrations** can't rely on `IF NOT EXISTS`: a `WHERE NOT EXISTS` insert would re-apply on every
 restart after a user undid it. They claim a row in `data_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ)`
