@@ -4903,6 +4903,11 @@ async fn get_ingredients(
     (status, headers, body)
 }
 
+/// Removes the starter list (migration 015) for tests that build their own catalog.
+async fn empty_ingredient_catalog(state: &AppState) {
+    exec_sql(state, "DELETE FROM ingredients;").await;
+}
+
 async fn try_exec_sql(state: &AppState, sql: &str) -> Result<(), String> {
     let mut conn = state.pool.get().await.unwrap();
     conn.batch_execute(sql).await.map_err(|e| e.to_string())
@@ -4911,6 +4916,7 @@ async fn try_exec_sql(state: &AppState, sql: &str) -> Result<(), String> {
 #[tokio::test]
 async fn test_ingredient_catalog_fields_and_nulls() {
     let state = test_state().await;
+    empty_ingredient_catalog(&state).await;
     let app = app(state.clone());
     let (token, _) =
         register_test_user(&app, "Catalog", "catalog530@example.com", "password123").await;
@@ -4979,6 +4985,7 @@ async fn test_ingredient_catalog_fields_and_nulls() {
 #[tokio::test]
 async fn test_ingredient_catalog_etag() {
     let state = test_state().await;
+    empty_ingredient_catalog(&state).await;
     let app = app(state.clone());
     let (token, _) =
         register_test_user(&app, "Catalog", "etag530@example.com", "password123").await;
@@ -5019,6 +5026,7 @@ async fn test_ingredient_catalog_etag() {
 #[tokio::test]
 async fn test_ingredient_catalog_constraints() {
     let state = test_state().await;
+    empty_ingredient_catalog(&state).await;
     exec_sql(
         &state,
         "INSERT INTO ingredients (id, name) OVERRIDING SYSTEM VALUE VALUES (1, 'Zwiebel'), (2, 'Lauch');
@@ -5098,5 +5106,267 @@ async fn test_ingredient_catalog_constraints() {
         try_exec_sql(&state, "INSERT INTO ingredients (name) VALUES ('porree')")
             .await
             .is_err()
+    );
+}
+
+/// Counts rows of the catalog tables; `name` narrows `ingredients` to one
+/// name, case-insensitively.
+async fn catalog_counts(state: &AppState, name: Option<&str>) -> (i64, i64, i64) {
+    #[derive(diesel::QueryableByName)]
+    struct Counts {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        ingredients: i64,
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        aliases: i64,
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        unit_weights: i64,
+    }
+    let mut conn = state.pool.get().await.unwrap();
+    let counts = diesel_async::RunQueryDsl::get_result::<Counts>(
+        diesel::sql_query(
+            "SELECT (SELECT count(*) FROM ingredients WHERE $1::text IS NULL OR lower(name) = lower($1)) AS ingredients,
+                    (SELECT count(*) FROM ingredient_aliases) AS aliases,
+                    (SELECT count(*) FROM ingredient_unit_weights) AS unit_weights",
+        )
+        .bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>, _>(name),
+        &mut conn,
+    )
+    .await
+    .unwrap();
+    (counts.ingredients, counts.aliases, counts.unit_weights)
+}
+
+fn starter_list() -> Vec<Value> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/resources/data/ingredients.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Same rule as the trigger in 014 and `normalizeUnit` in the FE.
+fn normalize_unit(unit: &str) -> String {
+    let unit = unit.trim().to_lowercase();
+    unit.strip_suffix('.').map(str::to_string).unwrap_or(unit)
+}
+
+/// Numbers are stored rounded to the column's scale (see 014), so compare
+/// within half a unit of the last stored place.
+fn assert_stored(name: &str, field: &str, api: &Value, json: &Value, places: i32) {
+    match (api.as_f64(), json.as_f64()) {
+        (None, None) => assert!(api.is_null() && json.is_null(), "{name}.{field}"),
+        (Some(a), Some(j)) => assert!(
+            (a - j).abs() <= 10f64.powi(-places).mul_add(0.5, 1e-9),
+            "{name}.{field}: stored {a}, JSON {j}"
+        ),
+        _ => panic!("{name}.{field}: stored {api}, JSON {json}"),
+    }
+}
+
+#[tokio::test]
+async fn test_ingredient_starter_list_on_empty_database() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) =
+        register_test_user(&app, "Catalog", "starter531@example.com", "password123").await;
+
+    let list = starter_list();
+    let (status, _, body) = get_ingredients(&app, &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    let data = json["data"].as_array().unwrap();
+    assert_eq!(data.len(), list.len());
+
+    let by_name: std::collections::HashMap<&str, &Value> = data
+        .iter()
+        .map(|i| (i["name"].as_str().unwrap(), i))
+        .collect();
+    for expected in &list {
+        let name = expected["name"].as_str().unwrap();
+        let got = by_name
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} missing"));
+        for field in [
+            "plural",
+            "weightPlural",
+            "category",
+            "aliases",
+            "nutritionSource",
+        ] {
+            assert_eq!(got[field], expected[field], "{name}.{field}");
+        }
+        assert_stored(
+            name,
+            "densityGPerMl",
+            &got["densityGPerMl"],
+            &expected["densityGPerMl"],
+            3,
+        );
+        assert_stored(
+            name,
+            "pieceWeightG",
+            &got["pieceWeightG"],
+            &expected["pieceWeightG"],
+            1,
+        );
+        match expected["nutritionPer100g"].as_object() {
+            None => assert!(got["nutritionPer100g"].is_null(), "{name}"),
+            Some(nutrition) => {
+                for (key, value) in nutrition {
+                    let places = if key == "salt" { 2 } else { 1 };
+                    assert_stored(name, key, &got["nutritionPer100g"][key], value, places);
+                }
+            }
+        }
+        let mut expected_units: Vec<(String, f64)> = expected["unitWeights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                (
+                    normalize_unit(w["unit"].as_str().unwrap()),
+                    w["grams"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        expected_units.sort_by(|a, b| a.0.cmp(&b.0));
+        let got_units = got["unitWeights"].as_array().unwrap();
+        assert_eq!(got_units.len(), expected_units.len(), "{name}.unitWeights");
+        for (got_unit, (unit, grams)) in got_units.iter().zip(&expected_units) {
+            assert_eq!(got_unit["unit"], unit.as_str(), "{name}.unitWeights");
+            assert_stored(name, unit, &got_unit["grams"], &Value::from(*grams), 1);
+        }
+    }
+
+    // Samples from the issue.
+    assert_eq!(by_name["Zwiebel"]["plural"], "Zwiebeln");
+    assert_eq!(by_name["Zwiebel"]["weightPlural"], true);
+    assert!(
+        by_name["Knoblauch"]["unitWeights"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({ "unit": "zehe", "grams": 4.0 }))
+    );
+    assert!(
+        by_name["Knoblauch"]["aliases"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("Knoblauchzehe"))
+    );
+    assert!(by_name["Weizenmehl Type 405"]["plural"].is_null());
+
+    // A second start, and a second run of the inserts themselves (claim
+    // removed), add nothing.
+    let counts = catalog_counts(&state, None).await;
+    assert_eq!(counts.0, list.len() as i64);
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(catalog_counts(&state, None).await, counts);
+    exec_sql(
+        &state,
+        "DELETE FROM data_migrations WHERE name = '015_ingredient_starter_list';",
+    )
+    .await;
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(catalog_counts(&state, None).await, counts);
+}
+
+/// Prod already has the 014 schema and possibly live ingredients when 015
+/// first runs.
+#[tokio::test]
+async fn test_ingredient_starter_list_keeps_existing_entries() {
+    let state = test_state().await;
+    empty_ingredient_catalog(&state).await;
+    exec_sql(
+        &state,
+        "DELETE FROM data_migrations WHERE name = '015_ingredient_starter_list';
+         ALTER TABLE ingredients ALTER COLUMN id RESTART WITH 1;
+         ALTER TABLE ingredient_aliases ALTER COLUMN id RESTART WITH 1;
+         INSERT INTO ingredients (id, name) OVERRIDING SYSTEM VALUE
+             VALUES (1, 'zwiebel'), (2, 'Altbestand'), (3, 'Salatgurke');
+         INSERT INTO ingredient_aliases (id, ingredient_id, alias) OVERRIDING SYSTEM VALUE
+             VALUES (1, 2, 'knoblauch'), (2, 2, 'Rinderhack');",
+    )
+    .await;
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+
+    let list = starter_list();
+    // "Zwiebel" exists, "Knoblauch" is a live alias: both are skipped. The
+    // explicit ids above did not advance the identity sequences.
+    let (ingredients, _, _) = catalog_counts(&state, None).await;
+    assert_eq!(ingredients, list.len() as i64 + 1);
+    assert_eq!(catalog_counts(&state, Some("Zwiebel")).await.0, 1);
+    assert_eq!(catalog_counts(&state, Some("Knoblauch")).await.0, 0);
+    assert_eq!(catalog_counts(&state, Some("Rinderhackfleisch")).await.0, 1);
+    // "Gurke" is new, but its alias "Salatgurke" is a live name and stays one.
+    assert_eq!(catalog_counts(&state, Some("Gurke")).await.0, 1);
+    assert_eq!(catalog_counts(&state, Some("Salatgurke")).await.0, 1);
+
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        v: String,
+    }
+    let mut conn = state.pool.get().await.unwrap();
+    let rows = diesel_async::RunQueryDsl::load::<Row>(
+        diesel::sql_query(
+            "SELECT name || '|' || coalesce(name_plural, '-') || '|' || category AS v FROM ingredients WHERE id = 1
+             UNION ALL
+             SELECT string_agg(alias, ',' ORDER BY lower(alias)) FROM ingredient_aliases WHERE ingredient_id = 2
+             UNION ALL
+             SELECT count(*)::text FROM ingredient_aliases a JOIN ingredients i ON i.id = a.ingredient_id
+              WHERE i.name = 'Zwiebel' OR lower(a.alias) IN ('gemüsezwiebel', 'salatgurke')",
+        ),
+        &mut conn,
+    )
+    .await
+    .unwrap();
+    let rows: Vec<&str> = rows.iter().map(|r| r.v.as_str()).collect();
+    // The live row is untouched, it keeps its aliases, and the skipped
+    // entry's aliases are not attached anywhere.
+    assert_eq!(rows, ["zwiebel|-|sonstiges", "knoblauch,Rinderhack", "0"]);
+    drop(conn);
+
+    // The collision triggers the migration switched off are active again.
+    assert!(
+        try_exec_sql(
+            &state,
+            "INSERT INTO ingredient_aliases (ingredient_id, alias) SELECT id, 'Gurke' FROM ingredients WHERE name = 'Altbestand'",
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        try_exec_sql(
+            &state,
+            "INSERT INTO ingredients (name) VALUES ('rinderhack')"
+        )
+        .await
+        .is_err()
+    );
+}
+
+/// The checked-in migration matches the JSON, and the JSON passes
+/// check_ingredients.py (the generator runs it first).
+#[test]
+fn test_ingredient_starter_list_migration_is_generated_from_json() {
+    let output = std::process::Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/data/gen_ingredients_migration.py"
+        ))
+        .arg("--check")
+        .output()
+        .expect("python3 is needed to check the ingredient migration");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }

@@ -127,7 +127,8 @@
 `brot_backwaren`, `zucker_suesses`, `saucen_wuerzmittel`, `getraenke`, `sonstiges`.
 
 > The ingredient catalog is a **fixed global list**, curated server-side through migrations
-> (`src/db/migrations/014_ingredient_catalog.sql` defines the schema). Users cannot add to it.
+> (`src/db/migrations/014_ingredient_catalog.sql` defines the schema, the generated
+> `015_ingredient_starter_list.sql` loads the starter list, see `05_Ingredient_Catalog_Data.md`). Users cannot add to it.
 
 **Storage** (migration 014):
 

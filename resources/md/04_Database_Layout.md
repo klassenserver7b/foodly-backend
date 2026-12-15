@@ -113,7 +113,8 @@ CREATE TABLE ingredients (
 CREATE UNIQUE INDEX ingredients_name_lower_key ON ingredients (lower(name));
 ```
 
-> Global catalog, curated server-side through migrations (002 created it, 014 extended it). Users cannot add entries.
+> Global catalog, curated server-side through migrations (002 created it, 014 extended it, 015 loads the
+> starter list from `resources/data/ingredients.json`, see `05_Ingredient_Catalog_Data.md`). Users cannot add entries.
 > NULL always means "unknown", never 0. `ingredients_values_check` rejects blank names, `weight_plural` without a
 > plural, non-positive density/piece weight and negative nutrition values.
 
