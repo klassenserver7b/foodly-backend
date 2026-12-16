@@ -230,14 +230,15 @@ CREATE TABLE recipes (
     time_display     TEXT,                        -- human-readable (e.g. "45 min {Kochzeit}")
     work_minutes     INT,
     overall_minutes  INT,
-    size_number      INT,                         -- editable portion count; NULL = fixed descriptor
+    size_number      NUMERIC(6,2) CHECK (size_number > 0), -- editable portion count (2.5); NULL = fixed descriptor (026)
     size_text        TEXT,                         -- TagText label (e.g. "{Portionen}")
     notes            TEXT[]      NOT NULL DEFAULT '{}',
     main_image_id    BIGINT      REFERENCES images(id) ON DELETE SET NULL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     nutrition        JSONB,                                -- per serving, NULL = none (009)
-    sync_version     BIGINT      NOT NULL DEFAULT 1        -- 025, delta sync, maintained by triggers
+    sync_version     BIGINT      NOT NULL DEFAULT 1,       -- 025, delta sync, maintained by triggers
+    size_note        TEXT                                  -- TagText reference size or form, display only (026)
 );
 
 CREATE INDEX idx_recipes_owner ON recipes(owner_id);
@@ -587,8 +588,9 @@ erDiagram
         text time_display
         int work_minutes
         int overall_minutes
-        int size_number
+        numeric size_number
         text size_text
+        text size_note
         text[] notes
         bigint main_image_id FK
         timestamptz created_at
@@ -798,7 +800,8 @@ src/db/migrations/
 ├── 022_ingredient_aliases.sql    -- one-off: more catalog aliases and Frühlingszwiebel "Stange" for databases from before #612
 ├── 023_recipe_ingredient_display_name.sql -- recipe_ingredients.display_name + check, index on ingredient_id, clearing triggers
 ├── 024_ingredient_saturated_fat.sql -- generated: ingredients.saturated_fat_100g + check, one-off fill from ingredients.json
-└── 025_recipe_sync_version.sql   -- recipes.sync_version + bump triggers on recipes, its child tables, ingredients.name, images.name
+├── 025_recipe_sync_version.sql   -- recipes.sync_version + bump triggers on recipes, its child tables, ingredients.name, images.name
+└── 026_recipe_size_decimal.sql    -- recipes.size_number INT → NUMERIC(6,2) + check > 0 (once), recipes.size_note
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every

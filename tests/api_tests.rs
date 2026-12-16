@@ -9061,8 +9061,9 @@ mod public_links {
             "time": null,
             "workMinutes": 15,
             "overallMinutes": 45,
-            "sizeNumber": 2,
+            "sizeNumber": 2.5,
             "sizeText": "Portionen",
+            "sizeNote": "1 {Blech}",
             "notes": ["Schmeckt auch kalt"],
             "mainImage": null,
             "images": [],
@@ -9123,7 +9124,8 @@ mod public_links {
         );
         assert_eq!(public["tags"], serde_json::json!(["vegan"]));
         assert_eq!(public["notes"], serde_json::json!(["Schmeckt auch kalt"]));
-        assert_eq!(public["sizeNumber"], 2);
+        assert_eq!(public["sizeNumber"], 2.5);
+        assert_eq!(public["sizeNote"], "1 {Blech}");
         assert_eq!(public["sections"][0]["steps"][1], "Backen");
         // "Karotten" is the plural of a catalog entry: linked on save (#607).
         let line = &public["sections"][0]["ingredients"][0];
@@ -9973,6 +9975,233 @@ mod admin {
         let (admin, _, _) = admin_user(&state, &app).await;
         let (_, list) = call(&app, &admin, "GET", "/users?q=anna", None).await;
         assert!(list["data"][0]["disabledAt"].is_null());
+    }
+}
+
+// ─── Recipe size: decimal servings and sizeNote (Foodly-FE #634) ─────────
+
+fn sized_recipe(size_number: Value, size_note: Option<&str>) -> Value {
+    let mut body = serde_json::json!({
+        "name": "Lasagne", "notes": [], "images": [], "sections": [],
+        "sizeNumber": size_number, "sizeText": "{Portionen}"
+    });
+    if let Some(note) = size_note {
+        body["sizeNote"] = Value::from(note);
+    }
+    body
+}
+
+#[tokio::test]
+async fn test_recipe_size_number_decimal_634() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "Cook", "size634@example.com", "password123").await;
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/recipes",
+        Some(&token),
+        Some(sized_recipe(Value::from(2.5), None)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["sizeNumber"], 2.5);
+    let id = created["id"].as_i64().unwrap();
+    let uri = format!("/api/v1/recipes/{id}");
+    assert_eq!(get_recipe_json(&app, &token, id).await["sizeNumber"], 2.5);
+
+    // Rounded half away from zero to two decimals; whole numbers stay JSON integers.
+    for (sent, stored) in [
+        (2.555, Value::from(2.56)),
+        (0.005, Value::from(0.01)),
+        (4.0, Value::from(4)),
+    ] {
+        let (status, updated) = send_json(
+            &app,
+            "PUT",
+            &uri,
+            Some(&token),
+            Some(sized_recipe(Value::from(sent), None)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+        assert_eq!(updated["sizeNumber"], stored, "sent {sent}");
+    }
+    assert_eq!(get_recipe_json(&app, &token, id).await["sizeNumber"], 4);
+    assert!(get_recipe_json(&app, &token, id).await["sizeNumber"].is_i64());
+
+    // The list preview carries the same value.
+    let (_, list) = send_json(&app, "GET", "/api/v1/recipes", Some(&token), None).await;
+    assert_eq!(list["data"][0]["sizeNumber"], 4);
+    assert!(list["data"][0]["sizeNote"].is_null());
+
+    for bad in [0.0, -1.0, 0.004, 10000.0, 9999.994999999996] {
+        let (status, body) = send_json(
+            &app,
+            "PUT",
+            &uri,
+            Some(&token),
+            Some(sized_recipe(Value::from(bad), None)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {body}");
+    }
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/recipes",
+        Some(&token),
+        Some(sized_recipe(Value::from(0), None)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(get_recipe_json(&app, &token, id).await["sizeNumber"], 4);
+
+    // The largest value the column holds.
+    let (status, updated) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(sized_recipe(Value::from(9999.99), None)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["sizeNumber"], 9999.99);
+}
+
+#[tokio::test]
+async fn test_recipe_size_note_634() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "Cook", "note634@example.com", "password123").await;
+    let note = "1 {Auflaufform} (30×20 cm)";
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/recipes",
+        Some(&token),
+        Some(sized_recipe(Value::from(4), Some(note))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["sizeNote"], note);
+    let id = created["id"].as_i64().unwrap();
+    let uri = format!("/api/v1/recipes/{id}");
+    assert_eq!(get_recipe_json(&app, &token, id).await["sizeNote"], note);
+
+    // Copy without a body takes it over 1:1, copy with a body takes what the body says.
+    let (status, copy) = send_json(&app, "POST", &format!("{uri}/copy"), Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{copy}");
+    assert_eq!(copy["sizeNote"], note);
+    assert_eq!(copy["sizeNumber"], 4);
+    let (status, copy) = send_json(
+        &app,
+        "POST",
+        &format!("{uri}/copy"),
+        Some(&token),
+        Some(sized_recipe(Value::from(2.5), Some("1 {Springform}"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{copy}");
+    assert_eq!(copy["sizeNote"], "1 {Springform}");
+    assert_eq!(copy["sizeNumber"], 2.5);
+
+    // Change it, then a write without the field clears it (missing = null).
+    let (status, updated) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(sized_recipe(Value::from(4), Some("2 {Bleche}"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["sizeNote"], "2 {Bleche}");
+    let (status, updated) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(sized_recipe(Value::from(4), None)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert!(updated["sizeNote"].is_null());
+
+    // Allowed without a number (old clients must not break), and length-checked like sizeText.
+    let (status, body) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(sized_recipe(Value::Null, Some(note))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["sizeNumber"].is_null());
+    assert_eq!(body["sizeNote"], note);
+    let too_long = "x".repeat(foodly_backend::services::validation::MAX_TEXT_CHARS + 1);
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(sized_recipe(Value::Null, Some(&too_long))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn test_recipe_size_migration_keeps_integers_634() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "Cook", "mig634@example.com", "password123").await;
+    let mut ids = Vec::new();
+    for size in [4, 3, 7] {
+        let (status, created) = send_json(
+            &app,
+            "POST",
+            "/api/v1/recipes",
+            Some(&token),
+            Some(sized_recipe(Value::from(size), None)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        ids.push(created["id"].as_i64().unwrap());
+    }
+
+    // Back to the schema before 026, with values the old INT column accepted.
+    exec_sql(
+        &state,
+        &format!(
+            "ALTER TABLE recipes DROP CONSTRAINT recipes_size_number_check, DROP COLUMN size_note;
+             ALTER TABLE recipes ALTER COLUMN size_number TYPE INT USING size_number::int;
+             UPDATE recipes SET size_number = 0 WHERE id = {};
+             UPDATE recipes SET size_number = 12000 WHERE id = {};",
+            ids[1], ids[2]
+        ),
+    )
+    .await;
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+
+    let first = get_recipe_json(&app, &token, ids[0]).await;
+    assert_eq!(first["sizeNumber"], 4);
+    assert_eq!(first["sizeText"], "{Portionen}");
+    assert!(first["sizeNote"].is_null());
+    // Values the new column cannot hold become "no scaling"; the size text stays.
+    for id in &ids[1..] {
+        let recipe = get_recipe_json(&app, &token, *id).await;
+        assert!(recipe["sizeNumber"].is_null(), "{recipe}");
+        assert_eq!(recipe["sizeText"], "{Portionen}");
     }
 }
 

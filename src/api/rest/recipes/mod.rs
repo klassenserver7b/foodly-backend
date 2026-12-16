@@ -49,7 +49,8 @@ type RecipeRow = (
     Option<String>,
     Option<i32>,
     Option<i32>,
-    Option<i32>,
+    Option<f64>,
+    Option<String>,
     Option<String>,
     Vec<Option<String>>,
     Option<i64>,
@@ -131,8 +132,9 @@ macro_rules! recipe_cols {
             recipes::time_display,
             recipes::work_minutes,
             recipes::overall_minutes,
-            recipes::size_number,
+            helpers::size_number_f64(),
             recipes::size_text,
+            recipes::size_note,
             recipes::notes,
             recipes::main_image_id,
             recipes::created_at,
@@ -169,6 +171,7 @@ async fn get_recipe(
         overall_minutes,
         size_number,
         size_text,
+        size_note,
         notes,
         main_image_id,
         created_at,
@@ -237,6 +240,7 @@ async fn get_recipe(
         overall_minutes,
         size_number,
         size_text,
+        size_note,
         notes: notes.into_iter().flatten().collect(),
         main_image,
         images: gallery_images,
@@ -338,8 +342,9 @@ async fn insert_recipe(
                     recipes::time_display.eq(payload.time.clone()),
                     recipes::work_minutes.eq(payload.work_minutes),
                     recipes::overall_minutes.eq(payload.overall_minutes),
-                    recipes::size_number.eq(payload.size_number),
+                    recipes::size_number.eq(helpers::size_number_value(payload.size_number)),
                     recipes::size_text.eq(payload.size_text.clone()),
+                    recipes::size_note.eq(payload.size_note.clone()),
                     recipes::notes.eq(payload.notes.clone()),
                     recipes::main_image_id.eq(payload.main_image),
                     recipes::nutrition.eq(helpers::nutrition_json(
@@ -987,7 +992,7 @@ async fn fetch_recipes(
     };
 
     // Batch-load the main images for the page (join via recipes.main_image_id).
-    let main_image_ids: Vec<i64> = records.iter().filter_map(|r| r.10).collect();
+    let main_image_ids: Vec<i64> = records.iter().filter_map(|r| r.11).collect();
     let main_images: Vec<(i64, String, Option<String>)> = if main_image_ids.is_empty() {
         vec![]
     } else {
@@ -1014,6 +1019,7 @@ async fn fetch_recipes(
             overall_minutes,
             size_number,
             size_text,
+            size_note,
             _notes,
             main_image_id,
             created_at,
@@ -1069,6 +1075,7 @@ async fn fetch_recipes(
             overall_minutes,
             size_number,
             size_text,
+            size_note,
             main_image: main_image_id.and_then(|id| image_map.get(&id).cloned()),
             created_at: Some(created_at.to_rfc3339()),
             updated_at: Some(updated_at.to_rfc3339()),

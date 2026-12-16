@@ -56,8 +56,9 @@
 | `time`           | `string \| null`  | Human-readable time string (may contain `{tagId}` tokens).                      |
 | `workMinutes`    | `int \| null`     | Active working time in minutes (for filtering).                                 |
 | `overallMinutes` | `int \| null`     | Total time including waiting (for filtering).                                   |
-| `sizeNumber`     | `int \| null`     | Editable portion count (e.g. `3` for "3 Portionen"). `null` = fixed descriptor. |
+| `sizeNumber`     | `number \| null`  | Editable portion count, up to two decimals (e.g. `3` for "3 Portionen", `2.5`). `null` = fixed descriptor. |
 | `sizeText`       | `string \| null`  | TagText-formatted label (e.g. `"{Portionen}"`, `"28 cm {Springform}"`).         |
+| `sizeNote`       | `string \| null`  | TagText reference size or form shown next to the servings (e.g. `"1 {Auflaufform} (30×20 cm)"`), display only, never scaled (#634). |
 | `notes`          | `string[]`        | Free-text notes. May contain `{tagId}` tokens.                                  |
 | `mainImage`      | `ImageRef \| null` | Hero image for list thumbnail / detail header. `null` = none.                   |
 | `images`         | `ImageRef[]`      | Additional gallery images (does not include `mainImage`).                       |
@@ -290,7 +291,7 @@ user and can change without a new `syncVersion` (group membership).
 ### PublicRecipe (Response-only)
 
 What `GET /public/recipes/:token` returns: the recipe content (`name`, `tags`, `source`, `time`, `workMinutes`,
-`overallMinutes`, `sizeNumber`, `sizeText`, `notes`, `mainImage`, `images`, `sections`, `nutrition`, `updatedAt`) plus
+`overallMinutes`, `sizeNumber`, `sizeText`, `sizeNote`, `notes`, `mainImage`, `images`, `sections`, `nutrition`, `updatedAt`) plus
 `author: { displayName }`. No recipe id, no user ids, no shares, ratings, comments or personal notes.
 
 ## Permissions Matrix

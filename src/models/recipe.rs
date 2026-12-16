@@ -188,8 +188,12 @@ pub struct Recipe {
     pub time: Option<String>,
     pub work_minutes: Option<i32>,
     pub overall_minutes: Option<i32>,
-    pub size_number: Option<i32>,
+    #[serde(serialize_with = "crate::models::recipe::serialize_size_number")]
+    pub size_number: Option<f64>,
     pub size_text: Option<String>,
+    /// Reference size or form shown next to the servings ("1 Auflaufform (30×20 cm)", #634);
+    /// TagText like `size_text`, display only, never scaled.
+    pub size_note: Option<String>,
     #[serde(default)]
     pub notes: Vec<String>,
     pub main_image: Option<ImageRef>,
@@ -249,8 +253,12 @@ pub struct RecipePreview {
     pub time: Option<String>,
     pub work_minutes: Option<i32>,
     pub overall_minutes: Option<i32>,
-    pub size_number: Option<i32>,
+    #[serde(serialize_with = "crate::models::recipe::serialize_size_number")]
+    pub size_number: Option<f64>,
     pub size_text: Option<String>,
+    /// Reference size or form shown next to the servings ("1 Auflaufform (30×20 cm)", #634);
+    /// TagText like `size_text`, display only, never scaled.
+    pub size_note: Option<String>,
     pub main_image: Option<ImageRef>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
@@ -277,6 +285,7 @@ impl From<Recipe> for RecipePreview {
             overall_minutes: recipe.overall_minutes,
             size_number: recipe.size_number,
             size_text: recipe.size_text,
+            size_note: recipe.size_note,
             main_image: recipe.main_image,
             created_at: recipe.created_at,
             updated_at: recipe.updated_at,
@@ -331,8 +340,11 @@ pub struct CreateRecipe {
     pub time: Option<String>,
     pub work_minutes: Option<i32>,
     pub overall_minutes: Option<i32>,
-    pub size_number: Option<i32>,
+    pub size_number: Option<f64>,
     pub size_text: Option<String>,
+    /// Missing = `null` (#634), so writes from older clients clear it.
+    #[serde(default)]
+    pub size_note: Option<String>,
     #[serde(default)]
     pub notes: Vec<String>,
     pub main_image: Option<i64>,
@@ -400,6 +412,20 @@ pub enum RecipeShareState {
 pub enum Order {
     Asc,
     Desc,
+}
+
+/// Writes whole servings as an integer (`4`, not `4.0`) as before #634, fractions as they are
+/// (`2.5`). The value comes from NUMERIC(6,2), so a whole number fits an `i64` exactly.
+#[allow(clippy::ref_option, clippy::cast_possible_truncation)]
+pub fn serialize_size_number<S: serde::Serializer>(
+    size: &Option<f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match size {
+        Some(n) if n.fract() == 0.0 => serializer.serialize_i64(*n as i64),
+        Some(n) => serializer.serialize_f64(*n),
+        None => serializer.serialize_none(),
+    }
 }
 
 #[cfg(test)]

@@ -5,8 +5,11 @@ use crate::models::recipe::{
 };
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
+use diesel::dsl::sql;
+use diesel::expression::SqlLiteral;
 use diesel::prelude::*;
 use diesel::result::OptionalExtension;
+use diesel::sql_types::{Double, Nullable, Numeric};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use std::collections::HashSet;
 
@@ -43,6 +46,20 @@ pub(super) fn validate_recipe_limits(payload: &CreateRecipe) -> Result<(), AppEr
     check_opt_max_chars("source", payload.source.as_deref(), MAX_TEXT_CHARS)?;
     check_opt_max_chars("time", payload.time.as_deref(), MAX_TEXT_CHARS)?;
     check_opt_max_chars("sizeText", payload.size_text.as_deref(), MAX_TEXT_CHARS)?;
+    check_opt_max_chars("sizeNote", payload.size_note.as_deref(), MAX_TEXT_CHARS)?;
+    if let Some(size) = payload.size_number {
+        // The column is NUMERIC(6,2) and rounds half away from zero, so check what will be
+        // stored: below 0.005 it would become 0 (violating `size_number > 0`), from
+        // 9999.995 on it overflows. Postgres reads the float8 with 15 significant digits,
+        // so compare that reading (9999.994999999996 becomes 9999.995 there).
+        // JSON has no NaN/inf, the finiteness check is a guard.
+        let as_postgres_reads_it: f64 = format!("{size:.14e}").parse().unwrap_or(f64::NAN);
+        if !(size.is_finite() && (0.005..9999.995).contains(&as_postgres_reads_it)) {
+            return Err(AppError::Unprocessable(
+                "sizeNumber must be greater than 0 and at most 9999.99 (two decimals)".into(),
+            ));
+        }
+    }
     for note in &payload.notes {
         check_max_chars("notes", note, MAX_TEXT_CHARS)?;
     }
@@ -668,8 +685,9 @@ pub(super) async fn update_recipe_metadata(
             recipes::time_display.eq(payload.time.clone()),
             recipes::work_minutes.eq(payload.work_minutes),
             recipes::overall_minutes.eq(payload.overall_minutes),
-            recipes::size_number.eq(payload.size_number),
+            recipes::size_number.eq(size_number_value(payload.size_number)),
             recipes::size_text.eq(payload.size_text.clone()),
+            recipes::size_note.eq(payload.size_note.clone()),
             recipes::notes.eq(payload.notes.clone()),
             recipes::main_image_id.eq(payload.main_image),
             recipes::updated_at.eq(diesel::dsl::now),
@@ -695,6 +713,7 @@ pub(super) fn create_recipe_copy(original: Recipe) -> CreateRecipe {
         overall_minutes: original.overall_minutes,
         size_number: original.size_number,
         size_text: original.size_text,
+        size_note: original.size_note,
         notes: original.notes,
         main_image: original.main_image.map(|img| img.id),
         images: original.images.into_iter().map(|img| img.id).collect(),
@@ -852,4 +871,28 @@ pub(super) async fn link_ingredient_lines(
         }
     }
     Ok(())
+}
+
+/// `recipes.size_number` for a `select`: the column is NUMERIC(6,2) (#634), read as `float8`
+/// because diesel's `Numeric` needs the bigdecimal crate (as in the catalog query). Only valid
+/// in queries on the unaliased `recipes` table.
+pub(super) fn size_number_f64() -> SqlLiteral<Nullable<Double>> {
+    sql("recipes.size_number::float8")
+}
+
+type SizeNumberValue = SqlLiteral<
+    Nullable<Numeric>,
+    diesel::expression::UncheckedBind<
+        SqlLiteral<Nullable<Numeric>>,
+        diesel::dsl::AsExprOf<Option<f64>, Nullable<Double>>,
+    >,
+>;
+
+/// `recipes.size_number` for an insert or update. The value goes in as `float8` and Postgres
+/// converts it with 15 significant digits (2.555, not 2.55499…) before NUMERIC(6,2) rounds
+/// half away from zero, so 2.555 is stored as 2.56.
+pub(super) fn size_number_value(size: Option<f64>) -> SizeNumberValue {
+    sql::<Nullable<Numeric>>("CAST(")
+        .bind::<Nullable<Double>, _>(size)
+        .sql(" AS numeric)")
 }

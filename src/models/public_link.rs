@@ -46,8 +46,10 @@ pub struct PublicRecipe {
     pub time: Option<String>,
     pub work_minutes: Option<i32>,
     pub overall_minutes: Option<i32>,
-    pub size_number: Option<i32>,
+    #[serde(serialize_with = "crate::models::recipe::serialize_size_number")]
+    pub size_number: Option<f64>,
     pub size_text: Option<String>,
+    pub size_note: Option<String>,
     pub notes: Vec<String>,
     pub main_image: Option<ImageRef>,
     pub images: Vec<ImageRef>,

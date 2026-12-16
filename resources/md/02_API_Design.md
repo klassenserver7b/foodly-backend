@@ -538,6 +538,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
       "overallMinutes": 45,
       "sizeNumber": 4,
       "sizeText": "{Portionen}",
+      "sizeNote": "1 {Auflaufform} (30×20 cm)",
       "mainImage": { "id": 1, "hash": "a3f8c2d1e5...", "name": null },
       "createdAt": "2026-01-10T12:00:00+00:00",
       "updatedAt": "2026-03-15T09:30:00+00:00",
@@ -590,6 +591,7 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
   "overallMinutes": 45,
   "sizeNumber": 4,
   "sizeText": "{Portionen}",
+  "sizeNote": "1 {Auflaufform} (30×20 cm)",
   "notes": ["Am besten mit frischem Basilikum servieren."],
   "mainImage": { "id": 1, "hash": "a3f8c2d1e5...", "name": null },
   "images": [
@@ -689,6 +691,7 @@ Create a new recipe. The authenticated user becomes the `owner`.
   "overallMinutes": null,
   "sizeNumber": 4,
   "sizeText": "{Portionen}",
+  "sizeNote": "1 {Auflaufform} (30×20 cm)",
   "notes": [],
   "mainImage": null,
   "images": [],
@@ -748,10 +751,18 @@ Create a new recipe. The authenticated user becomes the `owner`.
   ingredient, or one on a free-text line (see above; also for `PUT` and copy with a body).
 
 > **Field limits** (create and update, `422` with a message naming the field): `name` at most 200
-> characters; `source`, `time`, `sizeText`, every `notes` entry, section `name`, every step and every
+> characters; `source`, `time`, `sizeText`, `sizeNote`, every `notes` entry, section `name`, every step and every
 > ingredient `text`/`amount`/`amountPrefix`/`unit`/`displayName` at most 10 000 characters; at most 100 steps and
 > 200 ingredients summed across all sections; at most 100 sections, 100 notes and 100 tags of at most
 > 200 characters each.
+
+> **Size** (create, update and copy with a body, Foodly-FE #634): `sizeNumber` is a number with up to two decimals
+> (`2.5` servings); more decimals are rounded half away from zero (`2.555` → `2.56`). Allowed is what stays
+> between `0.01` and `9999.99` after rounding, anything else (`0`, `-1`, `0.004`, `10000`) is `422`. Responses
+> write whole values as integers (`4`) and fractions as decimals (`2.5`), never as strings. `sizeNote` is the
+> reference size or form shown next to the servings (`"1 {Auflaufform} (30×20 cm)"`), TagText like `sizeText`,
+> display only and never scaled. It is also accepted without `sizeNumber` (no `422`, the FE ignores it then).
+> A missing `sizeNote` counts as `null`, so a `PUT` without it clears it. Copy without a body takes both over.
 
 > **Free tags** (create, update and copy): unknown tags are created, there is no `POST /tags`. Each entry is
 > normalized first (trimmed, inner whitespace collapsed to one space, one leading `#` removed) and matched
@@ -1033,6 +1044,7 @@ Revokes a link (sets its `revoked_at`); from then on it answers `410`. Revoking 
   "overallMinutes": 45,
   "sizeNumber": 2,
   "sizeText": "Portionen",
+  "sizeNote": null,
   "notes": ["Schmeckt auch kalt"],
   "mainImage": { "id": 3, "hash": "ab12…", "name": null },
   "images": [],
