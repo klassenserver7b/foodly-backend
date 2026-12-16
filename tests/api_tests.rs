@@ -7033,6 +7033,203 @@ fn test_ingredient_starter_list_migration_is_generated_from_json() {
     );
 }
 
+// ─── Catalog aliases and "Stange" (Foodly-FE #612) ──────────────────────
+
+/// The aliases and the unit weight 022 adds, as (ingredient, alias).
+const ALIASES_612: &[(&str, &str)] = &[
+    ("Magerquark", "Quark"),
+    ("Magerquark", "Speisequark"),
+    ("Blattgelatine", "Gelatine"),
+    ("Vanillepuddingpulver", "Puddingpulver"),
+    ("Vanillepuddingpulver", "Vanillepudding"),
+    ("Vanillepuddingpulver", "Sahnepuddingpulver"),
+    ("Vanillepuddingpulver", "Puddingpulver Sahne"),
+    ("Paprikapulver edelsüß", "Paprikagewürz"),
+    ("Frühlingszwiebel", "Lauchzwiebeln"),
+    ("Knoblauch", "Knoblauchzehen"),
+    ("Karotte", "Möhren"),
+    ("Paprika", "Paprikaschoten"),
+    ("Brötchen", "Semmeln"),
+    ("Weizentortilla", "Wraps"),
+    ("Gewürznelke", "Nelken"),
+    ("Chilischote", "Chilli"),
+    ("Crème fraîche", "Creme fraiche"),
+    ("Crème fraîche", "Crème fraiche"),
+    ("Gelierzucker 1:1", "Gelierzucker"),
+    ("Kichererbsen aus der Dose", "Kichererbsen"),
+];
+
+/// Turns the database back into one where 015 ran before #612: the new
+/// aliases, "Stange" and the 022 claim are gone.
+async fn undo_612(state: &AppState) {
+    let aliases = ALIASES_612
+        .iter()
+        .map(|(_, alias)| format!("'{}'", alias.to_lowercase()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    exec_sql(
+        state,
+        &format!(
+            "DELETE FROM ingredient_aliases WHERE lower(alias) IN ({aliases});
+             DELETE FROM ingredient_unit_weights w USING ingredients i
+              WHERE i.id = w.ingredient_id AND i.name = 'Frühlingszwiebel' AND w.unit = 'stange';
+             DELETE FROM data_migrations WHERE name = '022_ingredient_aliases';"
+        ),
+    )
+    .await;
+}
+
+/// name → (aliases, unitWeights) as `GET /ingredients` returns them.
+async fn catalog_aliases_and_units(
+    app: &axum::Router,
+    token: &str,
+) -> std::collections::HashMap<String, (Value, Value)> {
+    let (status, _, body) = get_ingredients(app, token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    json["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["name"].as_str().unwrap().to_string(),
+                (i["aliases"].clone(), i["unitWeights"].clone()),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn test_ingredient_aliases_612_on_database_from_before() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) =
+        register_test_user(&app, "Catalog", "aliases612@example.com", "password123").await;
+
+    // A fresh database got everything from the regenerated 015 already, and
+    // 022 found nothing to add.
+    let fresh = catalog_aliases_and_units(&app, &token).await;
+    for (name, alias) in ALIASES_612 {
+        assert!(
+            fresh[*name]
+                .0
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(*alias)),
+            "{name} lacks {alias}"
+        );
+    }
+    let spring_onion = &fresh["Frühlingszwiebel"].1;
+    assert_eq!(
+        spring_onion,
+        &serde_json::json!([{ "unit": "bd", "grams": 120.0 }, { "unit": "stange", "grams": 15.0 }])
+    );
+    // The backend does not convert units; the FE maps "Stangen" to "stange",
+    // so "4 Stangen Lauchzwiebeln" becomes 4 × 15 g there.
+    assert_eq!(4.0 * spring_onion[1]["grams"].as_f64().unwrap(), 60.0);
+
+    // On a database from before #612, 022 brings the catalog to the same
+    // state, aliases in JSON order included.
+    undo_612(&state).await;
+    let before = catalog_counts(&state, None).await;
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(catalog_aliases_and_units(&app, &token).await, fresh);
+    let after = catalog_counts(&state, None).await;
+    assert_eq!(
+        after,
+        (before.0, before.1 + ALIASES_612.len() as i64, before.2 + 1)
+    );
+
+    // A second start, and a second run of the inserts (claim removed), add
+    // nothing.
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    exec_sql(
+        &state,
+        "DELETE FROM data_migrations WHERE name = '022_ingredient_aliases';",
+    )
+    .await;
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(catalog_counts(&state, None).await, after);
+    assert_eq!(catalog_aliases_and_units(&app, &token).await, fresh);
+}
+
+/// Live data may already use some of the forms: they are skipped without an
+/// error, and existing rows stay as they are.
+#[tokio::test]
+async fn test_ingredient_aliases_612_skips_taken_forms() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) =
+        register_test_user(&app, "Catalog", "aliases612b@example.com", "password123").await;
+
+    undo_612(&state).await;
+    exec_sql(
+        &state,
+        "INSERT INTO ingredients (name) VALUES ('quark');
+         INSERT INTO ingredients (name, name_plural, weight_plural) VALUES ('Bundmöhre', 'Möhren', true);
+         INSERT INTO ingredient_aliases (ingredient_id, alias)
+             SELECT id, 'WRAPS' FROM ingredients WHERE name = 'Paprika';
+         INSERT INTO ingredient_unit_weights (ingredient_id, unit, grams)
+             SELECT id, 'Stange.', 20 FROM ingredients WHERE name = 'Frühlingszwiebel';",
+    )
+    .await;
+    let before = catalog_aliases_and_units(&app, &token).await;
+    let counts = catalog_counts(&state, None).await;
+
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+
+    let after = catalog_aliases_and_units(&app, &token).await;
+    let skipped = ["Quark", "Möhren", "Wraps"];
+    for (name, alias) in ALIASES_612 {
+        let has = after[*name]
+            .0
+            .as_array()
+            .unwrap()
+            .contains(&Value::from(*alias));
+        assert_eq!(has, !skipped.contains(alias), "{name} / {alias}");
+    }
+    // Existing entries keep their aliases (only additions at the end) and
+    // units; the live "Stange." (stored as "stange") keeps its 20 g.
+    for (name, (aliases, units)) in &before {
+        let (new_aliases, new_units) = &after[name];
+        let old = aliases.as_array().unwrap();
+        assert_eq!(
+            &new_aliases.as_array().unwrap()[..old.len()],
+            &old[..],
+            "{name}"
+        );
+        assert_eq!(new_units, units, "{name}");
+    }
+    assert!(
+        after["Paprika"]
+            .0
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("WRAPS"))
+    );
+    assert_eq!(
+        after["quark"],
+        (serde_json::json!([]), serde_json::json!([]))
+    );
+    assert_eq!(
+        after["Frühlingszwiebel"].1,
+        serde_json::json!([{ "unit": "bd", "grams": 120.0 }, { "unit": "stange", "grams": 20.0 }])
+    );
+    assert_eq!(
+        catalog_counts(&state, None).await,
+        (counts.0, counts.1 + ALIASES_612.len() as i64 - 3, counts.2)
+    );
+}
+
 // ─── Orphaned image cleanup (Foodly-FE #554) ───────────────────────────
 
 mod image_cleanup {

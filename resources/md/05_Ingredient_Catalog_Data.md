@@ -8,7 +8,7 @@ conventions below). It reaches the database through a **generated** data migrati
 
 | File                                          | Role                                                                    |
 |-----------------------------------------------|-------------------------------------------------------------------------|
-| `resources/data/ingredients.json`             | The data (687 ingredients, 965 aliases). Source of truth.               |
+| `resources/data/ingredients.json`             | The data (687 ingredients, 985 aliases). Source of truth.               |
 | `resources/data/check_ingredients.py`         | Validates the JSON: structure, unique names/aliases, ranges, kcal plausibility. Exit 0 = OK. |
 | `resources/data/gen_ingredients_migration.py` | Runs the check, then writes migration 015 from the JSON.                |
 
@@ -43,8 +43,20 @@ without a regenerated migration, or a JSON that fails the check, fails the tests
   the shared lock table when several test databases migrate in parallel. 015 disables those two triggers inside its
   transaction, enforces the rule itself, verifies it at the end (no alias equals a name) and re-enables them.
 - **Identity sequences** are moved past existing ids first, in case rows were inserted with explicit ids.
-- **Changing the data later:** a new migration is needed (016+), since 015 has already run on every existing database.
+- **Changing the data later:** a new migration is needed (see "Later additions"), since 015 has already run on every existing database.
   Regenerating 015 only affects fresh databases.
+
+## Later additions
+
+| Migration                     | Adds                                                                              |
+|-------------------------------|-----------------------------------------------------------------------------------|
+| `022_ingredient_aliases.sql`  | 20 aliases (Quark, Gelatine, Möhren, Wraps … , Foodly-FE #612) and Frühlingszwiebel `Stange` = 15 g. |
+
+Each addition goes into the JSON (so the regenerated 015 has it on fresh databases) **and** into a hand-written
+one-off migration for existing databases, which on a fresh database finds everything present and adds nothing. Like
+015 it only inserts: an alias already taken as a name, plural or alias is skipped, as is a unit the ingredient already
+has; existing rows are never changed. `test_ingredient_aliases_612_*` remove the additions, rerun 022 and compare the
+catalog with the fresh one, so the migration and the JSON cannot drift apart.
 
 ## Licence and origin
 

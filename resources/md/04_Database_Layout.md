@@ -116,7 +116,7 @@ CREATE UNIQUE INDEX ingredients_name_lower_key ON ingredients (lower(name));
 ```
 
 > Global catalog, curated server-side through migrations (002 created it, 014 extended it, 015 loads the
-> starter list from `resources/data/ingredients.json`, see `05_Ingredient_Catalog_Data.md`). Users cannot add entries.
+> starter list from `resources/data/ingredients.json`, 022 adds aliases to existing databases, see `05_Ingredient_Catalog_Data.md`). Users cannot add entries.
 > NULL always means "unknown", never 0. `ingredients_values_check` rejects blank names, `weight_plural` without a
 > plural, non-positive density/piece weight and negative nutrition values.
 
@@ -765,7 +765,9 @@ src/db/migrations/
 ├── 014_ingredient_catalog.sql    -- ALTER ingredients (plural, category, …), ingredient_aliases, ingredient_unit_weights
 ├── 015_ingredient_starter_list.sql -- generated starter list of catalog ingredients
 ├── 016_rating_quarters.sql       -- user_ratings.rating (1–5) → rating_quarters (4–20), values × 4, once
-└── 017_image_orphan_grace.sql    -- images.uploaded_at, image_releases + release triggers, indexes for the orphan cleanup
+├── 017_image_orphan_grace.sql    -- images.uploaded_at, image_releases + release triggers, indexes for the orphan cleanup
+│   …
+└── 022_ingredient_aliases.sql    -- one-off: more catalog aliases and Frühlingszwiebel "Stange" for databases from before #612
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every
