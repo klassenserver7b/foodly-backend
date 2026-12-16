@@ -688,13 +688,21 @@ Create a new recipe. The authenticated user becomes the `owner`.
 Full update of a recipe. Replaces the entire recipe content. Requires `owner` or `editor` role.
 
 **Request:** *(same shape as `POST /recipes`, all fields required — except `nutrition`: if the field is missing the
-stored value stays, `null` clears it.)*
+stored value stays, `null` clears it.)* Plus an optional field:
 
-**Response `200 OK`:** *(full recipe object)*
+| Field           | Type                  | Notes                                                                                   |
+|-----------------|-----------------------|-----------------------------------------------------------------------------------------|
+| `baseUpdatedAt` | `string` (RFC 3339)   | The recipe's `updatedAt` as the client last received it. If set and the recipe has been changed since, the update is rejected with `409 STALE_RECIPE` and nothing is written. Compared as a timestamp (any offset, microsecond precision), so the `updatedAt` from a response sent back unchanged always matches. If absent, the last write wins (older clients). Ignored by `POST /recipes` and `POST /recipes/:id/copy`. |
+
+**Response `200 OK`:** *(full recipe object, with the new `updatedAt`)*
 
 **Errors:**
+- `400 Bad Request` — `baseUpdatedAt` is not an RFC 3339 timestamp string (code `BAD_REQUEST`; `null` counts as absent).
 - `403 Forbidden` — user is viewer or has no access.
 - `404 Not Found` — recipe does not exist.
+- `409 Conflict` — code `STALE_RECIPE`: `baseUpdatedAt` differs from the recipe's current `updatedAt` (someone
+  saved in between). Checked after 403/404, under a row lock, so of two concurrent saves with the same base only
+  one succeeds. The client should reload the recipe and let the user redo or merge the change.
 - `422 Unprocessable` — validation failure (empty name, negative `nutrition` value, an image the caller may not
   use — see `POST /recipes`, etc.).
 

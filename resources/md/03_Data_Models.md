@@ -17,7 +17,9 @@
    matches across all pages with the same filters.
 
 3. **Timestamps**: All entities that support creation/update tracking use ISO 8601 UTC strings. `updatedAt` on recipes
-   reflects content changes only — not permission/sharing changes.
+   reflects content changes only — not permission/sharing changes. It is the version token for optimistic
+   concurrency: `PUT /recipes/:id` accepts it back as `baseUpdatedAt` and answers `409 STALE_RECIPE` if the
+   recipe changed since (no extra column; see `02_API_Design.md`).
 
 ---
 

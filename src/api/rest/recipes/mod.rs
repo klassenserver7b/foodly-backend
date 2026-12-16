@@ -337,6 +337,7 @@ async fn update_recipe(
         return Err(AppError::Unprocessable("Name cannot be empty".into()));
     }
     helpers::validate_recipe_limits(&payload)?;
+    let base_updated_at = helpers::parse_base_updated_at(payload.base_updated_at.as_ref())?;
 
     let u_id = user_id;
 
@@ -344,6 +345,9 @@ async fn update_recipe(
 
     conn.transaction::<_, AppError, _>(async move |conn| {
         helpers::check_can_edit(r_id, u_id, conn).await?;
+        if let Some(base) = base_updated_at {
+            helpers::check_not_stale(r_id, base, conn).await?;
+        }
         helpers::check_image_refs(u_id, &payload, &[r_id], conn).await?;
         helpers::update_recipe_metadata(r_id, &payload, conn).await?;
         helpers::replace_recipe_tags(r_id, payload.tags.clone(), conn).await?;

@@ -6997,3 +6997,249 @@ mod free_tags {
         );
     }
 }
+
+// ─── Stale recipe updates (Foodly-FE #557) ──────────────────────────────
+
+fn recipe_update_body(name: &str, base_updated_at: Option<&Value>) -> Value {
+    let mut body = serde_json::json!({ "name": name });
+    if let Some(base) = base_updated_at {
+        body["baseUpdatedAt"] = base.clone();
+    }
+    body
+}
+
+/// A PUT with the current `updatedAt` passes and bumps it; replaying the old
+/// value afterwards is rejected with 409 `STALE_RECIPE` and changes nothing.
+#[tokio::test]
+async fn test_update_recipe_rejects_stale_base_updated_at() {
+    let app = app(test_state().await);
+    let (token, _) = register_test_user(&app, "Owner", "owner@example.com", "password123").await;
+    let recipe = create_test_recipe(&app, &token, "Original").await;
+    let id = recipe["id"].as_i64().unwrap();
+    let uri = format!("/api/v1/recipes/{id}");
+    let old = recipe["updatedAt"].clone();
+
+    let (status, first) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(recipe_update_body("First", Some(&old))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["name"], "First");
+    assert_ne!(first["updatedAt"], old, "updatedAt must move on");
+
+    let (status, err) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(recipe_update_body("Second", Some(&old))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(err["error"]["code"], "STALE_RECIPE");
+
+    let current = get_recipe_json(&app, &token, id).await;
+    assert_eq!(current["name"], "First");
+    assert_eq!(current["updatedAt"], first["updatedAt"]);
+}
+
+/// Without `baseUpdatedAt` the last write wins, as before.
+#[tokio::test]
+async fn test_update_recipe_without_base_updated_at_last_write_wins() {
+    let app = app(test_state().await);
+    let (token, _) = register_test_user(&app, "Owner", "owner@example.com", "password123").await;
+    let recipe = create_test_recipe(&app, &token, "Original").await;
+    let uri = format!("/api/v1/recipes/{}", recipe["id"]);
+
+    for name in ["First", "Second"] {
+        let (status, body) = send_json(
+            &app,
+            "PUT",
+            &uri,
+            Some(&token),
+            Some(recipe_update_body(name, None)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["name"], name);
+    }
+}
+
+/// An unparsable `baseUpdatedAt` is a 400; a valid but different offset
+/// spelling of the same instant counts as equal (compared as timestamps).
+#[tokio::test]
+async fn test_update_recipe_base_updated_at_parsing() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "Owner", "owner@example.com", "password123").await;
+    let recipe = create_test_recipe(&app, &token, "Original").await;
+    let id = recipe["id"].as_i64().unwrap();
+    let uri = format!("/api/v1/recipes/{id}");
+
+    let (status, err) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(recipe_update_body("Broken", Some(&Value::from("kaputt")))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["error"]["code"], "BAD_REQUEST");
+    assert_eq!(get_recipe_json(&app, &token, id).await["name"], "Original");
+    for wrong_type in [Value::from(123), serde_json::json!({})] {
+        let (status, err) = send_json(
+            &app,
+            "PUT",
+            &uri,
+            Some(&token),
+            Some(recipe_update_body("Broken", Some(&wrong_type))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong_type}");
+        assert_eq!(err["error"]["code"], "BAD_REQUEST");
+    }
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(recipe_update_body("Null base", Some(&Value::Null))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "null counts as absent");
+
+    let mut conn = state.pool.get().await.unwrap();
+    conn.batch_execute(&format!(
+        "UPDATE recipes SET updated_at = '2026-01-02 03:04:05.123456+00' WHERE id = {id}"
+    ))
+    .await
+    .unwrap();
+    drop(conn);
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(recipe_update_body(
+            "Offset",
+            Some(&Value::from("2026-01-02T05:04:05.123456+02:00")),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// `updatedAt` from a GET, sent back unchanged, matches exactly, including
+/// microseconds.
+#[tokio::test]
+async fn test_update_recipe_base_updated_at_round_trip_keeps_microseconds() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "Owner", "owner@example.com", "password123").await;
+    let recipe = create_test_recipe(&app, &token, "Original").await;
+    let id = recipe["id"].as_i64().unwrap();
+    let uri = format!("/api/v1/recipes/{id}");
+
+    let mut conn = state.pool.get().await.unwrap();
+    conn.batch_execute(&format!(
+        "UPDATE recipes SET updated_at = '2026-01-02 03:04:05.000001+00' WHERE id = {id}"
+    ))
+    .await
+    .unwrap();
+    drop(conn);
+
+    let fetched = get_recipe_json(&app, &token, id).await;
+    let base = fetched["updatedAt"].clone();
+    assert!(base.as_str().unwrap().contains(".000001"), "got {base}");
+    let (status, body) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(recipe_update_body("Round trip", Some(&base))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Round trip");
+
+    // One microsecond off is stale.
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        &uri,
+        Some(&token),
+        Some(recipe_update_body(
+            "Off by one",
+            Some(&Value::from("2026-01-02T03:04:05.000002+00:00")),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// 404/403 come before the stale check: a viewer with an outdated base still
+/// gets 403, an unknown recipe 404.
+#[tokio::test]
+async fn test_update_recipe_access_checks_precede_stale_check() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (owner, _) = register_test_user(&app, "Owner", "owner@example.com", "password123").await;
+    let (viewer, _) = register_test_user(&app, "Viewer", "viewer@example.com", "password123").await;
+    let viewer_id = me_id(&app, &viewer).await;
+    let recipe = create_test_recipe(&app, &owner, "Original").await;
+    let id = recipe["id"].as_i64().unwrap();
+    add_recipe_member(&state, "recipe_viewers", id, viewer_id).await;
+    let stale = Value::from("2000-01-01T00:00:00Z");
+
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/api/v1/recipes/{id}"),
+        Some(&viewer),
+        Some(recipe_update_body("Hijack", Some(&stale))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/api/v1/recipes/{}", id + 1000),
+        Some(&owner),
+        Some(recipe_update_body("Missing", Some(&stale))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// `POST /recipes` and `copy` ignore `baseUpdatedAt`, even a garbage one.
+#[tokio::test]
+async fn test_create_and_copy_ignore_base_updated_at() {
+    let app = app(test_state().await);
+    let (token, _) = register_test_user(&app, "Owner", "owner@example.com", "password123").await;
+    let body = recipe_update_body("Created", Some(&Value::from("kaputt")));
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/recipes",
+        Some(&token),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/recipes/{}/copy", created["id"]),
+        Some(&token),
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}

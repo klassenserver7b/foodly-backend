@@ -269,6 +269,13 @@ pub struct CreateRecipe {
     /// `Some(None)` = `null` (clear).
     #[serde(default, deserialize_with = "present")]
     pub nutrition: Option<Option<Nutrition>>,
+    /// Only read by `PUT /recipes/{id}`: the `updatedAt` the client last saw.
+    /// If set and the recipe changed since, the update is rejected with 409
+    /// `STALE_RECIPE`; if absent or `null`, the last write wins. Kept as a raw
+    /// JSON value so any unparsable value (wrong type included) can be answered
+    /// with 400 instead of the extractor's 422.
+    #[serde(default)]
+    pub base_updated_at: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, Default)]

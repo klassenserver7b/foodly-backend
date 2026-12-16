@@ -2,6 +2,8 @@ use crate::error::AppError;
 use crate::models::recipe::{
     CreateRecipe, CreateSection, IngredientRef, Nutrition, Recipe, RecipeIngredient, Section,
 };
+use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use diesel::result::OptionalExtension;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -606,6 +608,49 @@ pub(super) async fn check_can_view(
     }
 }
 
+/// 400 for a `baseUpdatedAt` that is not an RFC 3339 timestamp string.
+pub(super) fn parse_base_updated_at(
+    raw: Option<&serde_json::Value>,
+) -> Result<Option<DateTime<Utc>>, AppError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    raw.as_str()
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|ts| Some(ts.with_timezone(&Utc)))
+        .ok_or_else(|| {
+            AppError::Coded(
+                StatusCode::BAD_REQUEST,
+                "BAD_REQUEST",
+                format!("baseUpdatedAt is not an RFC 3339 timestamp (got {raw})"),
+            )
+        })
+}
+
+/// Locks the recipe row until the transaction ends and rejects the update with
+/// 409 `STALE_RECIPE` if the recipe changed since `base`. The lock keeps two
+/// concurrent PUTs with the same `base` from both passing the check.
+pub(super) async fn check_not_stale(
+    r_id: i64,
+    base: DateTime<Utc>,
+    conn: &mut AsyncPgConnection,
+) -> Result<(), AppError> {
+    let current: DateTime<Utc> = recipes::table
+        .find(r_id)
+        .select(recipes::updated_at)
+        .for_update()
+        .first(conn)
+        .await?;
+    if current != base {
+        return Err(AppError::Coded(
+            StatusCode::CONFLICT,
+            "STALE_RECIPE",
+            "Recipe was changed in the meantime".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn update_recipe_metadata(
     r_id: i64,
     payload: &CreateRecipe,
@@ -668,5 +713,6 @@ pub(super) fn create_recipe_copy(original: Recipe) -> CreateRecipe {
             })
             .collect(),
         nutrition: Some(original.nutrition),
+        base_updated_at: None,
     }
 }
