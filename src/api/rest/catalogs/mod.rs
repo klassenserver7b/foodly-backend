@@ -75,10 +75,8 @@ async fn list_tags(
                 count(r.id) FILTER (WHERE r.owner_id = $1) AS own_count \
          FROM tags t \
          LEFT JOIN recipe_tags rt ON rt.tag_id = t.id \
-         LEFT JOIN recipes r ON r.id = rt.recipe_id AND ( \
-             r.owner_id = $1 \
-             OR EXISTS (SELECT 1 FROM recipe_editors e WHERE e.recipe_id = r.id AND e.user_id = $1) \
-             OR EXISTS (SELECT 1 FROM recipe_viewers v WHERE v.recipe_id = r.id AND v.user_id = $1)) \
+         LEFT JOIN recipes r ON r.id = rt.recipe_id AND EXISTS ( \
+             SELECT 1 FROM recipe_access a WHERE a.recipe_id = r.id AND a.user_id = $1) \
          GROUP BY t.id, t.svg \
          HAVING t.svg IS NOT NULL OR count(r.id) > 0 \
          ORDER BY {order}"

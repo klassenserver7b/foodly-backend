@@ -472,6 +472,7 @@ CREATE INDEX idx_groups_owner ON groups(owner_id);
 CREATE TABLE group_members (
     group_id BIGINT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
     user_id  BIGINT NOT NULL REFERENCES users(id)  ON DELETE CASCADE,
+    added_at TIMESTAMPTZ NOT NULL DEFAULT now(),  -- migration 019
 
     PRIMARY KEY (group_id, user_id)
 );
@@ -480,7 +481,38 @@ CREATE INDEX idx_group_members_user ON group_members(user_id);
 ```
 
 > The index on `user_id` supports `GET /api/v1/groups` (list groups where user
-> is owner **or** member).
+> is owner **or** member). `added_at` dates a member's access through the
+> group's recipe shares; `PUT /groups/:id` keeps it for members who stay.
+
+---
+
+### `recipe_groups`
+
+Recipes shared with groups (Foodly-FE #598, migration 019): one role per group.
+
+```sql
+CREATE TABLE recipe_groups (
+    recipe_id BIGINT      NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+    group_id  BIGINT      NOT NULL REFERENCES groups(id)  ON DELETE CASCADE,
+    role      TEXT        NOT NULL CHECK (role IN ('editor', 'viewer')),
+    added_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    PRIMARY KEY (recipe_id, group_id)
+);
+
+CREATE INDEX idx_recipe_groups_group ON recipe_groups(group_id);
+```
+
+---
+
+### View `recipe_access`
+
+The single source of a user's effective role on a recipe: one row per `(recipe_id, user_id)` with
+`role` (`owner` > `editor` > `viewer`, highest path wins) and `since` (earliest access over all paths). Paths are
+the owner (`recipes.created_at`), `recipe_editors`/`recipe_viewers` (`added_at`) and, for every `recipe_groups` row,
+the group owner (share `added_at`) and each member (later of share and membership `added_at`). Every access check,
+`GET /recipes`, `POST /recipes/search` (visibility, `accessRights`, `accessSince`), the tag counts and the category
+assignment check read this view.
 
 ---
 
@@ -610,6 +642,13 @@ erDiagram
         bigint owner_id FK
     }
 
+    recipe_groups {
+        bigint recipe_id PK_FK
+        bigint group_id PK_FK
+        text role
+        timestamptz added_at
+    }
+
     users ||--o{ recipes : "owns"
     users ||--o{ user_categories : "has"
     users ||--o{ groups : "owns"
@@ -620,6 +659,7 @@ erDiagram
     recipes }o--o{ images : "gallery (recipe_images)"
     recipes }o--o{ users : "editors (recipe_editors)"
     recipes }o--o{ users : "viewers (recipe_viewers)"
+    recipes }o--o{ groups : "shared with (recipe_groups)"
     recipes |o--|| images : "main_image"
 
     sections ||--o{ steps : "contains"

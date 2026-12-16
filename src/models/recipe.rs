@@ -23,6 +23,29 @@ impl UserRating {
     }
 }
 
+/// A user's effective role on a recipe: the highest over ownership, direct
+/// shares and group shares (view `recipe_access`, Foodly-FE #598).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecipeRole {
+    Viewer,
+    Editor,
+    Owner,
+}
+
+impl RecipeRole {
+    /// Parses `recipe_access.role`.
+    #[must_use]
+    pub fn from_db(role: &str) -> Option<Self> {
+        match role {
+            "owner" => Some(Self::Owner),
+            "editor" => Some(Self::Editor),
+            "viewer" => Some(Self::Viewer),
+            _ => None,
+        }
+    }
+}
+
 /// Body of `PUT /recipes/{id}/ratings/me`.
 #[derive(Debug, Deserialize)]
 pub struct SetRating {
@@ -138,6 +161,12 @@ pub struct Recipe {
     pub editors: Vec<i64>,
     #[serde(default)]
     pub viewers: Vec<i64>,
+    /// Groups the recipe is shared with as editor.
+    #[serde(default)]
+    pub editor_groups: Vec<i64>,
+    /// Groups the recipe is shared with as viewer.
+    #[serde(default)]
+    pub viewer_groups: Vec<i64>,
     pub name: String,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -163,10 +192,14 @@ pub struct Recipe {
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
-    /// When the requesting user gained access: `created_at` for the owner,
-    /// the join-table `added_at` for editors/viewers.
+    /// When the requesting user gained access: the earliest over all their
+    /// access paths (`created_at` for the owner, the share's `added_at`,
+    /// for a group share the later of share and joining the group).
     #[serde(default)]
     pub my_access_since: Option<String>,
+    /// The requesting user's effective role.
+    #[serde(default)]
+    pub my_role: Option<RecipeRole>,
 }
 
 // For List endpoint
@@ -177,6 +210,8 @@ pub struct RecipePreview {
     pub owner: i64,
     pub editors: Vec<i64>,
     pub viewers: Vec<i64>,
+    pub editor_groups: Vec<i64>,
+    pub viewer_groups: Vec<i64>,
     pub name: String,
     pub tags: Vec<String>,
     pub source: Option<String>,
@@ -190,6 +225,7 @@ pub struct RecipePreview {
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     pub my_access_since: Option<String>,
+    pub my_role: Option<RecipeRole>,
 }
 
 impl From<Recipe> for RecipePreview {
@@ -199,6 +235,8 @@ impl From<Recipe> for RecipePreview {
             owner: recipe.owner,
             editors: recipe.editors,
             viewers: recipe.viewers,
+            editor_groups: recipe.editor_groups,
+            viewer_groups: recipe.viewer_groups,
             name: recipe.name,
             tags: recipe.tags,
             source: recipe.source,
@@ -212,6 +250,7 @@ impl From<Recipe> for RecipePreview {
             created_at: recipe.created_at,
             updated_at: recipe.updated_at,
             my_access_since: recipe.my_access_since,
+            my_role: recipe.my_role,
         }
     }
 }
@@ -294,7 +333,7 @@ pub struct RecipeFilters {
     pub max_work_time: Option<i32>,
     pub access_rights: Option<Vec<RecipeAccessRights>>,
     pub share_states: Option<Vec<RecipeShareState>>,
-    /// Recipes every person of this group (owner and members) has access to.
+    /// Recipes shared with this group (`recipe_groups`), in either role.
     pub group: Option<i64>,
 }
 

@@ -44,6 +44,9 @@
 | `owner`          | `UserId`          | Single owner. Drives "my recipes" in the frontend.                              |
 | `editors`        | `UserId[]`        | Users who can edit. Any viewer/editor/owner can create a personal copy.         |
 | `viewers`        | `UserId[]`        | Users who can view.                                                             |
+| `editorGroups`   | `GroupId[]`       | Groups whose current people can edit (Foodly-FE #598).                          |
+| `viewerGroups`   | `GroupId[]`       | Groups whose current people can view.                                           |
+| `myRole`         | `'owner' \| 'editor' \| 'viewer'` | The requesting user's effective role (highest over all access paths). |
 | `name`           | `string`          | Recipe title. May contain `{tagId}` tokens for inline tag rendering.            |
 | `tags`           | `TagId[]`         | Array of tag IDs (= tag names).                                                 |
 | `source`         | `string \| null`  | URL or freetext source attribution.                                             |
@@ -246,12 +249,15 @@ needs to render — the `hash` for the serve URL and the display `name` — and 
 Constraints: `name` trimmed, 1–60 characters; at most 50 `members`, only existing users, never the owner. Owner and
 members can read a group; only the owner can modify or delete it.
 
-> **Groups ↔ Recipes (decision F1 a):** Groups are **not** linked to recipes in the data model. When sharing a recipe
-> via a group, the frontend expands the group's members and adds them individually to the recipe's `editors`/`viewers`.
-> This means adding someone to a group later does **not** retroactively grant them access to previously-shared recipes.
-> The "recipes of a group" are derived: recipes that every person of the group (owner and members) can access as owner,
-> editor or viewer (`filters.group` in `POST /recipes/search`). Deleting a group leaves recipe access untouched,
-> and so does a member leaving it (`DELETE /groups/:id/members/me`).
+> **Groups ↔ Recipes (Foodly-FE #598, replaces decision F1 a):** A recipe is shared with groups, each with exactly one
+> role (`editorGroups`/`viewerGroups`, table `recipe_groups`). Every **current** person of the group, its owner
+> included, has that role: someone joining the group gets access at once, someone leaving or removed loses it unless
+> they still have access directly or through another group. Several paths combine to the highest role
+> (owner > editor > viewer). Deleting a group removes only its shares. The "recipes of a group" are the recipes shared
+> with it (`filters.group` in `POST /recipes/search`). Existing individual shares stay individual shares.
+>
+> *Superseded F1 a (13.12.):* groups were not linked to recipes; sharing via a group added its people one by one, and
+> the "recipes of a group" were those every person of the group could access.
 
 ---
 
@@ -270,20 +276,26 @@ members can read a group; only the owner can modify or delete it.
 | Delete any comment     | ✅     | ❌      | ❌      | ❌     |
 | Delete own comment     | ✅     | ✅      | ✅      | ❌     |
 
+The columns are the user's **effective** role (`myRole`): the highest over ownership, `editors`/`viewers` and the
+groups the recipe is shared with. All access checks, lists and searches use one source for it, the database view
+`recipe_access`.
+
 `editors` and `viewers` exclude each other: putting a user into one list removes them from the other. A user who
-switches roles keeps their `added_at` (`myAccessSince`).
+switches roles keeps their `added_at` (`myAccessSince`). The same holds for a group moved between `editorGroups` and
+`viewerGroups`.
 
 ---
 
 ## Collaboration States (derived, not stored)
 
-The frontend derives a recipe's collaboration state from its permission arrays:
+The frontend derives a recipe's collaboration state from its permission arrays, counting group shares like direct ones
+(`editorGroups` as editors, `viewerGroups` as viewers), as the `shareStates` search filter does:
 
-| State           | Condition                                      |
-|-----------------|------------------------------------------------|
-| `private`       | `editors.length === 0 && viewers.length === 0` |
-| `shared`        | `editors.length === 0 && viewers.length > 0`   |
-| `collaborative` | `editors.length > 0`                           |
+| State           | Condition                                                  |
+|-----------------|------------------------------------------------------------|
+| `private`       | no `editors`, `viewers`, `editorGroups` or `viewerGroups`  |
+| `shared`        | no `editors`/`editorGroups`, some `viewers`/`viewerGroups` |
+| `collaborative` | some `editors` or `editorGroups`                           |
 
 This drives UI behavior (e.g. rating display: own rating vs. pooled average).
 

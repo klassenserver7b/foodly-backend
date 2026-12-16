@@ -1,5 +1,6 @@
-//! Groups: user-curated lists of people for sharing a recipe with several
-//! users at once. A group grants no access by itself (decision F1 a).
+//! Groups: user-curated lists of people. A recipe shared with a group, as
+//! editor or viewer, is shared with every current person of the group, its
+//! owner included (Foodly-FE #598, replaces decision F1 a).
 use serde::{Deserialize, Serialize};
 
 /// A group as returned by the API. `members` never contains the `owner`.
@@ -44,10 +45,20 @@ pub struct TransferOwnership {
     pub user_id: i64,
 }
 
-/// Response of both share endpoints: the two lists after the change, since
-/// setting one list can also remove users from the other.
+/// Body of `PUT /recipes/{id}/groups`: replaces all group shares.
+#[derive(Debug, Deserialize)]
+pub struct SetRecipeGroups {
+    pub editors: Vec<i64>,
+    pub viewers: Vec<i64>,
+}
+
+/// Response of the share endpoints: all shares after the change, since
+/// setting one list can also remove entries from another.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RecipeMembers {
     pub editors: Vec<i64>,
     pub viewers: Vec<i64>,
+    pub editor_groups: Vec<i64>,
+    pub viewer_groups: Vec<i64>,
 }

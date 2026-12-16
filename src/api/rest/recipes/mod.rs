@@ -9,7 +9,7 @@ mod sharing;
 
 use crate::models::recipe::{
     CreateRecipe, ImageRef, Order, Recipe, RecipeAccessRights, RecipeFilters, RecipePreview,
-    RecipeSearchQuery, RecipeShareState, SetRating, UserRating, rating_to_quarters,
+    RecipeRole, RecipeSearchQuery, RecipeShareState, SetRating, UserRating, rating_to_quarters,
 };
 use crate::{AppState, error::AppError};
 use axum::{
@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::schema::{
-    images, recipe_editors, recipe_images, recipe_tags, recipe_viewers, recipes,
-    user_category_recipes, user_ratings,
+    images, recipe_access, recipe_editors, recipe_groups, recipe_images, recipe_tags,
+    recipe_viewers, recipes, user_category_recipes, user_ratings,
 };
 
 /// Dynamically composed WHERE condition over `recipes` for the search query.
@@ -81,6 +81,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/{id}/editors", put(sharing::set_editors))
         .route("/{id}/viewers", put(sharing::set_viewers))
+        .route("/{id}/groups", put(sharing::set_groups))
         .route("/{id}/members/me", delete(sharing::leave_recipe))
         .route("/{id}/owner", put(sharing::transfer_ownership))
 }
@@ -171,32 +172,22 @@ async fn get_recipe(
         .load(&mut conn)
         .await?;
 
-    if owner_id != u_id && !editors.contains(&u_id) && !viewers.contains(&u_id) {
-        return Err(AppError::Forbidden);
-    }
+    let (my_role, my_access_since): (String, DateTime<Utc>) = recipe_access::table
+        .filter(recipe_access::recipe_id.eq(r_id))
+        .filter(recipe_access::user_id.eq(u_id))
+        .select((recipe_access::role, recipe_access::since))
+        .first(&mut conn)
+        .await
+        .optional()?
+        .ok_or(AppError::Forbidden)?;
 
-    // `myAccessSince` reflects when *this* user got access; the owner's
-    // access starts when the recipe was created. Editor beats viewer when a
-    // user somehow appears in both lists.
-    let my_access_since = if owner_id == u_id {
-        Some(created_at.to_rfc3339())
-    } else {
-        let editor_since: Option<DateTime<Utc>> = recipe_editors::table
-            .filter(recipe_editors::recipe_id.eq(r_id))
-            .filter(recipe_editors::user_id.eq(u_id))
-            .select(recipe_editors::added_at)
-            .first(&mut conn)
-            .await
-            .optional()?;
-        let viewer_since: Option<DateTime<Utc>> = recipe_viewers::table
-            .filter(recipe_viewers::recipe_id.eq(r_id))
-            .filter(recipe_viewers::user_id.eq(u_id))
-            .select(recipe_viewers::added_at)
-            .first(&mut conn)
-            .await
-            .optional()?;
-        editor_since.or(viewer_since).map(|ts| ts.to_rfc3339())
-    };
+    let groups: Vec<(i64, String)> = recipe_groups::table
+        .filter(recipe_groups::recipe_id.eq(r_id))
+        .order(recipe_groups::group_id.asc())
+        .select((recipe_groups::group_id, recipe_groups::role))
+        .load(&mut conn)
+        .await?;
+    let (editor_groups, viewer_groups) = split_group_roles(groups);
 
     let tags: Vec<String> = recipe_tags::table
         .filter(recipe_tags::recipe_id.eq(r_id))
@@ -244,6 +235,8 @@ async fn get_recipe(
         owner: owner_id,
         editors,
         viewers,
+        editor_groups,
+        viewer_groups,
         name,
         tags,
         source,
@@ -260,9 +253,20 @@ async fn get_recipe(
         nutrition: helpers::nutrition_from_json(nutrition),
         created_at: Some(created_at.to_rfc3339()),
         updated_at: Some(updated_at.to_rfc3339()),
-        my_access_since,
+        my_access_since: Some(my_access_since.to_rfc3339()),
+        my_role: RecipeRole::from_db(&my_role),
     };
     Ok(Json(recipe))
+}
+
+/// Splits `(group_id, role)` rows into editor and viewer group ids.
+fn split_group_roles(rows: Vec<(i64, String)>) -> (Vec<i64>, Vec<i64>) {
+    let (editors, viewers): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|(_, role)| role == "editor");
+    (
+        editors.into_iter().map(|(id, _)| id).collect(),
+        viewers.into_iter().map(|(id, _)| id).collect(),
+    )
 }
 
 async fn create_recipe(
@@ -414,7 +418,7 @@ async fn copy_recipe(
         helpers::create_recipe_copy(original)
     } else {
         let mut conn = state.pool.get().await?;
-        helpers::check_can_view(id, user_id, &mut conn).await?;
+        helpers::check_can_read(id, user_id, &mut conn).await?;
         drop(conn);
         Json::<CreateRecipe>::from_bytes(&body)
             .map_err(|rejection| match rejection.status() {
@@ -437,7 +441,7 @@ async fn set_my_rating(
     Json(payload): Json<SetRating>,
 ) -> Result<Json<UserRating>, AppError> {
     let mut conn = state.pool.get().await?;
-    helpers::check_can_view(r_id, user_id, &mut conn).await?;
+    helpers::check_can_read(r_id, user_id, &mut conn).await?;
 
     let quarters = rating_to_quarters(payload.rating).ok_or_else(|| {
         AppError::Unprocessable("rating must be between 1 and 5 in steps of 0.25".into())
@@ -465,7 +469,7 @@ async fn delete_my_rating(
     Path(r_id): Path<i64>,
 ) -> Result<axum::http::StatusCode, AppError> {
     let mut conn = state.pool.get().await?;
-    helpers::check_can_view(r_id, user_id, &mut conn).await?;
+    helpers::check_can_read(r_id, user_id, &mut conn).await?;
 
     diesel::delete(
         user_ratings::table
@@ -478,42 +482,52 @@ async fn delete_my_rating(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-/// Build the visibility guard: owner, editor, or viewer.
+/// Recipes the user may see: any role in `recipe_access`.
 fn visibility_guard(u_id: i64) -> Cond<'static> {
+    Box::new(diesel::dsl::exists(
+        recipe_access::table
+            .filter(recipe_access::recipe_id.eq(recipes::id))
+            .filter(recipe_access::user_id.eq(u_id)),
+    ))
+}
+
+/// Recipes whose effective role for the user is `role`.
+fn role_guard(u_id: i64, role: &'static str) -> Cond<'static> {
+    Box::new(diesel::dsl::exists(
+        recipe_access::table
+            .filter(recipe_access::recipe_id.eq(recipes::id))
+            .filter(recipe_access::user_id.eq(u_id))
+            .filter(recipe_access::role.eq(role)),
+    ))
+}
+
+/// Recipes with a direct or group share in `role` (`editor` or `viewer`).
+fn shared_as_guard(role: &'static str) -> Cond<'static> {
+    let direct: Cond = if role == "editor" {
+        Box::new(diesel::dsl::exists(
+            recipe_editors::table.filter(recipe_editors::recipe_id.eq(recipes::id)),
+        ))
+    } else {
+        Box::new(diesel::dsl::exists(
+            recipe_viewers::table.filter(recipe_viewers::recipe_id.eq(recipes::id)),
+        ))
+    };
     Box::new(
-        recipes::owner_id
-            .eq(u_id)
-            .or(diesel::dsl::exists(
-                recipe_editors::table
-                    .filter(recipe_editors::recipe_id.eq(recipes::id))
-                    .filter(recipe_editors::user_id.eq(u_id)),
-            ))
-            .or(diesel::dsl::exists(
-                recipe_viewers::table
-                    .filter(recipe_viewers::recipe_id.eq(recipes::id))
-                    .filter(recipe_viewers::user_id.eq(u_id)),
-            )),
+        direct.or(diesel::dsl::exists(
+            recipe_groups::table
+                .filter(recipe_groups::recipe_id.eq(recipes::id))
+                .filter(recipe_groups::role.eq(role)),
+        )),
     )
 }
 
-/// Recipes that every person of group `g_id` (owner and members) can see as
-/// owner, editor or viewer: no person of the group may lack access.
-fn group_access_guard(g_id: i64) -> Cond<'static> {
-    Box::new(
-        // The EXISTS keeps a group deleted after the 404 check from turning
-        // the NOT EXISTS (over an empty person list) into "no filter".
-        diesel::dsl::sql::<Bool>("(EXISTS (SELECT 1 FROM groups WHERE id = ")
-            .bind::<diesel::sql_types::BigInt, _>(g_id)
-            .sql(") AND NOT EXISTS (SELECT 1 FROM (SELECT owner_id AS uid FROM groups WHERE id = ")
-            .bind::<diesel::sql_types::BigInt, _>(g_id)
-        .sql(" UNION SELECT user_id FROM group_members WHERE group_id = ")
-        .bind::<diesel::sql_types::BigInt, _>(g_id)
-        .sql(
-            ") AS p WHERE recipes.owner_id <> p.uid \
-             AND NOT EXISTS (SELECT 1 FROM recipe_editors e WHERE e.recipe_id = recipes.id AND e.user_id = p.uid) \
-             AND NOT EXISTS (SELECT 1 FROM recipe_viewers v WHERE v.recipe_id = recipes.id AND v.user_id = p.uid)))",
-        ),
-    )
+/// Recipes shared with group `g_id`, in either role.
+fn group_share_guard(g_id: i64) -> Cond<'static> {
+    Box::new(diesel::dsl::exists(
+        recipe_groups::table
+            .filter(recipe_groups::recipe_id.eq(recipes::id))
+            .filter(recipe_groups::group_id.eq(g_id)),
+    ))
 }
 
 fn nonempty<T>(opt: &Option<Vec<T>>) -> Option<&Vec<T>> {
@@ -612,7 +626,7 @@ fn search_condition(u_id: i64, filters: Option<&RecipeFilters>) -> Cond<'static>
     if let Some(f) = filters {
         // The group's visibility (404) is checked by the caller, which has the connection.
         if let Some(g_id) = f.group {
-            guard = and(guard, group_access_guard(g_id));
+            guard = and(guard, group_share_guard(g_id));
         }
 
         let has_access = nonempty(&f.access_rights).is_some();
@@ -630,16 +644,8 @@ fn search_condition(u_id: i64, filters: Option<&RecipeFilters>) -> Cond<'static>
                 for a in accs.iter().filter(|a| seen.insert(*a)) {
                     let branch: Cond = match a {
                         RecipeAccessRights::Owner => Box::new(recipes::owner_id.eq(u_id)),
-                        RecipeAccessRights::Editor => Box::new(diesel::dsl::exists(
-                            recipe_editors::table
-                                .filter(recipe_editors::recipe_id.eq(recipes::id))
-                                .filter(recipe_editors::user_id.eq(u_id)),
-                        )),
-                        RecipeAccessRights::Viewer => Box::new(diesel::dsl::exists(
-                            recipe_viewers::table
-                                .filter(recipe_viewers::recipe_id.eq(recipes::id))
-                                .filter(recipe_viewers::user_id.eq(u_id)),
-                        )),
+                        RecipeAccessRights::Editor => role_guard(u_id, "editor"),
+                        RecipeAccessRights::Viewer => role_guard(u_id, "viewer"),
                     };
                     or_cond = Box::new(or_cond.or(branch));
                 }
@@ -652,21 +658,11 @@ fn search_condition(u_id: i64, filters: Option<&RecipeFilters>) -> Cond<'static>
                         RecipeShareState::Private => Box::new(
                             recipes::owner_id
                                 .eq(u_id)
-                                .and(diesel::dsl::not(diesel::dsl::exists(
-                                    recipe_editors::table
-                                        .filter(recipe_editors::recipe_id.eq(recipes::id)),
-                                )))
-                                .and(diesel::dsl::not(diesel::dsl::exists(
-                                    recipe_viewers::table
-                                        .filter(recipe_viewers::recipe_id.eq(recipes::id)),
-                                ))),
+                                .and(diesel::dsl::not(shared_as_guard("editor")))
+                                .and(diesel::dsl::not(shared_as_guard("viewer"))),
                         ),
-                        RecipeShareState::Shared => Box::new(diesel::dsl::exists(
-                            recipe_viewers::table.filter(recipe_viewers::recipe_id.eq(recipes::id)),
-                        )),
-                        RecipeShareState::Collaborative => Box::new(diesel::dsl::exists(
-                            recipe_editors::table.filter(recipe_editors::recipe_id.eq(recipes::id)),
-                        )),
+                        RecipeShareState::Shared => shared_as_guard("viewer"),
+                        RecipeShareState::Collaborative => shared_as_guard("editor"),
                     };
                     or_cond = Box::new(or_cond.or(branch));
                 }
@@ -834,17 +830,13 @@ async fn fetch_recipes(
                 }
             }
             "accessSince" => {
-                // Mirrors the per-row `myAccessSince` computation: owner uses
-                // the recipe's creation time, everyone else their join-table
-                // `added_at` (editor before viewer).
+                // Same value as the per-row `myAccessSince`: the earliest
+                // access over all paths (`recipe_access.since`).
                 let expr = diesel::dsl::sql::<diesel::sql_types::Timestamptz>(
-                    "CASE WHEN recipes.owner_id = ")
-                    .bind::<diesel::sql_types::BigInt, _>(u_id)
-                    .sql(" THEN recipes.created_at ELSE COALESCE((SELECT added_at FROM recipe_editors WHERE recipe_id = recipes.id AND user_id = ")
-                    .bind::<diesel::sql_types::BigInt, _>(u_id)
-                    .sql("), (SELECT added_at FROM recipe_viewers WHERE recipe_id = recipes.id AND user_id = ")
-                    .bind::<diesel::sql_types::BigInt, _>(u_id)
-                    .sql("), recipes.created_at) END");
+                    "(SELECT since FROM recipe_access WHERE recipe_id = recipes.id AND user_id = ",
+                )
+                .bind::<diesel::sql_types::BigInt, _>(u_id)
+                .sql(")");
                 if desc {
                     q = q.then_order_by(expr.desc());
                 } else {
@@ -897,30 +889,37 @@ async fn fetch_recipes(
             .await?
     };
 
-    // When the current user was added as editor/viewer, keyed by recipe.
-    let my_editor_since: HashMap<i64, DateTime<Utc>> = if ids.is_empty() {
-        HashMap::new()
+    let group_shares: Vec<(i64, i64, String)> = if ids.is_empty() {
+        vec![]
     } else {
-        recipe_editors::table
-            .filter(recipe_editors::recipe_id.eq_any(&ids))
-            .filter(recipe_editors::user_id.eq(u_id))
-            .select((recipe_editors::recipe_id, recipe_editors::added_at))
-            .load::<(i64, DateTime<Utc>)>(&mut conn)
+        recipe_groups::table
+            .filter(recipe_groups::recipe_id.eq_any(&ids))
+            .order(recipe_groups::group_id.asc())
+            .select((
+                recipe_groups::recipe_id,
+                recipe_groups::group_id,
+                recipe_groups::role,
+            ))
+            .load(&mut conn)
             .await?
-            .into_iter()
-            .collect()
     };
 
-    let my_viewer_since: HashMap<i64, DateTime<Utc>> = if ids.is_empty() {
+    // The current user's effective role and access date, keyed by recipe.
+    let my_access: HashMap<i64, (String, DateTime<Utc>)> = if ids.is_empty() {
         HashMap::new()
     } else {
-        recipe_viewers::table
-            .filter(recipe_viewers::recipe_id.eq_any(&ids))
-            .filter(recipe_viewers::user_id.eq(u_id))
-            .select((recipe_viewers::recipe_id, recipe_viewers::added_at))
-            .load::<(i64, DateTime<Utc>)>(&mut conn)
+        recipe_access::table
+            .filter(recipe_access::recipe_id.eq_any(&ids))
+            .filter(recipe_access::user_id.eq(u_id))
+            .select((
+                recipe_access::recipe_id,
+                recipe_access::role,
+                recipe_access::since,
+            ))
+            .load::<(i64, String, DateTime<Utc>)>(&mut conn)
             .await?
             .into_iter()
+            .map(|(id, role, since)| (id, (role, since)))
             .collect()
     };
 
@@ -994,26 +993,31 @@ async fn fetch_recipes(
             .filter(|(rid, _)| *rid == id)
             .map(|(_, uid)| *uid)
             .collect();
+        let (editor_groups, viewer_groups) = split_group_roles(
+            group_shares
+                .iter()
+                .filter(|(rid, _, _)| *rid == id)
+                .map(|(_, gid, role)| (*gid, role.clone()))
+                .collect(),
+        );
         let rec_tags: Vec<String> = tags
             .iter()
             .filter(|(rid, _)| *rid == id)
             .map(|(_, tag)| tag.clone())
             .collect();
 
-        let my_access_since = if owner_id == u_id {
-            Some(created_at.to_rfc3339())
-        } else {
-            my_editor_since
-                .get(&id)
-                .or_else(|| my_viewer_since.get(&id))
-                .map(chrono::DateTime::to_rfc3339)
-        };
+        let (my_role, my_access_since) = my_access
+            .get(&id)
+            .map(|(role, since)| (RecipeRole::from_db(role), Some(since.to_rfc3339())))
+            .unwrap_or_default();
 
         data.push(RecipePreview {
             id,
             owner: owner_id,
             editors: rec_editors,
             viewers: rec_viewers,
+            editor_groups,
+            viewer_groups,
             name,
             tags: rec_tags,
             source,
@@ -1031,6 +1035,7 @@ async fn fetch_recipes(
             created_at: Some(created_at.to_rfc3339()),
             updated_at: Some(updated_at.to_rfc3339()),
             my_access_since,
+            my_role,
         });
     }
 

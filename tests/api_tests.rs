@@ -4376,122 +4376,596 @@ mod sharing_groups {
         );
     }
 
+    // ─── Sharing recipes with groups (Foodly-FE #598) ─────────────────────
+
+    async fn create_group(app: &axum::Router, token: &str, name: &str, members: &[i64]) -> i64 {
+        let (status, group) = send(
+            app,
+            token,
+            "POST",
+            "/api/v1/groups",
+            Some(serde_json::json!({ "name": name, "members": members })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{group}");
+        group["id"].as_i64().unwrap()
+    }
+
+    async fn share_groups(
+        app: &axum::Router,
+        token: &str,
+        recipe: i64,
+        editors: &[i64],
+        viewers: &[i64],
+    ) -> (StatusCode, Value) {
+        send(
+            app,
+            token,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}/groups"),
+            Some(serde_json::json!({ "editors": editors, "viewers": viewers })),
+        )
+        .await
+    }
+
+    async fn recipe_status(app: &axum::Router, token: &str, recipe: i64) -> StatusCode {
+        send(
+            app,
+            token,
+            "GET",
+            &format!("/api/v1/recipes/{recipe}"),
+            None,
+        )
+        .await
+        .0
+    }
+
+    async fn edit_status(app: &axum::Router, token: &str, recipe: i64) -> StatusCode {
+        let body = serde_json::json!({
+            "name": "Bearbeitet", "tags": [], "notes": [], "images": [], "sections": []
+        });
+        send(
+            app,
+            token,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}"),
+            Some(body),
+        )
+        .await
+        .0
+    }
+
+    /// Recipe ids in `GET /recipes` and in `POST /recipes/search` with `filters`.
+    async fn listed(app: &axum::Router, token: &str, filters: Value) -> (Vec<i64>, Vec<i64>) {
+        let (_, list) = send(app, token, "GET", "/api/v1/recipes", None).await;
+        let (status, found) = search(app, token, filters).await;
+        assert_eq!(status, StatusCode::OK);
+        let to_ids = |v: &[Value]| -> Vec<i64> {
+            let mut ids: Vec<i64> = v.iter().map(|r| r["id"].as_i64().unwrap()).collect();
+            ids.sort_unstable();
+            ids
+        };
+        (to_ids(list["data"].as_array().unwrap()), to_ids(&found))
+    }
+
     #[tokio::test]
-    async fn search_filter_group_needs_access_for_everyone() {
+    async fn group_share_follows_current_members_and_highest_role() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, owner_id) = user(&app, "Owner").await;
+        let (anna, _) = user(&app, "Anna").await;
+        let (member, member_id) = user(&app, "Member").await;
+        let (direct, direct_id) = user(&app, "Direct").await;
+        let (newbie, newbie_id) = user(&app, "Newbie").await;
+        let (stranger, _) = user(&app, "Stranger").await;
+
+        // Anna owns the group; the recipe owner may share with it as a member.
+        let g = create_group(&app, &anna, "WG", &[owner_id, member_id, direct_id]).await;
+        let recipe = create_test_recipe(&app, &owner, "Curry").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "viewers", &[direct_id]).await;
+        let updated_before = get_recipe_json(&app, &owner, recipe).await["updatedAt"].clone();
+
+        let (status, body) = share_groups(&app, &owner, recipe, &[], &[g]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(ids(&body["viewerGroups"]), vec![g]);
+        assert!(ids(&body["editorGroups"]).is_empty());
+        assert_eq!(ids(&body["viewers"]), vec![direct_id]);
+
+        // Viewer through the group: detail, list and search, but no editing.
+        for token in [&anna, &member] {
+            let r = get_recipe_json(&app, token, recipe).await;
+            assert_eq!(r["myRole"], "viewer");
+            assert_eq!(ids(&r["viewerGroups"]), vec![g]);
+            assert!(r["myAccessSince"].is_string());
+            let (list, found) = listed(&app, token, serde_json::json!({})).await;
+            assert_eq!(list, vec![recipe]);
+            assert_eq!(found, vec![recipe]);
+            let (_, found) = listed(
+                &app,
+                token,
+                serde_json::json!({ "accessRights": ["viewer"] }),
+            )
+            .await;
+            assert_eq!(found, vec![recipe]);
+            let (_, found) = listed(
+                &app,
+                token,
+                serde_json::json!({ "accessRights": ["editor"] }),
+            )
+            .await;
+            assert!(found.is_empty());
+            assert_eq!(
+                edit_status(&app, token, recipe).await,
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert_eq!(
+            recipe_status(&app, &stranger, recipe).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            recipe_status(&app, &newbie, recipe).await,
+            StatusCode::FORBIDDEN
+        );
+        let (_, list) = send(&app, &member, "GET", "/api/v1/recipes", None).await;
+        assert_eq!(list["data"][0]["myRole"], "viewer");
+        let member_since = get_recipe_json(&app, &member, recipe).await["myAccessSince"].clone();
+        assert_eq!(
+            get_recipe_json(&app, &owner, recipe).await["myRole"],
+            "owner"
+        );
+        // Sharing is not a content change.
+        assert_eq!(
+            get_recipe_json(&app, &owner, recipe).await["updatedAt"],
+            updated_before
+        );
+
+        // The group becomes editor: members may edit, the move keeps the date.
+        let (status, body) = share_groups(&app, &owner, recipe, &[g], &[]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(ids(&body["editorGroups"]), vec![g]);
+        assert!(ids(&body["viewerGroups"]).is_empty());
+        assert_eq!(edit_status(&app, &member, recipe).await, StatusCode::OK);
+        let r = get_recipe_json(&app, &member, recipe).await;
+        assert_eq!(r["myRole"], "editor");
+        assert_eq!(r["myAccessSince"], member_since);
+
+        // Direct viewer plus group editor: the higher role wins everywhere.
+        let r = get_recipe_json(&app, &direct, recipe).await;
+        assert_eq!(r["myRole"], "editor");
+        let (_, found) = listed(
+            &app,
+            &direct,
+            serde_json::json!({ "accessRights": ["editor"] }),
+        )
+        .await;
+        assert_eq!(found, vec![recipe]);
+        let (_, found) = listed(
+            &app,
+            &direct,
+            serde_json::json!({ "accessRights": ["viewer"] }),
+        )
+        .await;
+        assert!(found.is_empty());
+
+        // A new member gets access at once, dated from joining; the others
+        // keep their date.
+        let (status, _) = send(
+            &app,
+            &anna,
+            "PUT",
+            &format!("/api/v1/groups/{g}"),
+            Some(serde_json::json!({ "members": [owner_id, member_id, direct_id, newbie_id] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let r = get_recipe_json(&app, &newbie, recipe).await;
+        assert_eq!(r["myRole"], "editor");
+        assert!(r["myAccessSince"].as_str().unwrap() > member_since.as_str().unwrap());
+        assert_eq!(
+            get_recipe_json(&app, &member, recipe).await["myAccessSince"],
+            member_since
+        );
+
+        // Group access cannot be left on the recipe, only by leaving the group.
+        let leave_recipe = format!("/api/v1/recipes/{recipe}/members/me");
+        let (status, _) = send(&app, &member, "DELETE", &leave_recipe, None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = send(
+            &app,
+            &member,
+            "DELETE",
+            &format!("/api/v1/groups/{g}/members/me"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            recipe_status(&app, &member, recipe).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            edit_status(&app, &member, recipe).await,
+            StatusCode::FORBIDDEN
+        );
+        let (list, found) = listed(&app, &member, serde_json::json!({})).await;
+        assert!(list.is_empty() && found.is_empty());
+
+        // Deleting the group drops only its shares; the direct share stays.
+        let (status, _) = send(&app, &anna, "DELETE", &format!("/api/v1/groups/{g}"), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            recipe_status(&app, &newbie, recipe).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            recipe_status(&app, &anna, recipe).await,
+            StatusCode::FORBIDDEN
+        );
+        let r = get_recipe_json(&app, &direct, recipe).await;
+        assert_eq!(r["myRole"], "viewer");
+        assert_eq!(
+            edit_status(&app, &direct, recipe).await,
+            StatusCode::FORBIDDEN
+        );
+        let r = get_recipe_json(&app, &owner, recipe).await;
+        assert!(ids(&r["editorGroups"]).is_empty());
+        assert_eq!(ids(&r["viewers"]), vec![direct_id]);
+    }
+
+    #[tokio::test]
+    async fn group_share_checks_permission_and_groups() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, owner_id) = user(&app, "Owner").await;
+        let (editor, editor_id) = user(&app, "Editor").await;
+        let (anna, _) = user(&app, "Anna").await;
+        let (stranger, _) = user(&app, "Stranger").await;
+        let own = create_group(&app, &owner, "Eigene", &[]).await;
+        let member_of = create_group(&app, &anna, "Annas", &[owner_id]).await;
+        let foreign = create_group(&app, &stranger, "Fremde", &[]).await;
+        let recipe = create_test_recipe(&app, &owner, "Brot").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "editors", &[editor_id]).await;
+
+        let (status, body) = share_groups(&app, &owner, recipe, &[own, own], &[member_of]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(ids(&body["editorGroups"]), vec![own]);
+        assert_eq!(ids(&body["viewerGroups"]), vec![member_of]);
+        assert_eq!(ids(&body["editors"]), vec![editor_id]);
+
+        // Only the owner shares (Foodly-FE #599 widens this).
+        let (status, _) = share_groups(&app, &editor, recipe, &[], &[]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = share_groups(&app, &stranger, recipe, &[], &[]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = share_groups(&app, &owner, 999_999, &[], &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Foreign, unknown, doubled and too many groups: 422, nothing written.
+        let many_ids = || -> Vec<i64> { (1_000..1_101).collect() };
+        let many = many_ids();
+        for (editors, viewers) in [
+            (vec![foreign], vec![]),
+            (vec![], vec![999_999]),
+            (vec![own], vec![own]),
+            (many, vec![]),
+        ] {
+            let (status, body) = share_groups(&app, &owner, recipe, &editors, &viewers).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        }
+        let (_, body) = share_groups(&app, &owner, recipe, &many_ids(), &[]).await;
+        assert!(body["error"]["message"].as_str().unwrap().contains("100"));
+        let r = get_recipe_json(&app, &owner, recipe).await;
+        assert_eq!(ids(&r["editorGroups"]), vec![own]);
+        assert_eq!(ids(&r["viewerGroups"]), vec![member_of]);
+
+        // After leaving Anna's group the owner can still send the list back,
+        // but not change the group's role or add it again.
+        let (status, _) = send(
+            &app,
+            &owner,
+            "DELETE",
+            &format!("/api/v1/groups/{member_of}/members/me"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, body) = share_groups(&app, &owner, recipe, &[], &[own, member_of]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(ids(&body["viewerGroups"]), vec![own, member_of]);
+        let (status, _) = share_groups(&app, &owner, recipe, &[member_of], &[own]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, body) = share_groups(&app, &owner, recipe, &[], &[]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(ids(&body["editorGroups"]).is_empty());
+        let (status, _) = share_groups(&app, &owner, recipe, &[member_of], &[]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn group_access_covers_every_route_and_several_groups() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (mia, mia_id) = user(&app, "Mia").await;
+        let (editor, editor_id) = user(&app, "Editor").await;
+        let viewers = create_group(&app, &owner, "Lesen", &[mia_id]).await;
+        let editors = create_group(&app, &owner, "Schreiben", &[mia_id, editor_id]).await;
+        let recipe = create_test_recipe(&app, &owner, "Suppe").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "editors", &[editor_id]).await;
+        share_groups(&app, &owner, recipe, &[editors], &[viewers]).await;
+
+        // Two groups: the editor group wins; previews carry the group lists.
+        assert_eq!(
+            get_recipe_json(&app, &mia, recipe).await["myRole"],
+            "editor"
+        );
+        let (_, list) = send(&app, &mia, "GET", "/api/v1/recipes", None).await;
+        assert_eq!(ids(&list["data"][0]["editorGroups"]), vec![editors]);
+        assert_eq!(ids(&list["data"][0]["viewerGroups"]), vec![viewers]);
+
+        // Notes, ratings, comments, copy and categories accept group access.
+        let base = format!("/api/v1/recipes/{recipe}");
+        for (method, uri, body) in [
+            (
+                "PUT",
+                format!("{base}/notes/me"),
+                serde_json::json!({ "text": "mehr Salz" }),
+            ),
+            (
+                "PUT",
+                format!("{base}/ratings/me"),
+                serde_json::json!({ "rating": 4 }),
+            ),
+            (
+                "POST",
+                format!("{base}/comments"),
+                serde_json::json!({ "text": "gut" }),
+            ),
+        ] {
+            let (status, body) = send(&app, &mia, method, &uri, Some(body)).await;
+            assert!(status.is_success(), "{uri}: {status} {body}");
+        }
+        let (status, _) = send(&app, &mia, "GET", &format!("{base}/comments"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(&app, &mia, "POST", &format!("{base}/copy"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let category = create_test_category(&app, &mia, "Favs").await["id"]
+            .as_i64()
+            .unwrap();
+        let (status, body) = send(
+            &app,
+            &mia,
+            "PUT",
+            &format!("/api/v1/categories/{category}/recipes"),
+            Some(serde_json::json!({ "recipeIds": [recipe] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // A direct editor in an editor group still may not share.
+        let (status, _) = share_groups(&app, &editor, recipe, &[], &[]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // The owner removes Mia from the editor group: the viewer group remains.
+        let (status, _) = send(
+            &app,
+            &owner,
+            "PUT",
+            &format!("/api/v1/groups/{editors}"),
+            Some(serde_json::json!({ "members": [editor_id] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            get_recipe_json(&app, &mia, recipe).await["myRole"],
+            "viewer"
+        );
+        assert_eq!(edit_status(&app, &mia, recipe).await, StatusCode::FORBIDDEN);
+        let (status, _) = send(&app, &mia, "GET", &format!("{base}/notes/me"), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Without the viewer group's share she has no access at all.
+        share_groups(&app, &owner, recipe, &[editors], &[]).await;
+        assert_eq!(
+            recipe_status(&app, &mia, recipe).await,
+            StatusCode::FORBIDDEN
+        );
+        let (status, _) = send(&app, &mia, "GET", &format!("{base}/notes/me"), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            &app,
+            &mia,
+            "PUT",
+            &format!("{base}/ratings/me"),
+            Some(serde_json::json!({ "rating": 3 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn search_filter_group_means_shared_with_the_group() {
         let state = test_state().await;
         let app = app(state.clone());
         let (owner, _) = user(&app, "Owner").await;
         let (anna, anna_id) = user(&app, "Anna").await;
-        let (_ben, ben_id) = user(&app, "Ben").await;
         let (stranger, _) = user(&app, "Stranger").await;
 
-        let (_, group) = send(
-            &app,
-            &owner,
-            "POST",
-            "/api/v1/groups",
-            Some(serde_json::json!({ "name": "WG", "members": [anna_id, ben_id] })),
-        )
-        .await;
-        let g = group["id"].as_i64().unwrap();
-
         let id_of = |v: Value| v["id"].as_i64().unwrap();
-        let all = id_of(create_test_recipe(&app, &owner, "Alle").await);
-        let partly = id_of(create_test_recipe(&app, &owner, "Teil").await);
-        let mixed = id_of(create_test_recipe(&app, &owner, "Gemischt").await);
+        let alone = create_group(&app, &owner, "Nur ich", &[]).await;
+        let g = create_group(&app, &owner, "WG", &[anna_id]).await;
+        let in_g = id_of(create_test_recipe(&app, &owner, "Alle").await);
+        let also_in_g = id_of(create_test_recipe(&app, &owner, "Brot").await);
+        let direct = id_of(create_test_recipe(&app, &owner, "Direkt").await);
         let _private = id_of(create_test_recipe(&app, &owner, "Privat").await);
-        share(&app, &owner, all, "viewers", &[anna_id, ben_id]).await;
-        share(&app, &owner, partly, "viewers", &[anna_id]).await;
-        share(&app, &owner, mixed, "editors", &[anna_id]).await;
-        share(&app, &owner, mixed, "viewers", &[ben_id]).await;
-        // A recipe of a member shared with everyone else counts too.
-        let annas = id_of(create_test_recipe(&app, &anna, "Annas").await);
-        let owner_id = me_id(&app, &owner).await;
-        share(&app, &anna, annas, "viewers", &[owner_id, ben_id]).await;
+        share_groups(&app, &owner, in_g, &[g], &[]).await;
+        share_groups(&app, &owner, also_in_g, &[], &[g]).await;
+        // Shared with every person of the group, but not with the group.
+        share(&app, &owner, direct, "viewers", &[anna_id]).await;
 
-        let found = |data: Vec<Value>| -> Vec<i64> {
-            let mut v: Vec<i64> = data.into_iter().map(id_of).collect();
-            v.sort_unstable();
-            v
-        };
-        let mut expected = vec![all, mixed, annas];
+        // A group of just the owner no longer yields all of their recipes.
+        let (_, found) = listed(&app, &owner, serde_json::json!({ "group": alone })).await;
+        assert!(found.is_empty());
+        share_groups(&app, &owner, direct, &[], &[alone]).await;
+        let (_, found) = listed(&app, &owner, serde_json::json!({ "group": alone })).await;
+        assert_eq!(found, vec![direct]);
+
+        let mut expected = vec![in_g, also_in_g];
         expected.sort_unstable();
-
-        let (status, data) = search(&app, &owner, serde_json::json!({ "group": g })).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(found(data), expected);
-
-        // A member sees the same recipes; combined with other filters.
-        let (_, data) = search(&app, &anna, serde_json::json!({ "group": g })).await;
-        assert_eq!(found(data), expected);
-        let (_, data) = search(
+        for token in [&owner, &anna] {
+            let (_, found) = listed(&app, token, serde_json::json!({ "group": g })).await;
+            assert_eq!(found, expected);
+        }
+        let (_, found) = listed(
             &app,
-            &owner,
-            serde_json::json!({ "group": g, "accessRights": ["owner"] }),
+            &anna,
+            serde_json::json!({ "group": g, "accessRights": ["editor"] }),
         )
         .await;
-        let mut own = vec![all, mixed];
-        own.sort_unstable();
-        assert_eq!(found(data), own);
-
-        // Combined with a sort: the order follows the sort field.
+        assert_eq!(found, vec![in_g]);
         let (status, json) = send(
             &app,
             &owner,
             "POST",
-            "/api/v1/recipes/search",
+            "/api/v1/recipes/search?limit=1",
             Some(serde_json::json!({
                 "filters": { "group": g },
-                "sort": { "field": "name", "order": "asc" }
+                "sort": { "field": "name", "order": "desc" }
             })),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let names: Vec<&str> = json["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, vec!["Alle", "Annas", "Gemischt"]);
-        // `total` counts with the group filter, across pages: 5 recipes visible to
-        // the owner (4 own + Anna's), 3 of them shared with the whole group.
-        assert_eq!(json["total"], 3);
-        let (_, all_visible) = send(
+        assert_eq!(json["total"], 2);
+        assert_eq!(json["data"][0]["name"], "Brot");
+
+        // Share states count group shares.
+        let (_, found) = listed(
             &app,
             &owner,
-            "POST",
-            "/api/v1/recipes/search?limit=1",
-            Some(serde_json::json!({})),
+            serde_json::json!({ "shareStates": ["collaborative"] }),
         )
         .await;
-        assert_eq!(all_visible["total"], 5);
-        let (status, paged) = send(
+        assert_eq!(found, vec![in_g]);
+        let (_, found) = listed(
             &app,
             &owner,
-            "POST",
-            "/api/v1/recipes/search?limit=1&page=2",
-            Some(serde_json::json!({ "filters": { "group": g } })),
+            serde_json::json!({ "shareStates": ["private"] }),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(paged["total"], 3);
-        assert_eq!(paged["data"].as_array().unwrap().len(), 1);
-        // Combined with another filter, `total` follows both.
-        let (_, owned) = send(
-            &app,
-            &owner,
-            "POST",
-            "/api/v1/recipes/search",
-            Some(serde_json::json!({ "filters": { "group": g, "accessRights": ["owner"] } })),
-        )
-        .await;
-        assert_eq!(owned["total"], 2);
+        assert_eq!(found, vec![_private]);
 
         let (status, _) = search(&app, &stranger, serde_json::json!({ "group": g })).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = search(&app, &owner, serde_json::json!({ "group": 999_999 })).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn access_since_sort_takes_the_earliest_path() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let g = create_group(&app, &owner, "WG", &[anna_id]).await;
+        let id_of = |v: Value| v["id"].as_i64().unwrap();
+        let first = id_of(create_test_recipe(&app, &owner, "Erst").await);
+        let second = id_of(create_test_recipe(&app, &owner, "Zweit").await);
+
+        share_groups(&app, &owner, second, &[], &[g]).await;
+        share(&app, &owner, first, "viewers", &[anna_id]).await;
+        // A later direct share does not move the earlier group access.
+        let since = get_recipe_json(&app, &anna, second).await["myAccessSince"].clone();
+        share(&app, &owner, second, "editors", &[anna_id]).await;
+        let r = get_recipe_json(&app, &anna, second).await;
+        assert_eq!(r["myAccessSince"], since);
+        assert_eq!(r["myRole"], "editor");
+
+        let order = |dir: &'static str| {
+            let app = app.clone();
+            let anna = anna.clone();
+            async move {
+                let (_, json) = send(
+                    &app,
+                    &anna,
+                    "POST",
+                    "/api/v1/recipes/search",
+                    Some(serde_json::json!({ "sort": { "field": "accessSince", "order": dir } })),
+                )
+                .await;
+                json["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| (r["id"].as_i64().unwrap(), r["myAccessSince"].clone()))
+                    .collect::<Vec<_>>()
+            }
+        };
+        let asc = order("asc").await;
+        assert_eq!(
+            asc.iter().map(|r| r.0).collect::<Vec<_>>(),
+            vec![second, first]
+        );
+        assert_eq!(asc[0].1, since);
+        let desc = order("desc").await;
+        assert_eq!(
+            desc.iter().map(|r| r.0).collect::<Vec<_>>(),
+            vec![first, second]
+        );
+    }
+
+    #[tokio::test]
+    async fn migration_019_keeps_existing_shares() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (bob, bob_id) = user(&app, "Bob").await;
+        let (_carol, carol_id) = user(&app, "Carol").await;
+        let g = create_group(&app, &owner, "WG", &[bob_id, carol_id]).await;
+        let recipe = create_test_recipe(&app, &owner, "Alt").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "editors", &[bob_id]).await;
+        share(&app, &owner, recipe, "viewers", &[carol_id]).await;
+        let bob_since = get_recipe_json(&app, &bob, recipe).await["myAccessSince"].clone();
+
+        // Back to the schema before 019, then migrate (twice: idempotent).
+        exec_sql(
+            &state,
+            "DROP VIEW recipe_access; DROP TABLE recipe_groups; \
+             ALTER TABLE group_members DROP COLUMN added_at;",
+        )
+        .await;
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+
+        let r = get_recipe_json(&app, &owner, recipe).await;
+        assert_eq!(ids(&r["editors"]), vec![bob_id]);
+        assert_eq!(ids(&r["viewers"]), vec![carol_id]);
+        assert!(ids(&r["editorGroups"]).is_empty());
+        assert!(ids(&r["viewerGroups"]).is_empty());
+        let r = get_recipe_json(&app, &bob, recipe).await;
+        assert_eq!(r["myRole"], "editor");
+        assert_eq!(r["myAccessSince"], bob_since);
+        let (_, group) = send(&app, &owner, "GET", &format!("/api/v1/groups/{g}"), None).await;
+        let mut members = ids(&group["members"]);
+        members.sort_unstable();
+        let mut expected = vec![bob_id, carol_id];
+        expected.sort_unstable();
+        assert_eq!(members, expected);
+        // No group share was derived from the old data.
+        let (_, found) = listed(&app, &owner, serde_json::json!({ "group": g })).await;
+        assert!(found.is_empty());
     }
 
     // ─── Leaving a group or a recipe share (Foodly-FE #543) ───────────────
@@ -4517,19 +4991,16 @@ mod sharing_groups {
         let uri = format!("/api/v1/groups/{g}");
         let leave = format!("/api/v1/groups/{g}/members/me");
 
-        // A recipe shared with the whole group: the group filter finds it.
+        // A recipe shared with the group, and one shared with the member directly.
         let recipe = create_test_recipe(&app, &owner, "Gulasch").await["id"]
             .as_i64()
             .unwrap();
-        share(&app, &owner, recipe, "viewers", &[member_id, other_id]).await;
-        let (_, data) = search(&app, &other, serde_json::json!({ "group": g })).await;
-        assert_eq!(data.len(), 1);
-        // A recipe the leaving member lacks is no group recipe yet.
-        let without_member = create_test_recipe(&app, &owner, "Linsen").await["id"]
+        share_groups(&app, &owner, recipe, &[], &[g]).await;
+        let direct = create_test_recipe(&app, &owner, "Linsen").await["id"]
             .as_i64()
             .unwrap();
-        share(&app, &owner, without_member, "editors", &[other_id]).await;
-        let (_, data) = search(&app, &other, serde_json::json!({ "group": g })).await;
+        share(&app, &owner, direct, "editors", &[member_id]).await;
+        let (_, data) = search(&app, &member, serde_json::json!({ "group": g })).await;
         assert_eq!(data.len(), 1);
 
         let (status, _) = send(&app, &owner, "DELETE", &leave, None).await;
@@ -4565,17 +5036,22 @@ mod sharing_groups {
         let (status, _) = send(&app, &other, "GET", &uri, None).await;
         assert_eq!(status, StatusCode::OK);
 
-        // Leaving changes no recipe rights: the share stays an individual one.
-        let r = get_recipe_json(&app, &member, recipe).await;
-        assert_eq!(r["id"].as_i64(), Some(recipe));
-        assert_eq!(ids(&r["viewers"]), vec![member_id, other_id]);
-        // The group filter now ignores the former member.
-        let (_, data) = search(&app, &other, serde_json::json!({ "group": g })).await;
-        assert_eq!(data.len(), 2);
+        // Leaving ends the group's access; the direct share stays.
+        let (status, _) = send(
+            &app,
+            &member,
+            "GET",
+            &format!("/api/v1/recipes/{recipe}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(
-            ids(&get_recipe_json(&app, &other, without_member).await["editors"]),
-            vec![other_id]
+            get_recipe_json(&app, &member, direct).await["myRole"],
+            "editor"
         );
+        let (_, data) = search(&app, &other, serde_json::json!({ "group": g })).await;
+        assert_eq!(data.len(), 1);
     }
 
     #[tokio::test]
