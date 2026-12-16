@@ -73,6 +73,13 @@ pub struct Nutrition {
     pub protein: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sugar: Option<f64>,
+    /// Stored and returned like `sugar` (Foodly-FE #618).
+    #[serde(
+        default,
+        rename = "saturatedFat",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub saturated_fat: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fiber: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +96,7 @@ impl Nutrition {
             Some(self.carbs),
             Some(self.protein),
             self.sugar,
+            self.saturated_fat,
             self.fiber,
             self.salt,
         ]

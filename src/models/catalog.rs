@@ -46,6 +46,9 @@ pub struct UnitWeight {
 pub struct NutritionPer100g {
     pub kcal: Option<f64>,
     pub fat: Option<f64>,
+    /// Part of `fat`, never more than it.
+    #[serde(rename = "saturatedFat")]
+    pub saturated_fat: Option<f64>,
     pub carbs: Option<f64>,
     pub sugar: Option<f64>,
     pub protein: Option<f64>,
@@ -60,6 +63,7 @@ impl NutritionPer100g {
     pub const fn known(self) -> Option<Self> {
         if self.kcal.is_none()
             && self.fat.is_none()
+            && self.saturated_fat.is_none()
             && self.carbs.is_none()
             && self.sugar.is_none()
             && self.protein.is_none()

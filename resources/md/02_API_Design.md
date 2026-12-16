@@ -676,7 +676,7 @@ Create a new recipe. The authenticated user becomes the `owner`.
 }
 ```
 
-> `nutrition` is optional: `{ "kcal", "fat", "carbs", "protein", "sugar"?, "fiber"?, "salt"? }` or `null`. All values
+> `nutrition` is optional: `{ "kcal", "fat", "carbs", "protein", "sugar"?, "saturatedFat"?, "fiber"?, "salt"? }` or `null`. All values
 > are numbers `>= 0`, otherwise `422`; unknown keys are dropped. On create a missing field means none.
 
 > Note: In the create/update request, `ingredient` is just the `IngredientId` (a number) or `null`. The server expands it to `{ id, name }` in responses.
@@ -1495,7 +1495,7 @@ endpoints: the catalog is maintained through migrations. Field reference: [Ingre
     { "id": 12, "name": "Zwiebel", "plural": "Zwiebeln", "weightPlural": true, "category": "gemuese",
       "aliases": ["Gemüsezwiebel"], "densityGPerMl": null, "pieceWeightG": 80,
       "unitWeights": [{ "unit": "stück", "grams": 80 }],
-      "nutritionPer100g": { "kcal": 40, "fat": 0.1, "carbs": 9.3, "sugar": 4.2, "protein": 1.1, "fiber": 1.7, "salt": 0.01 },
+      "nutritionPer100g": { "kcal": 40, "fat": 0.1, "saturatedFat": 0.0, "carbs": 9.3, "sugar": 4.2, "protein": 1.1, "fiber": 1.7, "salt": 0.01 },
       "nutritionSource": "USDA FDC 170000" },
     { "id": 13, "name": "Salz", "plural": null, "weightPlural": null, "category": "gewuerze",
       "aliases": [], "densityGPerMl": null, "pieceWeightG": null, "unitWeights": [],

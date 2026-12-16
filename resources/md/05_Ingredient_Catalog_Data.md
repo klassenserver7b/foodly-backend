@@ -1,8 +1,9 @@
 # Ingredient Catalog Data (Starter List)
 
 The ingredient catalog's content lives in `resources/data/ingredients.json` (one object per ingredient, fields and
-conventions below). It reaches the database through a **generated** data migration,
-`src/db/migrations/015_ingredient_starter_list.sql`. Never edit the migration by hand.
+conventions below). It reaches the database through **generated** data migrations,
+`src/db/migrations/015_ingredient_starter_list.sql` and, for `saturatedFat`, `024_ingredient_saturated_fat.sql`. Never
+edit them by hand.
 
 ## Files
 
@@ -10,13 +11,13 @@ conventions below). It reaches the database through a **generated** data migrati
 |-----------------------------------------------|-------------------------------------------------------------------------|
 | `resources/data/ingredients.json`             | The data (687 ingredients, 985 aliases). Source of truth.               |
 | `resources/data/check_ingredients.py`         | Validates the JSON: structure, unique names/aliases, ranges, kcal plausibility. Exit 0 = OK. |
-| `resources/data/gen_ingredients_migration.py` | Runs the check, then writes migration 015 from the JSON.                |
+| `resources/data/gen_ingredients_migration.py` | Runs the check, then writes migrations 015 and 024 from the JSON.       |
 
 Both scripts need only Python 3 (no packages).
 
 ```bash
-python3 resources/data/gen_ingredients_migration.py          # regenerate 015 after editing the JSON
-python3 resources/data/gen_ingredients_migration.py --check  # exit 1 if 015 does not match the JSON
+python3 resources/data/gen_ingredients_migration.py          # regenerate 015 and 024 after editing the JSON
+python3 resources/data/gen_ingredients_migration.py --check  # exit 1 if 015 or 024 does not match the JSON
 ```
 
 `cargo test` runs the `--check` mode (`test_ingredient_starter_list_migration_is_generated_from_json`), so a JSON change
@@ -27,7 +28,8 @@ without a regenerated migration, or a JSON that fails the check, fails the tests
 - `null` means unknown, never 0. `plural` and `weightPlural` are both `null` for uncountable ingredients.
 - Carbohydrates are given **without fiber** (German labelling); do not subtract fiber again.
 - `saturatedFat` (g per 100 g, "davon gesättigte Fettsäuren") is part of `fat` and never larger. It is not in the
-  database yet: 015 ignores it, a later migration adds the column and fills it from this file (Foodly-FE issue).
+  same column as the rest: 015 runs before the column exists and ignores it; 024 adds `saturated_fat_100g` and fills
+  it from this file (Foodly-FE #618, see below).
 - `pieceWeightG` is the weight a recipe means (avocado/banana: flesh; citrus fruit/potatoes: whole).
 - `unitWeights[].unit` uses the FE's short forms (`Pck.`, `Bd.`, `St.` …). The generator writes them normalized like
   `normalizeUnit` in the FE (trim, lowercase, one trailing dot removed), and the trigger from 014 does the same.
@@ -53,12 +55,19 @@ without a regenerated migration, or a JSON that fails the check, fails the tests
 | Migration                     | Adds                                                                              |
 |-------------------------------|-----------------------------------------------------------------------------------|
 | `022_ingredient_aliases.sql`  | 20 aliases (Quark, Gelatine, Möhren, Wraps … , Foodly-FE #612) and Frühlingszwiebel `Stange` = 15 g. |
+| `024_ingredient_saturated_fat.sql` | Column `saturated_fat_100g` (scale of `fat_100g`, CHECK `>= 0` and `<= fat_100g`) and its 660 values (Foodly-FE #618). |
 
 Each addition goes into the JSON (so the regenerated 015 has it on fresh databases) **and** into a hand-written
 one-off migration for existing databases, which on a fresh database finds everything present and adds nothing. Like
 015 it only inserts: an alias already taken as a name, plural or alias is skipped, as is a unit the ingredient already
 has; existing rows are never changed. `test_ingredient_aliases_612_*` remove the additions, rerun 022 and compare the
 catalog with the fresh one, so the migration and the JSON cannot drift apart.
+
+024 is **generated** like 015 (a new nutrient touches almost every entry). Its fill is a one-off (claim
+`024_ingredient_saturated_fat`) that matches entries by name (case-insensitively) and only sets the value where it is
+still `NULL` and the stored `fat_100g` is known and at least the value; other rows (live data, names 015 skipped) keep
+`NULL` instead of failing the start. On a fresh database it fills every entry 015 created. Since 024 has run
+everywhere, an entry added later needs its `saturated_fat_100g` in the hand-written migration as well.
 
 ## Licence and origin
 

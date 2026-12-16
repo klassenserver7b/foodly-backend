@@ -6590,14 +6590,14 @@ async fn test_ingredient_catalog_fields_and_nulls() {
         &state,
         "INSERT INTO ingredients (id, name, name_plural, weight_plural, category,
              density_g_per_ml, piece_weight_g, kcal_100g, fat_100g, carbs_100g, sugar_100g,
-             protein_100g, fiber_100g, salt_100g, nutrition_source)
+             protein_100g, fiber_100g, salt_100g, nutrition_source, saturated_fat_100g)
          OVERRIDING SYSTEM VALUE VALUES
              (12, 'Zwiebel', 'Zwiebeln', true, 'gemuese', 1.035, 80, 40, 0.1, 9.3, 4.2,
-              1.1, 1.7, 0.01, 'USDA FDC 170000'),
+              1.1, 1.7, 0.01, 'USDA FDC 170000', 0.04),
              (13, 'Salz', NULL, NULL, 'gewuerze', NULL, NULL, NULL, NULL, NULL, NULL,
-              NULL, NULL, NULL, NULL),
+              NULL, NULL, NULL, NULL, NULL),
              (14, 'Hähnchenbrust', 'Hähnchenbrüste', false, 'fleisch', NULL, NULL, 110, NULL,
-              NULL, NULL, 23.1, NULL, NULL, NULL);
+              NULL, NULL, 23.1, NULL, NULL, NULL, NULL);
          INSERT INTO ingredients (id, name) OVERRIDING SYSTEM VALUE VALUES (15, 'Altbestand');
          INSERT INTO ingredient_aliases (ingredient_id, alias) VALUES (12, 'Gemüsezwiebel'), (12, 'Speisezwiebel');
          INSERT INTO ingredient_unit_weights (ingredient_id, unit, grams) VALUES (12, '  Stück. ', 80), (12, 'EL', 10);",
@@ -6621,8 +6621,8 @@ async fn test_ingredient_catalog_fields_and_nulls() {
             "category": "gemuese", "aliases": ["Gemüsezwiebel", "Speisezwiebel"],
             "densityGPerMl": 1.035, "pieceWeightG": 80.0,
             "unitWeights": [{ "unit": "el", "grams": 10.0 }, { "unit": "stück", "grams": 80.0 }],
-            "nutritionPer100g": { "kcal": 40.0, "fat": 0.1, "carbs": 9.3, "sugar": 4.2,
-                                  "protein": 1.1, "fiber": 1.7, "salt": 0.01 },
+            "nutritionPer100g": { "kcal": 40.0, "fat": 0.1, "saturatedFat": 0.0, "carbs": 9.3,
+                                  "sugar": 4.2, "protein": 1.1, "fiber": 1.7, "salt": 0.01 },
             "nutritionSource": "USDA FDC 170000"
         })
     );
@@ -6639,8 +6639,8 @@ async fn test_ingredient_catalog_fields_and_nulls() {
     assert_eq!(data[2]["weightPlural"], false);
     assert_eq!(
         data[2]["nutritionPer100g"],
-        serde_json::json!({ "kcal": 110.0, "fat": null, "carbs": null, "sugar": null,
-                            "protein": 23.1, "fiber": null, "salt": null })
+        serde_json::json!({ "kcal": 110.0, "fat": null, "saturatedFat": null, "carbs": null,
+                            "sugar": null, "protein": 23.1, "fiber": null, "salt": null })
     );
     // Rows that predate the new columns default to "sonstiges".
     assert_eq!(data[3]["name"], "Altbestand");
@@ -6717,6 +6717,9 @@ async fn test_ingredient_catalog_constraints() {
         "INSERT INTO ingredients (name, weight_plural) VALUES ('Apfel', true)",
         "INSERT INTO ingredients (name, piece_weight_g) VALUES ('Apfel', 0)",
         "INSERT INTO ingredients (name, kcal_100g) VALUES ('Apfel', -1)",
+        // Saturated fat is part of fat (024).
+        "INSERT INTO ingredients (name, saturated_fat_100g) VALUES ('Apfel', -1)",
+        "INSERT INTO ingredients (name, fat_100g, saturated_fat_100g) VALUES ('Apfel', 1, 1.1)",
         "INSERT INTO ingredients (name) VALUES ('  ')",
     ];
     for sql in rejected {
@@ -6736,8 +6739,9 @@ async fn test_ingredient_catalog_constraints() {
     // Zero nutrition values are real values, and an alias may differ from names.
     try_exec_sql(
         &state,
-        "INSERT INTO ingredients (name, name_plural, weight_plural, category, fat_100g)
-             VALUES ('Apfel', 'Äpfel', true, 'obst', 0);
+        "INSERT INTO ingredients (name, name_plural, weight_plural, category, fat_100g, saturated_fat_100g)
+             VALUES ('Apfel', 'Äpfel', true, 'obst', 0, 0);
+         INSERT INTO ingredients (name, saturated_fat_100g) VALUES ('Unbekanntfett', 3);
          INSERT INTO ingredient_aliases (ingredient_id, alias) VALUES (2, 'Porree');",
     )
     .await
@@ -7231,6 +7235,142 @@ async fn test_ingredient_aliases_612_skips_taken_forms() {
         catalog_counts(&state, None).await,
         (counts.0, counts.1 + ALIASES_612.len() as i64 - 3, counts.2)
     );
+}
+
+// ─── Saturated fat (Foodly-FE #618) ─────────────────────────────────────
+
+/// `saturatedFat` per ingredient name as `GET /ingredients` returns it.
+async fn saturated_fat_by_name(
+    app: &axum::Router,
+    token: &str,
+) -> std::collections::HashMap<String, Value> {
+    let (status, _, body) = get_ingredients(app, token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    json["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["name"].as_str().unwrap().to_string(),
+                i["nutritionPer100g"]["saturatedFat"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn test_saturated_fat_618_filled_from_json() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) =
+        register_test_user(&app, "Catalog", "satfat618@example.com", "password123").await;
+
+    // Fresh database: every JSON value arrives, at the scale of fat_100g.
+    let fresh = saturated_fat_by_name(&app, &token).await;
+    let mut with_value = 0;
+    for entry in starter_list() {
+        let name = entry["name"].as_str().unwrap();
+        let json = &entry["nutritionPer100g"]["saturatedFat"];
+        assert_stored(name, "saturatedFat", &fresh[name], json, 1);
+        with_value += usize::from(!json.is_null());
+    }
+    assert_eq!(with_value, 660);
+    assert_eq!(fresh["Butter"], 50.5, "50.49 at the scale of fat_100g");
+
+    // A database from before 024 with data: no column, no claim; one value
+    // set by hand later, one entry whose live fat is lower than the JSON
+    // value (its row must not break the start) and one without fat (no
+    // saturated fat without fat).
+    exec_sql(
+        &state,
+        "ALTER TABLE ingredients DROP COLUMN saturated_fat_100g;
+         DELETE FROM data_migrations WHERE name = '024_ingredient_saturated_fat';
+         UPDATE ingredients SET fat_100g = 1 WHERE name = 'Kakaopulver';
+         UPDATE ingredients SET fat_100g = NULL WHERE name = 'Erdnussbutter';",
+    )
+    .await;
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    let mut expected = fresh.clone();
+    expected.insert("Kakaopulver".into(), Value::Null);
+    expected.insert("Erdnussbutter".into(), Value::Null);
+    assert_eq!(saturated_fat_by_name(&app, &token).await, expected);
+
+    // An existing value is never overwritten, and a second run (claim
+    // removed) changes nothing else.
+    exec_sql(
+        &state,
+        "UPDATE ingredients SET saturated_fat_100g = 1 WHERE name = 'Butter';
+         DELETE FROM data_migrations WHERE name = '024_ingredient_saturated_fat';",
+    )
+    .await;
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    foodly_backend::db::run_migrations(&state.pool)
+        .await
+        .unwrap();
+    expected.insert("Butter".into(), Value::from(1.0));
+    assert_eq!(saturated_fat_by_name(&app, &token).await, expected);
+}
+
+#[tokio::test]
+async fn test_recipe_nutrition_saturated_fat_618() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) =
+        register_test_user(&app, "Cook", "nutrition618@example.com", "password123").await;
+    let recipe = |nutrition: Value| {
+        serde_json::json!({
+            "name": "Kuchen", "notes": [], "images": [], "sections": [],
+            "nutrition": nutrition
+        })
+    };
+
+    let with = serde_json::json!({
+        "kcal": 420.0, "fat": 20.0, "saturatedFat": 11.5, "carbs": 50.0, "protein": 6.0, "sugar": 30.0
+    });
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/recipes",
+        Some(&token),
+        Some(recipe(with.clone())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["nutrition"], with);
+    let id = created["id"].as_i64().unwrap();
+    assert_eq!(get_recipe_json(&app, &token, id).await["nutrition"], with);
+
+    // Without the field nothing changes: no key in the response.
+    let without = serde_json::json!({ "kcal": 420.0, "fat": 20.0, "carbs": 50.0, "protein": 6.0 });
+    let (status, updated) = send_json(
+        &app,
+        "PUT",
+        &format!("/api/v1/recipes/{id}"),
+        Some(&token),
+        Some(recipe(without.clone())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["nutrition"], without);
+
+    // Validated like the other values.
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/recipes",
+        Some(&token),
+        Some(recipe(serde_json::json!({
+            "kcal": 1.0, "fat": 1.0, "carbs": 1.0, "protein": 1.0, "saturatedFat": -1.0
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 // ─── Spelling of linked ingredients, auto-linking (Foodly-FE #607) ──────

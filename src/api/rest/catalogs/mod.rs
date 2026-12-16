@@ -121,6 +121,8 @@ struct IngredientRow {
     #[diesel(sql_type = Nullable<Double>)]
     fat_100g: Option<f64>,
     #[diesel(sql_type = Nullable<Double>)]
+    saturated_fat_100g: Option<f64>,
+    #[diesel(sql_type = Nullable<Double>)]
     carbs_100g: Option<f64>,
     #[diesel(sql_type = Nullable<Double>)]
     sugar_100g: Option<f64>,
@@ -157,6 +159,7 @@ async fn list_ingredients(
                 density_g_per_ml::float8 AS density_g_per_ml, \
                 piece_weight_g::float8 AS piece_weight_g, \
                 kcal_100g::float8 AS kcal_100g, fat_100g::float8 AS fat_100g, \
+                saturated_fat_100g::float8 AS saturated_fat_100g, \
                 carbs_100g::float8 AS carbs_100g, sugar_100g::float8 AS sugar_100g, \
                 protein_100g::float8 AS protein_100g, fiber_100g::float8 AS fiber_100g, \
                 salt_100g::float8 AS salt_100g, nutrition_source \
@@ -208,6 +211,7 @@ async fn list_ingredients(
             nutrition_per_100g: NutritionPer100g {
                 kcal: row.kcal_100g,
                 fat: row.fat_100g,
+                saturated_fat: row.saturated_fat_100g,
                 carbs: row.carbs_100g,
                 sugar: row.sugar_100g,
                 protein: row.protein_100g,

@@ -38,6 +38,7 @@ diesel::table! {
         nutrition_source -> Nullable<Text>,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        saturated_fat_100g -> Nullable<Numeric>,
     }
 }
 

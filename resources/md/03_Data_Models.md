@@ -66,7 +66,7 @@
 | `createdAt`      | `timestamp`       | Recipe creation date.                                                           |
 | `updatedAt`      | `timestamp`       | Last **content** update (not sharing/permission changes).                       |
 
-> **Nutrition.** `{ kcal, fat, carbs, protein, sugar?, fiber?, salt? }`, all numbers `>= 0` (grams, `kcal` in kcal),
+> **Nutrition.** `{ kcal, fat, carbs, protein, sugar?, saturatedFat?, fiber?, salt? }`, all numbers `>= 0` (grams, `kcal` in kcal),
 > stored as `recipes.nutrition JSONB`. On `PUT` a missing `nutrition` field keeps the stored value and `null` clears
 > it; on `POST` a missing field means none. Copies take it over.
 
@@ -125,7 +125,7 @@
 | `densityGPerMl`    | `number \| null`             | Grams per millilitre, for volume ↔ weight.                                                                                                                |
 | `pieceWeightG`     | `number \| null`             | Grams of one piece.                                                                                                                                       |
 | `unitWeights`      | `{ unit, grams }[]`          | Grams of one unit (e.g. `{ "unit": "stück", "grams": 80 }`). `unit` is normalized like the FE's `normalizeUnit`: trimmed, lowercase, trailing dot removed. |
-| `nutritionPer100g` | `NutritionPer100g \| null`   | `{ kcal, fat, carbs, sugar, protein, fiber, salt }`, each `number \| null` (fat … salt in grams). `null` when every value is unknown.                       |
+| `nutritionPer100g` | `NutritionPer100g \| null`   | `{ kcal, fat, saturatedFat, carbs, sugar, protein, fiber, salt }`, each `number \| null` (fat … salt in grams; `saturatedFat` is part of `fat`). `null` when every value is unknown.                       |
 | `nutritionSource`  | `string \| null`             | Where the nutrition values come from (e.g. "USDA FDC 170000").                                                                                            |
 
 `null` always means "unknown", never 0.
@@ -144,7 +144,7 @@
 
 - `ingredients`: the fields above as columns (`name_plural`, `weight_plural`, `category`, `density_g_per_ml NUMERIC(5,3)`,
   `piece_weight_g NUMERIC(7,1)`, `kcal_100g NUMERIC(6,1)`, `fat_100g` … `fiber_100g NUMERIC(5,1)`, `salt_100g NUMERIC(5,2)`,
-  `nutrition_source`, `created_at`, `updated_at`). Unique index on `lower(name)`; CHECKs on the category list, non-blank
+  `nutrition_source`, `created_at`, `updated_at`; `saturated_fat_100g NUMERIC(5,1)` from 024, at most `fat_100g`). Unique index on `lower(name)`; CHECKs on the category list, non-blank
   names, `weight_plural` only with a plural, positive density/weights and non-negative nutrition values.
 - `ingredient_aliases (id, ingredient_id → ingredients ON DELETE CASCADE, alias)`: unique index on `lower(alias)`. Triggers
   on both tables reject an alias that equals a name and a name that equals an alias (case-insensitive).
