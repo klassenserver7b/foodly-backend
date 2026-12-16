@@ -17,7 +17,7 @@ CATEGORIES = {
 }
 FIELDS = ['name', 'plural', 'weightPlural', 'category', 'aliases', 'densityGPerMl', 'pieceWeightG', 'unitWeights',
           'nutritionPer100g', 'nutritionSource']
-NUTRIENTS = ['kcal', 'fat', 'carbs', 'sugar', 'protein', 'fiber', 'salt']
+NUTRIENTS = ['kcal', 'fat', 'saturatedFat', 'carbs', 'sugar', 'protein', 'fiber', 'salt']
 
 path = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).with_name('ingredients.json'))
 data = json.loads(path.read_text(encoding='utf-8'))
@@ -93,6 +93,8 @@ for e in data:
                 err(name, f'{k}={v} out of range')
         if n['kcal'] is None:
             err(name, 'kcal must be known when nutrition is given')
+        if n['saturatedFat'] is not None and (n['fat'] is None or n['saturatedFat'] > n['fat']):
+            err(name, f"saturatedFat {n['saturatedFat']} must not exceed fat {n['fat']}")
         f_, c, s, pr, fi = (n[k] for k in ['fat', 'carbs', 'sugar', 'protein', 'fiber'])
         if None not in (f_, c, pr):
             total = f_ + c + pr + (fi or 0)

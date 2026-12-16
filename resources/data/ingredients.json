@@ -16,6 +16,7 @@
   "nutritionPer100g": {
    "kcal": 306.0,
    "fat": 0.3,
+   "saturatedFat": 0.06,
    "carbs": 73.18,
    "sugar": 2.97,
    "protein": 6.21,
@@ -43,6 +44,7 @@
   "nutritionPer100g": {
    "kcal": 51.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 23.9,
    "sugar": 0.0,
    "protein": 0.1,
@@ -65,6 +67,7 @@
   "nutritionPer100g": {
    "kcal": 322.0,
    "fat": 0.07,
+   "saturatedFat": 0.01,
    "carbs": 81.14,
    "sugar": 80.68,
    "protein": 0.34,
@@ -111,6 +114,7 @@
   "nutritionPer100g": {
    "kcal": 335.0,
    "fat": 0.1,
+   "saturatedFat": 0.07,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 85.6,
@@ -142,6 +146,7 @@
   "nutritionPer100g": {
    "kcal": 105.0,
    "fat": 1.9,
+   "saturatedFat": 0.24,
    "carbs": 10.0,
    "sugar": 0.0,
    "protein": 8.4,
@@ -170,6 +175,7 @@
   "nutritionPer100g": {
    "kcal": 335.0,
    "fat": 0.1,
+   "saturatedFat": 0.07,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 85.6,
@@ -192,6 +198,7 @@
   "nutritionPer100g": {
    "kcal": 475.0,
    "fat": 19.0,
+   "saturatedFat": 3.0,
    "carbs": 70.0,
    "sugar": 65.0,
    "protein": 5.5,
@@ -216,6 +223,7 @@
   "nutritionPer100g": {
    "kcal": 369.0,
    "fat": 21.0,
+   "saturatedFat": 13.0,
    "carbs": 10.0,
    "sugar": 0.5,
    "protein": 20.0,
@@ -239,6 +247,7 @@
   "nutritionPer100g": {
    "kcal": 545.0,
    "fat": 35.0,
+   "saturatedFat": 30.0,
    "carbs": 52.0,
    "sugar": 49.0,
    "protein": 3.5,
@@ -259,6 +268,7 @@
   "nutritionPer100g": {
    "kcal": 0.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -286,6 +296,7 @@
   "nutritionPer100g": {
    "kcal": 458.0,
    "fat": 27.74,
+   "saturatedFat": 2.63,
    "carbs": 43.01,
    "sugar": 36.25,
    "protein": 9.0,
@@ -309,6 +320,7 @@
   "nutritionPer100g": {
    "kcal": 0.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -332,6 +344,7 @@
   "nutritionPer100g": {
    "kcal": 545.0,
    "fat": 32.0,
+   "saturatedFat": 7.0,
    "carbs": 56.0,
    "sugar": 54.0,
    "protein": 6.0,
@@ -357,6 +370,7 @@
   "nutritionPer100g": {
    "kcal": 322.0,
    "fat": 0.07,
+   "saturatedFat": 0.01,
    "carbs": 81.14,
    "sugar": 80.68,
    "protein": 0.34,
@@ -402,6 +416,7 @@
   "nutritionPer100g": {
    "kcal": 380.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 94.0,
    "sugar": 30.0,
    "protein": 0.0,
@@ -426,6 +441,7 @@
   "nutritionPer100g": {
    "kcal": 165.0,
    "fat": 0.9,
+   "saturatedFat": 0.2,
    "carbs": 31.0,
    "sugar": 0.5,
    "protein": 4.5,
@@ -453,6 +469,7 @@
   "nutritionPer100g": {
    "kcal": 355.0,
    "fat": 2.6,
+   "saturatedFat": 1.5,
    "carbs": 74.0,
    "sugar": 0.5,
    "protein": 5.8,
@@ -476,6 +493,7 @@
   "nutritionPer100g": {
    "kcal": 546.0,
    "fat": 31.28,
+   "saturatedFat": 18.52,
    "carbs": 54.17,
    "sugar": 47.9,
    "protein": 4.88,
@@ -500,6 +518,7 @@
   "nutritionPer100g": {
    "kcal": 480.0,
    "fat": 30.0,
+   "saturatedFat": 17.75,
    "carbs": 58.0,
    "sugar": 54.5,
    "protein": 4.2,
@@ -525,6 +544,7 @@
   "nutritionPer100g": {
    "kcal": 340.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 83.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -552,6 +572,7 @@
   "nutritionPer100g": {
    "kcal": 325.0,
    "fat": 7.61,
+   "saturatedFat": 1.0,
    "carbs": 14.32,
    "sugar": 0.0,
    "protein": 40.44,
@@ -575,6 +596,7 @@
   "nutritionPer100g": {
    "kcal": 288.0,
    "fat": 0.06,
+   "saturatedFat": 0.01,
    "carbs": 12.65,
    "sugar": 12.65,
    "protein": 0.06,
@@ -602,6 +624,7 @@
   "nutritionPer100g": {
    "kcal": 345.0,
    "fat": 0.1,
+   "saturatedFat": 0.05,
    "carbs": 85.0,
    "sugar": 0.0,
    "protein": 0.4,
@@ -630,6 +653,7 @@
   "nutritionPer100g": {
    "kcal": 387.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 99.98,
    "sugar": 99.8,
    "protein": 0.0,
@@ -652,6 +676,7 @@
   "nutritionPer100g": {
    "kcal": 535.0,
    "fat": 29.66,
+   "saturatedFat": 18.51,
    "carbs": 56.0,
    "sugar": 51.5,
    "protein": 7.65,
@@ -679,6 +704,7 @@
   "nutritionPer100g": {
    "kcal": 535.0,
    "fat": 29.66,
+   "saturatedFat": 18.51,
    "carbs": 56.0,
    "sugar": 51.5,
    "protein": 7.65,
@@ -701,6 +727,7 @@
   "nutritionPer100g": {
    "kcal": 539.0,
    "fat": 32.09,
+   "saturatedFat": 19.41,
    "carbs": 59.04,
    "sugar": 59.0,
    "protein": 5.87,
@@ -726,6 +753,7 @@
   "nutritionPer100g": {
    "kcal": 539.0,
    "fat": 32.09,
+   "saturatedFat": 19.41,
    "carbs": 59.04,
    "sugar": 59.0,
    "protein": 5.87,
@@ -749,6 +777,7 @@
   "nutritionPer100g": {
    "kcal": 546.0,
    "fat": 31.28,
+   "saturatedFat": 18.52,
    "carbs": 54.17,
    "sugar": 47.9,
    "protein": 4.88,
@@ -778,6 +807,7 @@
   "nutritionPer100g": {
    "kcal": 546.0,
    "fat": 31.28,
+   "saturatedFat": 18.52,
    "carbs": 54.17,
    "sugar": 47.9,
    "protein": 4.88,
@@ -803,6 +833,7 @@
   "nutritionPer100g": {
    "kcal": 322.0,
    "fat": 0.07,
+   "saturatedFat": 0.01,
    "carbs": 81.14,
    "sugar": 80.68,
    "protein": 0.34,
@@ -843,6 +874,7 @@
   "nutritionPer100g": {
    "kcal": 400.0,
    "fat": 2.0,
+   "saturatedFat": 1.8,
    "carbs": 95.0,
    "sugar": 85.0,
    "protein": 0.5,
@@ -865,6 +897,7 @@
   "nutritionPer100g": {
    "kcal": 355.0,
    "fat": 1.5,
+   "saturatedFat": 0.3,
    "carbs": 78.0,
    "sugar": 0.5,
    "protein": 9.0,
@@ -885,6 +918,7 @@
   "nutritionPer100g": {
    "kcal": 272.0,
    "fat": 2.42,
+   "saturatedFat": 0.53,
    "carbs": 49.68,
    "sugar": 4.62,
    "protein": 10.75,
@@ -912,6 +946,7 @@
   "nutritionPer100g": {
    "kcal": 380.0,
    "fat": 23.0,
+   "saturatedFat": 11.0,
    "carbs": 36.0,
    "sugar": 1.0,
    "protein": 5.5,
@@ -937,6 +972,7 @@
   "nutritionPer100g": {
    "kcal": 293.0,
    "fat": 4.3,
+   "saturatedFat": 0.61,
    "carbs": 50.4,
    "sugar": 1.77,
    "protein": 9.9,
@@ -960,6 +996,7 @@
   "nutritionPer100g": {
    "kcal": 279.0,
    "fat": 3.91,
+   "saturatedFat": 0.84,
    "carbs": 48.32,
    "sugar": 7.28,
    "protein": 9.77,
@@ -987,6 +1024,7 @@
   "nutritionPer100g": {
    "kcal": 467.0,
    "fat": 18.8,
+   "saturatedFat": 11.05,
    "carbs": 68.1,
    "sugar": 20.24,
    "protein": 6.1,
@@ -1007,6 +1045,7 @@
   "nutritionPer100g": {
    "kcal": 259.0,
    "fat": 2.73,
+   "saturatedFat": 0.54,
    "carbs": 46.01,
    "sugar": 4.69,
    "protein": 9.49,
@@ -1034,6 +1073,7 @@
   "nutritionPer100g": {
    "kcal": 299.0,
    "fat": 6.0,
+   "saturatedFat": 1.47,
    "carbs": 50.7,
    "sugar": 0.18,
    "protein": 7.1,
@@ -1056,6 +1096,7 @@
   "nutritionPer100g": {
    "kcal": 275.0,
    "fat": 1.2,
+   "saturatedFat": 0.17,
    "carbs": 53.5,
    "sugar": 1.3,
    "protein": 9.1,
@@ -1081,6 +1122,7 @@
   "nutritionPer100g": {
    "kcal": 300.0,
    "fat": 6.0,
+   "saturatedFat": 0.8,
    "carbs": 52.0,
    "sugar": 2.0,
    "protein": 7.0,
@@ -1104,6 +1146,7 @@
   "nutritionPer100g": {
    "kcal": 290.0,
    "fat": 2.0,
+   "saturatedFat": 0.4,
    "carbs": 58.0,
    "sugar": 0.5,
    "protein": 8.5,
@@ -1127,6 +1170,7 @@
   "nutritionPer100g": {
    "kcal": 380.0,
    "fat": 3.0,
+   "saturatedFat": 0.7,
    "carbs": 72.0,
    "sugar": 3.0,
    "protein": 12.0,
@@ -1149,6 +1193,7 @@
   "nutritionPer100g": {
    "kcal": 370.0,
    "fat": 6.0,
+   "saturatedFat": 2.0,
    "carbs": 72.0,
    "sugar": 45.0,
    "protein": 5.0,
@@ -1174,6 +1219,7 @@
   "nutritionPer100g": {
    "kcal": 363.0,
    "fat": 9.1,
+   "saturatedFat": 3.02,
    "carbs": 58.7,
    "sugar": null,
    "protein": 10.6,
@@ -1203,6 +1249,7 @@
   "nutritionPer100g": {
    "kcal": 259.0,
    "fat": 3.3,
+   "saturatedFat": 0.63,
    "carbs": 42.5,
    "sugar": 3.85,
    "protein": 8.5,
@@ -1225,6 +1272,7 @@
   "nutritionPer100g": {
    "kcal": 291.0,
    "fat": 5.65,
+   "saturatedFat": 1.39,
    "carbs": 48.23,
    "sugar": 3.55,
    "protein": 9.62,
@@ -1249,6 +1297,7 @@
   "nutritionPer100g": {
    "kcal": 275.0,
    "fat": 1.2,
+   "saturatedFat": 0.17,
    "carbs": 53.5,
    "sugar": 1.3,
    "protein": 9.1,
@@ -1274,6 +1323,7 @@
   "nutritionPer100g": {
    "kcal": 270.0,
    "fat": 5.3,
+   "saturatedFat": 0.8,
    "carbs": 46.0,
    "sugar": 2.0,
    "protein": 7.0,
@@ -1294,6 +1344,7 @@
   "nutritionPer100g": {
    "kcal": 300.0,
    "fat": 5.0,
+   "saturatedFat": 0.7,
    "carbs": 55.0,
    "sugar": 1.0,
    "protein": 8.5,
@@ -1316,6 +1367,7 @@
   "nutritionPer100g": {
    "kcal": 476.0,
    "fat": 21.79,
+   "saturatedFat": 7.11,
    "carbs": 56.79,
    "sugar": 1.5,
    "protein": 6.41,
@@ -1348,6 +1400,7 @@
   "nutritionPer100g": {
    "kcal": 266.0,
    "fat": 3.33,
+   "saturatedFat": 0.7,
    "carbs": 46.72,
    "sugar": 5.67,
    "protein": 8.85,
@@ -1372,6 +1425,7 @@
   "nutritionPer100g": {
    "kcal": 290.0,
    "fat": 2.7,
+   "saturatedFat": 0.8,
    "carbs": 60.5,
    "sugar": 36.66,
    "protein": 5.4,
@@ -1397,6 +1451,7 @@
   "nutritionPer100g": {
    "kcal": 250.0,
    "fat": 3.1,
+   "saturatedFat": 0.44,
    "carbs": 41.0,
    "sugar": 0.53,
    "protein": 8.7,
@@ -1420,6 +1475,7 @@
   "nutritionPer100g": {
    "kcal": 290.0,
    "fat": 1.5,
+   "saturatedFat": 0.3,
    "carbs": 58.0,
    "sugar": 0.5,
    "protein": 9.5,
@@ -1447,6 +1503,7 @@
   "nutritionPer100g": {
    "kcal": 266.0,
    "fat": 3.33,
+   "saturatedFat": 0.7,
    "carbs": 46.72,
    "sugar": 5.67,
    "protein": 8.85,
@@ -1472,6 +1529,7 @@
   "nutritionPer100g": {
    "kcal": 306.0,
    "fat": 7.99,
+   "saturatedFat": 2.92,
    "carbs": 45.88,
    "sugar": 3.71,
    "protein": 8.2,
@@ -1496,6 +1554,7 @@
   "nutritionPer100g": {
    "kcal": 299.0,
    "fat": 6.0,
+   "saturatedFat": 1.47,
    "carbs": 50.7,
    "sugar": 0.18,
    "protein": 7.1,
@@ -1516,6 +1575,7 @@
   "nutritionPer100g": {
    "kcal": 426.0,
    "fat": 9.7,
+   "saturatedFat": 2.52,
    "carbs": 71.7,
    "sugar": 12.5,
    "protein": 10.1,
@@ -1538,6 +1598,7 @@
   "nutritionPer100g": {
    "kcal": 120.0,
    "fat": 5.5,
+   "saturatedFat": 1.3,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 19.0,
@@ -1558,6 +1619,7 @@
   "nutritionPer100g": {
    "kcal": 141.0,
    "fat": 6.18,
+   "saturatedFat": 1.38,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 19.94,
@@ -1584,6 +1646,7 @@
   "nutritionPer100g": {
    "kcal": 85.0,
    "fat": 0.51,
+   "saturatedFat": 0.1,
    "carbs": 0.0,
    "sugar": null,
    "protein": 20.1,
@@ -1608,6 +1671,7 @@
   "nutritionPer100g": {
    "kcal": 82.0,
    "fat": 0.67,
+   "saturatedFat": 0.13,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 17.81,
@@ -1633,6 +1697,7 @@
   "nutritionPer100g": {
    "kcal": 208.0,
    "fat": 13.42,
+   "saturatedFat": 3.05,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 20.42,
@@ -1655,6 +1720,7 @@
   "nutritionPer100g": {
    "kcal": 240.0,
    "fat": 19.0,
+   "saturatedFat": 4.5,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 16.0,
@@ -1675,6 +1741,7 @@
   "nutritionPer100g": {
    "kcal": 86.0,
    "fat": 2.24,
+   "saturatedFat": 0.42,
    "carbs": 3.69,
    "sugar": 0.0,
    "protein": 11.9,
@@ -1698,6 +1765,7 @@
   "nutritionPer100g": {
    "kcal": 80.0,
    "fat": 1.0,
+   "saturatedFat": 0.2,
    "carbs": 0.5,
    "sugar": 0.0,
    "protein": 17.5,
@@ -1718,6 +1786,7 @@
   "nutritionPer100g": {
    "kcal": 185.0,
    "fat": 12.0,
+   "saturatedFat": 2.5,
    "carbs": 4.5,
    "sugar": 4.0,
    "protein": 14.0,
@@ -1740,6 +1809,7 @@
   "nutritionPer100g": {
    "kcal": 79.0,
    "fat": 1.54,
+   "saturatedFat": 0.27,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 15.31,
@@ -1762,6 +1832,7 @@
   "nutritionPer100g": {
    "kcal": 140.0,
    "fat": 5.5,
+   "saturatedFat": 1.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 22.0,
@@ -1789,6 +1860,7 @@
   "nutritionPer100g": {
    "kcal": 185.0,
    "fat": 11.0,
+   "saturatedFat": 2.2,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 21.0,
@@ -1818,6 +1890,7 @@
   "nutritionPer100g": {
    "kcal": 210.0,
    "fat": 9.71,
+   "saturatedFat": 2.2,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 28.89,
@@ -1842,6 +1915,7 @@
   "nutritionPer100g": {
    "kcal": 92.0,
    "fat": 0.98,
+   "saturatedFat": 0.14,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 19.44,
@@ -1867,6 +1941,7 @@
   "nutritionPer100g": {
    "kcal": 95.0,
    "fat": 0.46,
+   "saturatedFat": 0.22,
    "carbs": 14.5,
    "sugar": 6.25,
    "protein": 7.62,
@@ -1895,6 +1970,7 @@
   "nutritionPer100g": {
    "kcal": 86.0,
    "fat": 0.96,
+   "saturatedFat": 0.21,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 19.44,
@@ -1917,6 +1993,7 @@
   "nutritionPer100g": {
    "kcal": 109.0,
    "fat": 0.49,
+   "saturatedFat": 0.17,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 24.4,
@@ -1942,6 +2019,7 @@
   "nutritionPer100g": {
    "kcal": 92.0,
    "fat": 1.38,
+   "saturatedFat": 0.36,
    "carbs": 3.08,
    "sugar": 0.0,
    "protein": 15.58,
@@ -1969,6 +2047,7 @@
   "nutritionPer100g": {
    "kcal": 195.0,
    "fat": 8.5,
+   "saturatedFat": 1.0,
    "carbs": 17.0,
    "sugar": 1.0,
    "protein": 12.5,
@@ -1991,6 +2070,7 @@
   "nutritionPer100g": {
    "kcal": 93.0,
    "fat": 1.22,
+   "saturatedFat": 0.25,
    "carbs": 0.0,
    "sugar": null,
    "protein": 19.14,
@@ -2013,6 +2093,7 @@
   "nutritionPer100g": {
    "kcal": 323.0,
    "fat": 27.8,
+   "saturatedFat": 9.93,
    "carbs": 2.98,
    "sugar": 2.98,
    "protein": 14.3,
@@ -2033,6 +2114,7 @@
   "nutritionPer100g": {
    "kcal": 420.0,
    "fat": 36.0,
+   "saturatedFat": 13.0,
    "carbs": 2.0,
    "sugar": 1.0,
    "protein": 22.0,
@@ -2053,6 +2135,7 @@
   "nutritionPer100g": {
    "kcal": 404.0,
    "fat": 39.34,
+   "saturatedFat": 13.22,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 11.49,
@@ -2073,6 +2156,7 @@
   "nutritionPer100g": {
    "kcal": 240.0,
    "fat": 19.0,
+   "saturatedFat": 6.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 18.0,
@@ -2093,6 +2177,7 @@
   "nutritionPer100g": {
    "kcal": 230.0,
    "fat": 17.0,
+   "saturatedFat": 5.5,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 18.0,
@@ -2121,6 +2206,7 @@
   "nutritionPer100g": {
    "kcal": 280.0,
    "fat": 25.0,
+   "saturatedFat": 9.5,
    "carbs": 0.5,
    "sugar": 0.5,
    "protein": 13.0,
@@ -2149,6 +2235,7 @@
   "nutritionPer100g": {
    "kcal": 393.0,
    "fat": 37.13,
+   "saturatedFat": 12.62,
    "carbs": 0.35,
    "sugar": 0.35,
    "protein": 13.66,
@@ -2169,6 +2256,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 33.62,
+   "saturatedFat": 9.78,
    "carbs": 0.0,
    "sugar": null,
    "protein": 15.86,
@@ -2189,6 +2277,7 @@
   "nutritionPer100g": {
    "kcal": 300.0,
    "fat": 24.0,
+   "saturatedFat": 7.5,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 18.0,
@@ -2215,6 +2304,7 @@
   "nutritionPer100g": {
    "kcal": 250.0,
    "fat": 20.0,
+   "saturatedFat": 8.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 18.0,
@@ -2239,6 +2329,7 @@
   "nutritionPer100g": {
    "kcal": 215.0,
    "fat": 15.06,
+   "saturatedFat": 4.31,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 18.6,
@@ -2266,6 +2357,7 @@
   "nutritionPer100g": {
    "kcal": 120.0,
    "fat": 2.62,
+   "saturatedFat": 0.56,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 22.5,
@@ -2288,6 +2380,7 @@
   "nutritionPer100g": {
    "kcal": 191.0,
    "fat": 12.85,
+   "saturatedFat": 3.54,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 17.52,
@@ -2312,6 +2405,7 @@
   "nutritionPer100g": {
    "kcal": 214.0,
    "fat": 15.95,
+   "saturatedFat": 4.37,
    "carbs": 0.17,
    "sugar": 0.0,
    "protein": 16.37,
@@ -2332,6 +2426,7 @@
   "nutritionPer100g": {
    "kcal": 107.0,
    "fat": 2.07,
+   "saturatedFat": 0.81,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 22.07,
@@ -2354,6 +2449,7 @@
   "nutritionPer100g": {
    "kcal": 110.0,
    "fat": 2.62,
+   "saturatedFat": 0.9,
    "carbs": 1.34,
    "sugar": 0.9,
    "protein": 20.31,
@@ -2382,6 +2478,7 @@
   "nutritionPer100g": {
    "kcal": 110.0,
    "fat": 3.0,
+   "saturatedFat": 1.0,
    "carbs": 1.0,
    "sugar": 1.0,
    "protein": 20.0,
@@ -2404,6 +2501,7 @@
   "nutritionPer100g": {
    "kcal": 282.0,
    "fat": 23.41,
+   "saturatedFat": 10.19,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 16.56,
@@ -2424,6 +2522,7 @@
   "nutritionPer100g": {
    "kcal": 206.0,
    "fat": 14.52,
+   "saturatedFat": 5.9,
    "carbs": 0.13,
    "sugar": 0.0,
    "protein": 18.64,
@@ -2446,6 +2545,7 @@
   "nutritionPer100g": {
    "kcal": 240.0,
    "fat": 18.52,
+   "saturatedFat": 7.23,
    "carbs": 0.13,
    "sugar": 0.0,
    "protein": 18.12,
@@ -2466,6 +2566,7 @@
   "nutritionPer100g": {
    "kcal": 272.0,
    "fat": 22.89,
+   "saturatedFat": 9.86,
    "carbs": 0.24,
    "sugar": 0.0,
    "protein": 16.16,
@@ -2490,6 +2591,7 @@
   "nutritionPer100g": {
    "kcal": 340.0,
    "fat": 30.0,
+   "saturatedFat": 11.5,
    "carbs": 1.0,
    "sugar": 0.5,
    "protein": 17.0,
@@ -2513,6 +2615,7 @@
   "nutritionPer100g": {
    "kcal": 323.0,
    "fat": 27.8,
+   "saturatedFat": 9.93,
    "carbs": 2.98,
    "sugar": 2.98,
    "protein": 14.3,
@@ -2533,6 +2636,7 @@
   "nutritionPer100g": {
    "kcal": 350.0,
    "fat": 31.0,
+   "saturatedFat": 11.0,
    "carbs": 0.5,
    "sugar": 0.5,
    "protein": 17.0,
@@ -2562,6 +2666,7 @@
   "nutritionPer100g": {
    "kcal": 260.0,
    "fat": 18.0,
+   "saturatedFat": 6.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 25.0,
@@ -2587,6 +2692,7 @@
   "nutritionPer100g": {
    "kcal": 114.0,
    "fat": 2.33,
+   "saturatedFat": 0.34,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 23.34,
@@ -2610,6 +2716,7 @@
   "nutritionPer100g": {
    "kcal": 159.0,
    "fat": 8.22,
+   "saturatedFat": 3.02,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 21.29,
@@ -2632,6 +2739,7 @@
   "nutritionPer100g": {
    "kcal": 146.0,
    "fat": 6.88,
+   "saturatedFat": 2.79,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 21.04,
@@ -2654,6 +2762,7 @@
   "nutritionPer100g": {
    "kcal": 128.0,
    "fat": 4.48,
+   "saturatedFat": 1.86,
    "carbs": 0.16,
    "sugar": 0.0,
    "protein": 21.75,
@@ -2676,6 +2785,7 @@
   "nutritionPer100g": {
    "kcal": 215.0,
    "fat": 15.0,
+   "saturatedFat": 5.71,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 18.59,
@@ -2698,6 +2808,7 @@
   "nutritionPer100g": {
    "kcal": 129.0,
    "fat": 4.4,
+   "saturatedFat": 1.77,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 22.24,
@@ -2723,6 +2834,7 @@
   "nutritionPer100g": {
    "kcal": 145.0,
    "fat": 6.5,
+   "saturatedFat": 2.2,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 21.65,
@@ -2752,6 +2864,7 @@
   "nutritionPer100g": {
    "kcal": 230.0,
    "fat": 14.0,
+   "saturatedFat": 5.0,
    "carbs": 0.5,
    "sugar": 0.5,
    "protein": 26.0,
@@ -2772,6 +2885,7 @@
   "nutritionPer100g": {
    "kcal": 199.0,
    "fat": 13.17,
+   "saturatedFat": 5.84,
    "carbs": 0.11,
    "sugar": 0.0,
    "protein": 19.9,
@@ -2797,6 +2911,7 @@
   "nutritionPer100g": {
    "kcal": 407.0,
    "fat": 33.72,
+   "saturatedFat": 11.89,
    "carbs": 1.6,
    "sugar": null,
    "protein": 22.58,
@@ -2819,6 +2934,7 @@
   "nutritionPer100g": {
    "kcal": 210.0,
    "fat": 13.0,
+   "saturatedFat": 4.8,
    "carbs": 0.5,
    "sugar": 0.5,
    "protein": 22.0,
@@ -2842,6 +2958,7 @@
   "nutritionPer100g": {
    "kcal": 270.0,
    "fat": 23.0,
+   "saturatedFat": 8.5,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 16.0,
@@ -2864,6 +2981,7 @@
   "nutritionPer100g": {
    "kcal": 120.0,
    "fat": 3.53,
+   "saturatedFat": 1.18,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 20.65,
@@ -2884,6 +3002,7 @@
   "nutritionPer100g": {
    "kcal": 148.0,
    "fat": 7.14,
+   "saturatedFat": 2.47,
    "carbs": 0.0,
    "sugar": null,
    "protein": 19.55,
@@ -2908,6 +3027,7 @@
   "nutritionPer100g": {
    "kcal": 263.0,
    "fat": 21.19,
+   "saturatedFat": 7.87,
    "carbs": 0.0,
    "sugar": null,
    "protein": 16.88,
@@ -2930,6 +3050,7 @@
   "nutritionPer100g": {
    "kcal": 170.0,
    "fat": 9.03,
+   "saturatedFat": 2.99,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 20.71,
@@ -2955,6 +3076,7 @@
   "nutritionPer100g": {
    "kcal": 186.0,
    "fat": 12.36,
+   "saturatedFat": 4.35,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 17.42,
@@ -2978,6 +3100,7 @@
   "nutritionPer100g": {
    "kcal": 120.0,
    "fat": 2.93,
+   "saturatedFat": 0.95,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 21.81,
@@ -3000,6 +3123,7 @@
   "nutritionPer100g": {
    "kcal": 236.0,
    "fat": 17.99,
+   "saturatedFat": 6.24,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 17.18,
@@ -3028,6 +3152,7 @@
   "nutritionPer100g": {
    "kcal": 241.0,
    "fat": 13.0,
+   "saturatedFat": 4.5,
    "carbs": 0.5,
    "sugar": 0.5,
    "protein": 31.0,
@@ -3051,6 +3176,7 @@
   "nutritionPer100g": {
    "kcal": 277.0,
    "fat": 23.4,
+   "saturatedFat": 7.53,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 15.47,
@@ -3077,6 +3203,7 @@
   "nutritionPer100g": {
    "kcal": 393.0,
    "fat": 37.13,
+   "saturatedFat": 12.62,
    "carbs": 0.35,
    "sugar": 0.35,
    "protein": 13.66,
@@ -3100,6 +3227,7 @@
   "nutritionPer100g": {
    "kcal": 393.0,
    "fat": 37.13,
+   "saturatedFat": 12.62,
    "carbs": 0.35,
    "sugar": 0.35,
    "protein": 13.66,
@@ -3123,6 +3251,7 @@
   "nutritionPer100g": {
    "kcal": 147.0,
    "fat": 7.2,
+   "saturatedFat": 2.71,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 20.61,
@@ -3145,6 +3274,7 @@
   "nutritionPer100g": {
    "kcal": 258.0,
    "fat": 20.33,
+   "saturatedFat": 5.71,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 17.55,
@@ -3181,6 +3311,7 @@
   "nutritionPer100g": {
    "kcal": 145.0,
    "fat": 6.5,
+   "saturatedFat": 2.2,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 21.65,
@@ -3205,6 +3336,7 @@
   "nutritionPer100g": {
    "kcal": 269.0,
    "fat": 23.68,
+   "saturatedFat": 8.72,
    "carbs": 0.18,
    "sugar": 0.0,
    "protein": 12.81,
@@ -3229,6 +3361,7 @@
   "nutritionPer100g": {
    "kcal": 120.0,
    "fat": 2.42,
+   "saturatedFat": 0.95,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 22.96,
@@ -3253,6 +3386,7 @@
   "nutritionPer100g": {
    "kcal": 120.0,
    "fat": 2.42,
+   "saturatedFat": 0.95,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 22.96,
@@ -3276,6 +3410,7 @@
   "nutritionPer100g": {
    "kcal": 30.0,
    "fat": 0.2,
+   "saturatedFat": 0.05,
    "carbs": 3.0,
    "sugar": 0.8,
    "protein": 1.8,
@@ -3298,6 +3433,7 @@
   "nutritionPer100g": {
    "kcal": 25.0,
    "fat": 0.18,
+   "saturatedFat": 0.03,
    "carbs": 3.53,
    "sugar": 3.53,
    "protein": 0.98,
@@ -3320,6 +3456,7 @@
   "nutritionPer100g": {
    "kcal": 33.0,
    "fat": 0.41,
+   "saturatedFat": 0.06,
    "carbs": 3.79,
    "sugar": 1.11,
    "protein": 3.31,
@@ -3340,6 +3477,7 @@
   "nutritionPer100g": {
    "kcal": 167.0,
    "fat": 15.41,
+   "saturatedFat": 2.13,
    "carbs": 1.84,
    "sugar": 0.3,
    "protein": 1.96,
@@ -3368,6 +3506,7 @@
   "nutritionPer100g": {
    "kcal": 23.0,
    "fat": 0.39,
+   "saturatedFat": 0.06,
    "carbs": 1.43,
    "sugar": 0.42,
    "protein": 2.86,
@@ -3390,6 +3529,7 @@
   "nutritionPer100g": {
    "kcal": 19.0,
    "fat": 0.4,
+   "saturatedFat": 0.09,
    "carbs": 1.89,
    "sugar": 1.89,
    "protein": 1.72,
@@ -3421,6 +3561,7 @@
   "nutritionPer100g": {
    "kcal": 15.0,
    "fat": 0.15,
+   "saturatedFat": 0.02,
    "carbs": 1.57,
    "sugar": 0.78,
    "protein": 1.36,
@@ -3448,6 +3589,7 @@
   "nutritionPer100g": {
    "kcal": 25.0,
    "fat": 0.28,
+   "saturatedFat": 0.13,
    "carbs": 2.97,
    "sugar": 1.91,
    "protein": 1.92,
@@ -3475,6 +3617,7 @@
   "nutritionPer100g": {
    "kcal": 34.0,
    "fat": 0.37,
+   "saturatedFat": 0.11,
    "carbs": 4.04,
    "sugar": 1.7,
    "protein": 2.82,
@@ -3498,6 +3641,7 @@
   "nutritionPer100g": {
    "kcal": 45.0,
    "fat": 0.1,
+   "saturatedFat": 0.02,
    "carbs": 9.69,
    "sugar": 2.2,
    "protein": 1.0,
@@ -3523,6 +3667,7 @@
   "nutritionPer100g": {
    "kcal": 22.0,
    "fat": 0.34,
+   "saturatedFat": 0.05,
    "carbs": 2.26,
    "sugar": 1.98,
    "protein": 3.09,
@@ -3543,6 +3688,7 @@
   "nutritionPer100g": {
    "kcal": 17.0,
    "fat": 0.1,
+   "saturatedFat": 0.02,
    "carbs": 0.9,
    "sugar": null,
    "protein": 0.9,
@@ -3569,6 +3715,7 @@
   "nutritionPer100g": {
    "kcal": 40.0,
    "fat": 0.44,
+   "saturatedFat": 0.04,
    "carbs": 7.31,
    "sugar": 5.3,
    "protein": 1.87,
@@ -3594,6 +3741,7 @@
   "nutritionPer100g": {
    "kcal": 16.0,
    "fat": 0.2,
+   "saturatedFat": 0.04,
    "carbs": 2.03,
    "sugar": 1.41,
    "protein": 1.2,
@@ -3614,6 +3762,7 @@
   "nutritionPer100g": {
    "kcal": 28.0,
    "fat": 0.1,
+   "saturatedFat": 0.0,
    "carbs": 5.0,
    "sugar": 5.0,
    "protein": 0.6,
@@ -3636,6 +3785,7 @@
   "nutritionPer100g": {
    "kcal": 15.0,
    "fat": 0.11,
+   "saturatedFat": 0.04,
    "carbs": 3.13,
    "sugar": 1.67,
    "protein": 0.65,
@@ -3663,6 +3813,7 @@
   "nutritionPer100g": {
    "kcal": 14.0,
    "fat": 0.14,
+   "saturatedFat": 0.02,
    "carbs": 1.97,
    "sugar": 1.97,
    "protein": 0.9,
@@ -3693,6 +3844,7 @@
   "nutritionPer100g": {
    "kcal": 21.0,
    "fat": 0.4,
+   "saturatedFat": 0.05,
    "carbs": 3.6,
    "sugar": null,
    "protein": 2.0,
@@ -3720,6 +3872,7 @@
   "nutritionPer100g": {
    "kcal": 31.0,
    "fat": 0.2,
+   "saturatedFat": 0.09,
    "carbs": 4.2,
    "sugar": 3.93,
    "protein": 1.24,
@@ -3749,6 +3902,7 @@
   "nutritionPer100g": {
    "kcal": 32.0,
    "fat": 0.19,
+   "saturatedFat": 0.03,
    "carbs": 4.74,
    "sugar": 2.33,
    "protein": 1.83,
@@ -3787,6 +3941,7 @@
   "nutritionPer100g": {
    "kcal": 28.0,
    "fat": 0.3,
+   "saturatedFat": 0.05,
    "carbs": 4.5,
    "sugar": 4.0,
    "protein": 1.0,
@@ -3816,6 +3971,7 @@
   "nutritionPer100g": {
    "kcal": 16.0,
    "fat": 0.25,
+   "saturatedFat": 0.03,
    "carbs": 2.55,
    "sugar": 2.55,
    "protein": 0.79,
@@ -3841,6 +3997,7 @@
   "nutritionPer100g": {
    "kcal": 280.0,
    "fat": 3.0,
+   "saturatedFat": 0.5,
    "carbs": 18.0,
    "sugar": 5.0,
    "protein": 30.0,
@@ -3865,6 +4022,7 @@
   "nutritionPer100g": {
    "kcal": 213.0,
    "fat": 14.08,
+   "saturatedFat": 1.89,
    "carbs": 17.53,
    "sugar": null,
    "protein": 5.06,
@@ -3887,6 +4045,7 @@
   "nutritionPer100g": {
    "kcal": 258.0,
    "fat": 2.97,
+   "saturatedFat": 0.43,
    "carbs": 43.46,
    "sugar": 37.59,
    "protein": 14.11,
@@ -3911,6 +4070,7 @@
   "nutritionPer100g": {
    "kcal": 25.0,
    "fat": 0.1,
+   "saturatedFat": 0.0,
    "carbs": 4.5,
    "sugar": 4.0,
    "protein": 0.5,
@@ -3942,6 +4102,7 @@
   "nutritionPer100g": {
    "kcal": 31.0,
    "fat": 0.22,
+   "saturatedFat": 0.05,
    "carbs": 4.27,
    "sugar": 3.26,
    "protein": 1.83,
@@ -3973,6 +4134,7 @@
   "nutritionPer100g": {
    "kcal": 20.0,
    "fat": 0.12,
+   "saturatedFat": 0.04,
    "carbs": 1.88,
    "sugar": 1.88,
    "protein": 2.2,
@@ -3993,6 +4155,7 @@
   "nutritionPer100g": {
    "kcal": 35.0,
    "fat": 1.49,
+   "saturatedFat": 0.18,
    "carbs": 0.99,
    "sugar": 0.99,
    "protein": 2.92,
@@ -4017,6 +4180,7 @@
   "nutritionPer100g": {
    "kcal": 15.0,
    "fat": 0.11,
+   "saturatedFat": 0.04,
    "carbs": 3.13,
    "sugar": 1.67,
    "protein": 0.65,
@@ -4040,6 +4204,7 @@
   "nutritionPer100g": {
    "kcal": 34.0,
    "fat": 0.13,
+   "saturatedFat": 0.03,
    "carbs": 7.09,
    "sugar": 2.2,
    "protein": 0.95,
@@ -4068,6 +4233,7 @@
   "nutritionPer100g": {
    "kcal": 80.0,
    "fat": 0.75,
+   "saturatedFat": 0.2,
    "carbs": 15.77,
    "sugar": 1.7,
    "protein": 1.82,
@@ -4088,6 +4254,7 @@
   "nutritionPer100g": {
    "kcal": 29.0,
    "fat": 0.37,
+   "saturatedFat": 0.09,
    "carbs": 4.12,
    "sugar": 4.12,
    "protein": 0.91,
@@ -4110,6 +4277,7 @@
   "nutritionPer100g": {
    "kcal": 27.0,
    "fat": 0.94,
+   "saturatedFat": 0.1,
    "carbs": 2.14,
    "sugar": 2.14,
    "protein": 0.92,
@@ -4130,6 +4298,7 @@
   "nutritionPer100g": {
    "kcal": 23.0,
    "fat": 0.86,
+   "saturatedFat": 0.23,
    "carbs": 1.69,
    "sugar": 0.41,
    "protein": 2.36,
@@ -4156,6 +4325,7 @@
   "nutritionPer100g": {
    "kcal": 41.0,
    "fat": 0.24,
+   "saturatedFat": 0.03,
    "carbs": 6.78,
    "sugar": 4.74,
    "protein": 0.93,
@@ -4183,6 +4353,7 @@
   "nutritionPer100g": {
    "kcal": 77.0,
    "fat": 0.09,
+   "saturatedFat": 0.03,
    "carbs": 15.39,
    "sugar": 0.82,
    "protein": 2.05,
@@ -4203,6 +4374,7 @@
   "nutritionPer100g": {
    "kcal": 15.0,
    "fat": 0.5,
+   "saturatedFat": 0.07,
    "carbs": 1.06,
    "sugar": 1.06,
    "protein": 1.1,
@@ -4228,6 +4400,7 @@
   "nutritionPer100g": {
    "kcal": 18.0,
    "fat": 0.2,
+   "saturatedFat": 0.03,
    "carbs": 2.69,
    "sugar": 2.63,
    "protein": 0.88,
@@ -4260,6 +4433,7 @@
   "nutritionPer100g": {
    "kcal": 149.0,
    "fat": 0.5,
+   "saturatedFat": 0.09,
    "carbs": 30.96,
    "sugar": 1.0,
    "protein": 6.36,
@@ -4287,6 +4461,7 @@
   "nutritionPer100g": {
    "kcal": 42.0,
    "fat": 0.3,
+   "saturatedFat": 0.08,
    "carbs": 7.4,
    "sugar": 1.6,
    "protein": 1.5,
@@ -4312,6 +4487,7 @@
   "nutritionPer100g": {
    "kcal": 27.0,
    "fat": 0.1,
+   "saturatedFat": 0.01,
    "carbs": 2.6,
    "sugar": 2.6,
    "protein": 1.7,
@@ -4339,6 +4515,7 @@
   "nutritionPer100g": {
    "kcal": 13.0,
    "fat": 0.22,
+   "saturatedFat": 0.03,
    "carbs": 1.13,
    "sugar": 0.94,
    "protein": 1.35,
@@ -4359,6 +4536,7 @@
   "nutritionPer100g": {
    "kcal": 33.0,
    "fat": 0.41,
+   "saturatedFat": 0.06,
    "carbs": 3.79,
    "sugar": 1.11,
    "protein": 3.31,
@@ -4382,6 +4560,7 @@
   "nutritionPer100g": {
    "kcal": 26.0,
    "fat": 0.1,
+   "saturatedFat": 0.05,
    "carbs": 6.0,
    "sugar": 2.76,
    "protein": 1.0,
@@ -4409,6 +4588,7 @@
   "nutritionPer100g": {
    "kcal": 61.0,
    "fat": 0.3,
+   "saturatedFat": 0.04,
    "carbs": 12.35,
    "sugar": 3.9,
    "protein": 1.5,
@@ -4439,6 +4619,7 @@
   "nutritionPer100g": {
    "kcal": 67.0,
    "fat": 1.22,
+   "saturatedFat": 0.24,
    "carbs": 12.34,
    "sugar": 4.44,
    "protein": 2.29,
@@ -4459,6 +4640,7 @@
   "nutritionPer100g": {
    "kcal": 86.0,
    "fat": 1.35,
+   "saturatedFat": 0.33,
    "carbs": 16.7,
    "sugar": 6.26,
    "protein": 3.27,
@@ -4479,6 +4661,7 @@
   "nutritionPer100g": {
    "kcal": 19.0,
    "fat": 0.2,
+   "saturatedFat": 0.03,
    "carbs": 2.14,
    "sugar": 1.1,
    "protein": 1.8,
@@ -4502,6 +4685,7 @@
   "nutritionPer100g": {
    "kcal": 66.0,
    "fat": 0.3,
+   "saturatedFat": 0.05,
    "carbs": 11.7,
    "sugar": 7.0,
    "protein": 2.8,
@@ -4527,6 +4711,7 @@
   "nutritionPer100g": {
    "kcal": 284.0,
    "fat": 0.73,
+   "saturatedFat": 0.15,
    "carbs": 2.91,
    "sugar": null,
    "protein": 9.25,
@@ -4551,6 +4736,7 @@
   "nutritionPer100g": {
    "kcal": 145.0,
    "fat": 15.32,
+   "saturatedFat": 2.03,
    "carbs": 0.54,
    "sugar": 0.54,
    "protein": 1.03,
@@ -4574,6 +4760,7 @@
   "nutritionPer100g": {
    "kcal": 13.0,
    "fat": 0.2,
+   "saturatedFat": 0.03,
    "carbs": 1.18,
    "sugar": 1.18,
    "protein": 1.5,
@@ -4600,6 +4787,7 @@
   "nutritionPer100g": {
    "kcal": 26.0,
    "fat": 0.3,
+   "saturatedFat": 0.06,
    "carbs": 4.2,
    "sugar": 4.2,
    "protein": 0.99,
@@ -4629,6 +4817,7 @@
   "nutritionPer100g": {
    "kcal": 38.0,
    "fat": 0.21,
+   "saturatedFat": 0.03,
    "carbs": 7.08,
    "sugar": 4.83,
    "protein": 1.65,
@@ -4649,6 +4838,7 @@
   "nutritionPer100g": {
    "kcal": 75.0,
    "fat": 0.3,
+   "saturatedFat": 0.05,
    "carbs": 13.09,
    "sugar": 4.8,
    "protein": 1.2,
@@ -4669,6 +4859,7 @@
   "nutritionPer100g": {
    "kcal": 40.0,
    "fat": 0.5,
+   "saturatedFat": 0.1,
    "carbs": 5.8,
    "sugar": 2.5,
    "protein": 2.9,
@@ -4691,6 +4882,7 @@
   "nutritionPer100g": {
    "kcal": 32.0,
    "fat": 0.53,
+   "saturatedFat": 0.05,
    "carbs": 3.06,
    "sugar": 1.16,
    "protein": 1.49,
@@ -4716,6 +4908,7 @@
   "nutritionPer100g": {
    "kcal": 23.0,
    "fat": 0.25,
+   "saturatedFat": 0.06,
    "carbs": 3.58,
    "sugar": 0.6,
    "protein": 1.43,
@@ -4741,6 +4934,7 @@
   "nutritionPer100g": {
    "kcal": 16.0,
    "fat": 0.1,
+   "saturatedFat": 0.03,
    "carbs": 1.86,
    "sugar": 1.86,
    "protein": 0.68,
@@ -4761,6 +4955,7 @@
   "nutritionPer100g": {
    "kcal": 18.0,
    "fat": 0.1,
+   "saturatedFat": 0.03,
    "carbs": 2.5,
    "sugar": 2.5,
    "protein": 0.6,
@@ -4790,6 +4985,7 @@
   "nutritionPer100g": {
    "kcal": 17.0,
    "fat": 0.3,
+   "saturatedFat": 0.04,
    "carbs": 1.19,
    "sugar": 1.19,
    "protein": 1.23,
@@ -4812,6 +5008,7 @@
   "nutritionPer100g": {
    "kcal": 43.0,
    "fat": 0.3,
+   "saturatedFat": 0.06,
    "carbs": 5.15,
    "sugar": 2.2,
    "protein": 3.38,
@@ -4842,6 +5039,7 @@
   "nutritionPer100g": {
    "kcal": 43.0,
    "fat": 0.17,
+   "saturatedFat": 0.03,
    "carbs": 6.76,
    "sugar": 6.76,
    "protein": 1.61,
@@ -4864,6 +5062,7 @@
   "nutritionPer100g": {
    "kcal": 38.0,
    "fat": 0.1,
+   "saturatedFat": 0.0,
    "carbs": 8.0,
    "sugar": 7.5,
    "protein": 1.0,
@@ -4884,6 +5083,7 @@
   "nutritionPer100g": {
    "kcal": 40.0,
    "fat": 0.1,
+   "saturatedFat": 0.04,
    "carbs": 7.64,
    "sugar": 4.24,
    "protein": 1.1,
@@ -4912,6 +5112,7 @@
   "nutritionPer100g": {
    "kcal": 31.0,
    "fat": 0.16,
+   "saturatedFat": 0.02,
    "carbs": 5.27,
    "sugar": 3.83,
    "protein": 1.43,
@@ -4940,6 +5141,7 @@
   "nutritionPer100g": {
    "kcal": 55.0,
    "fat": 0.2,
+   "saturatedFat": 0.05,
    "carbs": 11.0,
    "sugar": 9.5,
    "protein": 1.1,
@@ -4967,6 +5169,7 @@
   "nutritionPer100g": {
    "kcal": 25.0,
    "fat": 0.66,
+   "saturatedFat": 0.09,
    "carbs": 2.05,
    "sugar": 2.05,
    "protein": 2.58,
@@ -4987,6 +5190,7 @@
   "nutritionPer100g": {
    "kcal": 19.0,
    "fat": 0.14,
+   "saturatedFat": 0.03,
    "carbs": 1.78,
    "sugar": 1.78,
    "protein": 0.91,
@@ -5007,6 +5211,7 @@
   "nutritionPer100g": {
    "kcal": 72.0,
    "fat": 0.1,
+   "saturatedFat": 0.02,
    "carbs": 13.6,
    "sugar": 7.87,
    "protein": 2.5,
@@ -5029,6 +5234,7 @@
   "nutritionPer100g": {
    "kcal": 34.0,
    "fat": 0.49,
+   "saturatedFat": 0.1,
    "carbs": 4.29,
    "sugar": 2.38,
    "protein": 2.24,
@@ -5052,6 +5258,7 @@
   "nutritionPer100g": {
    "kcal": 296.0,
    "fat": 0.99,
+   "saturatedFat": 0.23,
    "carbs": 63.87,
    "sugar": 2.21,
    "protein": 9.58,
@@ -5075,6 +5282,7 @@
   "nutritionPer100g": {
    "kcal": 30.0,
    "fat": 0.1,
+   "saturatedFat": 0.0,
    "carbs": 6.0,
    "sugar": 5.0,
    "protein": 0.9,
@@ -5099,6 +5307,7 @@
   "nutritionPer100g": {
    "kcal": 30.0,
    "fat": 0.18,
+   "saturatedFat": 0.05,
    "carbs": 4.14,
    "sugar": 4.13,
    "protein": 3.04,
@@ -5127,6 +5336,7 @@
   "nutritionPer100g": {
    "kcal": 20.0,
    "fat": 0.12,
+   "saturatedFat": 0.04,
    "carbs": 1.88,
    "sugar": 1.88,
    "protein": 2.2,
@@ -5147,6 +5357,7 @@
   "nutritionPer100g": {
    "kcal": 19.0,
    "fat": 0.65,
+   "saturatedFat": 0.15,
    "carbs": 1.06,
    "sugar": 1.06,
    "protein": 2.14,
@@ -5170,6 +5381,7 @@
   "nutritionPer100g": {
    "kcal": 23.0,
    "fat": 0.39,
+   "saturatedFat": 0.06,
    "carbs": 1.43,
    "sugar": 0.42,
    "protein": 2.86,
@@ -5195,6 +5407,7 @@
   "nutritionPer100g": {
    "kcal": 24.0,
    "fat": 0.18,
+   "saturatedFat": 0.02,
    "carbs": 3.07,
    "sugar": null,
    "protein": 1.21,
@@ -5215,6 +5428,7 @@
   "nutritionPer100g": {
    "kcal": 26.0,
    "fat": 0.3,
+   "saturatedFat": 0.06,
    "carbs": 4.2,
    "sugar": 4.2,
    "protein": 0.99,
@@ -5243,6 +5457,7 @@
   "nutritionPer100g": {
    "kcal": 14.0,
    "fat": 0.17,
+   "saturatedFat": 0.04,
    "carbs": 1.37,
    "sugar": 1.34,
    "protein": 0.69,
@@ -5263,6 +5478,7 @@
   "nutritionPer100g": {
    "kcal": 30.0,
    "fat": 0.4,
+   "saturatedFat": 0.1,
    "carbs": 1.0,
    "sugar": 0.5,
    "protein": 3.6,
@@ -5294,6 +5510,7 @@
   "nutritionPer100g": {
    "kcal": 16.0,
    "fat": 0.25,
+   "saturatedFat": 0.03,
    "carbs": 2.55,
    "sugar": 2.55,
    "protein": 0.79,
@@ -5322,6 +5539,7 @@
   "nutritionPer100g": {
    "kcal": 30.0,
    "fat": 0.3,
+   "saturatedFat": 0.05,
    "carbs": 5.0,
    "sugar": 3.5,
    "protein": 1.3,
@@ -5345,6 +5563,7 @@
   "nutritionPer100g": {
    "kcal": 40.0,
    "fat": 0.1,
+   "saturatedFat": 0.0,
    "carbs": 9.0,
    "sugar": 8.0,
    "protein": 0.3,
@@ -5367,6 +5586,7 @@
   "nutritionPer100g": {
    "kcal": 86.0,
    "fat": 0.05,
+   "saturatedFat": 0.02,
    "carbs": 17.12,
    "sugar": 4.18,
    "protein": 1.57,
@@ -5391,6 +5611,7 @@
   "nutritionPer100g": {
    "kcal": 77.0,
    "fat": 0.4,
+   "saturatedFat": 0.07,
    "carbs": 9.12,
    "sugar": 5.0,
    "protein": 5.22,
@@ -5413,6 +5634,7 @@
   "nutritionPer100g": {
    "kcal": 55.0,
    "fat": 3.2,
+   "saturatedFat": 1.9,
    "carbs": 3.0,
    "sugar": 1.5,
    "protein": 2.8,
@@ -5436,6 +5658,7 @@
   "nutritionPer100g": {
    "kcal": 29.0,
    "fat": 0.57,
+   "saturatedFat": 0.04,
    "carbs": 1.31,
    "sugar": 0.65,
    "protein": 3.63,
@@ -5462,6 +5685,7 @@
   "nutritionPer100g": {
    "kcal": 18.0,
    "fat": 0.2,
+   "saturatedFat": 0.03,
    "carbs": 2.69,
    "sugar": 2.63,
    "protein": 0.88,
@@ -5487,6 +5711,7 @@
   "nutritionPer100g": {
    "kcal": 82.0,
    "fat": 0.47,
+   "saturatedFat": 0.1,
    "carbs": 14.81,
    "sugar": 12.18,
    "protein": 4.32,
@@ -5515,6 +5740,7 @@
   "nutritionPer100g": {
    "kcal": 25.0,
    "fat": 0.1,
+   "saturatedFat": 0.03,
    "carbs": 3.3,
    "sugar": 3.2,
    "protein": 1.28,
@@ -5542,6 +5768,7 @@
   "nutritionPer100g": {
    "kcal": 27.0,
    "fat": 0.1,
+   "saturatedFat": 0.01,
    "carbs": 3.0,
    "sugar": 2.27,
    "protein": 2.0,
@@ -5564,6 +5791,7 @@
   "nutritionPer100g": {
    "kcal": 17.0,
    "fat": 0.32,
+   "saturatedFat": 0.08,
    "carbs": 2.5,
    "sugar": 2.5,
    "protein": 1.21,
@@ -5592,6 +5820,7 @@
   "nutritionPer100g": {
    "kcal": 42.0,
    "fat": 0.2,
+   "saturatedFat": 0.04,
    "carbs": 4.95,
    "sugar": 4.0,
    "protein": 2.8,
@@ -5618,6 +5847,7 @@
   "nutritionPer100g": {
    "kcal": 40.0,
    "fat": 0.1,
+   "saturatedFat": 0.04,
    "carbs": 7.64,
    "sugar": 4.24,
    "protein": 1.1,
@@ -5638,6 +5868,7 @@
   "nutritionPer100g": {
    "kcal": 249.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 26.2,
    "sugar": 26.2,
    "protein": 0.0,
@@ -5658,6 +5889,7 @@
   "nutritionPer100g": {
    "kcal": 53.0,
    "fat": 0.12,
+   "saturatedFat": 0.01,
    "carbs": 12.67,
    "sugar": 9.98,
    "protein": 0.36,
@@ -5702,6 +5934,7 @@
   "nutritionPer100g": {
    "kcal": 139.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 20.6,
    "sugar": 20.6,
    "protein": 0.0,
@@ -5722,6 +5955,7 @@
   "nutritionPer100g": {
    "kcal": 46.0,
    "fat": 0.13,
+   "saturatedFat": 0.02,
    "carbs": 11.1,
    "sugar": 9.62,
    "protein": 0.1,
@@ -5746,6 +5980,7 @@
   "nutritionPer100g": {
    "kcal": 327.0,
    "fat": 15.7,
+   "saturatedFat": 9.66,
    "carbs": 20.9,
    "sugar": 19.76,
    "protein": 2.8,
@@ -5776,6 +6011,7 @@
   "nutritionPer100g": {
    "kcal": 43.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 3.55,
    "sugar": 0.0,
    "protein": 0.46,
@@ -5796,6 +6032,7 @@
   "nutritionPer100g": {
    "kcal": 45.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 11.0,
    "sugar": 11.0,
    "protein": 0.0,
@@ -5816,6 +6053,7 @@
   "nutritionPer100g": {
    "kcal": 217.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 27.6,
    "sugar": 27.6,
    "protein": 0.0,
@@ -5838,6 +6076,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -5860,6 +6099,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -5880,6 +6120,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -5903,6 +6144,7 @@
   "nutritionPer100g": {
    "kcal": 221.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 22.7,
    "sugar": 22.7,
    "protein": 0.0,
@@ -5926,6 +6168,7 @@
   "nutritionPer100g": {
    "kcal": 234.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 39.2,
    "sugar": 39.2,
    "protein": 0.0,
@@ -5948,6 +6191,7 @@
   "nutritionPer100g": {
    "kcal": 42.0,
    "fat": 0.25,
+   "saturatedFat": 0.0,
    "carbs": 10.36,
    "sugar": 9.94,
    "protein": 0.0,
@@ -5970,6 +6214,7 @@
   "nutritionPer100g": {
    "kcal": 54.0,
    "fat": 0.1,
+   "saturatedFat": 0.01,
    "carbs": 13.52,
    "sugar": 11.87,
    "protein": 0.0,
@@ -5998,6 +6243,7 @@
   "nutritionPer100g": {
    "kcal": 43.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 3.55,
    "sugar": 0.0,
    "protein": 0.46,
@@ -6020,6 +6266,7 @@
   "nutritionPer100g": {
    "kcal": 265.0,
    "fat": 5.5,
+   "saturatedFat": 2.0,
    "carbs": 26.0,
    "sugar": 26.0,
    "protein": 3.0,
@@ -6040,6 +6287,7 @@
   "nutritionPer100g": {
    "kcal": 9.0,
    "fat": 0.18,
+   "saturatedFat": 0.09,
    "carbs": 1.67,
    "sugar": 0.0,
    "protein": 0.12,
@@ -6060,6 +6308,7 @@
   "nutritionPer100g": {
    "kcal": 1.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.2,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6080,6 +6329,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6100,6 +6350,7 @@
   "nutritionPer100g": {
    "kcal": 34.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 8.9,
    "sugar": 8.9,
    "protein": 0.0,
@@ -6120,6 +6371,7 @@
   "nutritionPer100g": {
    "kcal": 42.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 10.5,
    "sugar": 10.5,
    "protein": 0.0,
@@ -6142,6 +6394,7 @@
   "nutritionPer100g": {
    "kcal": 268.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 66.91,
    "sugar": 46.55,
    "protein": 0.0,
@@ -6162,6 +6415,7 @@
   "nutritionPer100g": {
    "kcal": 260.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 64.0,
    "sugar": 63.0,
    "protein": 0.0,
@@ -6185,6 +6439,7 @@
   "nutritionPer100g": {
    "kcal": 353.0,
    "fat": 0.5,
+   "saturatedFat": 0.2,
    "carbs": 75.4,
    "sugar": 0.0,
    "protein": 12.2,
@@ -6208,6 +6463,7 @@
   "nutritionPer100g": {
    "kcal": 1.0,
    "fat": 0.02,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.12,
@@ -6244,6 +6500,7 @@
   "nutritionPer100g": {
    "kcal": 336.0,
    "fat": 0.3,
+   "saturatedFat": 0.11,
    "carbs": 46.8,
    "sugar": 38.3,
    "protein": 0.1,
@@ -6267,6 +6524,7 @@
   "nutritionPer100g": {
    "kcal": 59.0,
    "fat": 0.54,
+   "saturatedFat": 0.1,
    "carbs": 13.7,
    "sugar": 12.21,
    "protein": 0.31,
@@ -6290,6 +6548,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6312,6 +6571,7 @@
   "nutritionPer100g": {
    "kcal": 202.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 23.4,
    "sugar": 23.4,
    "protein": 0.0,
@@ -6336,6 +6596,7 @@
   "nutritionPer100g": {
    "kcal": 128.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 8.9,
    "sugar": 8.9,
    "protein": 0.0,
@@ -6356,6 +6617,7 @@
   "nutritionPer100g": {
    "kcal": 252.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 23.7,
    "sugar": 23.7,
    "protein": 0.0,
@@ -6378,6 +6640,7 @@
   "nutritionPer100g": {
    "kcal": 181.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 23.3,
    "sugar": 23.3,
    "protein": 0.0,
@@ -6401,6 +6664,7 @@
   "nutritionPer100g": {
    "kcal": 60.0,
    "fat": 0.18,
+   "saturatedFat": 0.01,
    "carbs": 14.25,
    "sugar": 14.25,
    "protein": 0.67,
@@ -6421,6 +6685,7 @@
   "nutritionPer100g": {
    "kcal": 160.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 13.69,
    "sugar": 7.78,
    "protein": 0.2,
@@ -6447,6 +6712,7 @@
   "nutritionPer100g": {
    "kcal": 0.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6471,6 +6737,7 @@
   "nutritionPer100g": {
    "kcal": 308.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 24.0,
    "sugar": 24.0,
    "protein": 0.0,
@@ -6493,6 +6760,7 @@
   "nutritionPer100g": {
    "kcal": 48.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 12.3,
    "sugar": null,
    "protein": 0.0,
@@ -6515,6 +6783,7 @@
   "nutritionPer100g": {
    "kcal": 49.0,
    "fat": 0.12,
+   "saturatedFat": 0.01,
    "carbs": 11.24,
    "sugar": 8.31,
    "protein": 0.68,
@@ -6535,6 +6804,7 @@
   "nutritionPer100g": {
    "kcal": 197.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 23.4,
    "sugar": 23.4,
    "protein": 0.0,
@@ -6555,6 +6825,7 @@
   "nutritionPer100g": {
    "kcal": 160.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 13.69,
    "sugar": 7.78,
    "protein": 0.2,
@@ -6583,6 +6854,7 @@
   "nutritionPer100g": {
    "kcal": 69.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 1.6,
    "sugar": 1.5,
    "protein": 0.1,
@@ -6607,6 +6879,7 @@
   "nutritionPer100g": {
    "kcal": 160.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 13.69,
    "sugar": 7.78,
    "protein": 0.2,
@@ -6634,6 +6907,7 @@
   "nutritionPer100g": {
    "kcal": 85.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 2.61,
    "sugar": 0.62,
    "protein": 0.07,
@@ -6654,6 +6928,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6676,6 +6951,7 @@
   "nutritionPer100g": {
    "kcal": 1.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.3,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6706,6 +6982,7 @@
   "nutritionPer100g": {
    "kcal": 76.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 2.5,
    "sugar": 2.5,
    "protein": 0.2,
@@ -6726,6 +7003,7 @@
   "nutritionPer100g": {
    "kcal": 152.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 11.67,
    "sugar": 1.09,
    "protein": 0.2,
@@ -6746,6 +7024,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6768,6 +7047,7 @@
   "nutritionPer100g": {
    "kcal": 34.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 8.8,
    "sugar": 8.8,
    "protein": 0.0,
@@ -6788,6 +7068,7 @@
   "nutritionPer100g": {
    "kcal": 60.0,
    "fat": 0.13,
+   "saturatedFat": 0.03,
    "carbs": 14.57,
    "sugar": 14.2,
    "protein": 0.37,
@@ -6812,6 +7093,7 @@
   "nutritionPer100g": {
    "kcal": 113.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 3.0,
    "sugar": 3.0,
    "protein": 0.0,
@@ -6834,6 +7116,7 @@
   "nutritionPer100g": {
    "kcal": 0.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6857,6 +7140,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6879,6 +7163,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6906,6 +7191,7 @@
   "nutritionPer100g": {
    "kcal": 82.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 2.6,
    "sugar": 0.96,
    "protein": 0.07,
@@ -6929,6 +7215,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6951,6 +7238,7 @@
   "nutritionPer100g": {
    "kcal": 231.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -6974,6 +7262,7 @@
   "nutritionPer100g": {
    "kcal": 41.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 10.42,
    "sugar": 10.38,
    "protein": 0.09,
@@ -6994,6 +7283,7 @@
   "nutritionPer100g": {
    "kcal": 342.0,
    "fat": 1.33,
+   "saturatedFat": 0.23,
    "carbs": 63.37,
    "sugar": 0.41,
    "protein": 12.29,
@@ -7014,6 +7304,7 @@
   "nutritionPer100g": {
    "kcal": 384.0,
    "fat": 0.91,
+   "saturatedFat": 0.23,
    "carbs": 85.31,
    "sugar": 7.84,
    "protein": 5.9,
@@ -7034,6 +7325,7 @@
   "nutritionPer100g": {
    "kcal": 376.0,
    "fat": 0.64,
+   "saturatedFat": 0.12,
    "carbs": 72.43,
    "sugar": null,
    "protein": 12.76,
@@ -7056,6 +7348,7 @@
   "nutritionPer100g": {
    "kcal": 349.0,
    "fat": 1.6,
+   "saturatedFat": 0.3,
    "carbs": 69.0,
    "sugar": 0.9,
    "protein": 13.0,
@@ -7076,6 +7369,7 @@
   "nutritionPer100g": {
    "kcal": 338.0,
    "fat": 2.43,
+   "saturatedFat": 0.41,
    "carbs": 59.49,
    "sugar": 6.82,
    "protein": 14.57,
@@ -7098,6 +7392,7 @@
   "nutritionPer100g": {
    "kcal": 421.0,
    "fat": 11.62,
+   "saturatedFat": 1.24,
    "carbs": 63.45,
    "sugar": 20.34,
    "protein": 10.55,
@@ -7121,6 +7416,7 @@
   "nutritionPer100g": {
    "kcal": 352.0,
    "fat": 1.16,
+   "saturatedFat": 0.24,
    "carbs": 62.12,
    "sugar": 0.8,
    "protein": 9.91,
@@ -7144,6 +7440,7 @@
   "nutritionPer100g": {
    "kcal": 379.0,
    "fat": 6.52,
+   "saturatedFat": 1.11,
    "carbs": 57.6,
    "sugar": 0.99,
    "protein": 13.15,
@@ -7166,6 +7463,7 @@
   "nutritionPer100g": {
    "kcal": 360.0,
    "fat": 1.05,
+   "saturatedFat": 0.15,
    "carbs": 68.93,
    "sugar": null,
    "protein": 12.68,
@@ -7186,6 +7484,7 @@
   "nutritionPer100g": {
    "kcal": 378.0,
    "fat": 4.22,
+   "saturatedFat": 0.72,
    "carbs": 64.35,
    "sugar": null,
    "protein": 11.02,
@@ -7208,6 +7507,7 @@
   "nutritionPer100g": {
    "kcal": 343.0,
    "fat": 0.1,
+   "saturatedFat": 0.0,
    "carbs": 85.0,
    "sugar": 0.0,
    "protein": 0.1,
@@ -7228,6 +7528,7 @@
   "nutritionPer100g": {
    "kcal": 387.0,
    "fat": 6.69,
+   "saturatedFat": 0.69,
    "carbs": 47.02,
    "sugar": 10.85,
    "protein": 22.39,
@@ -7248,6 +7549,7 @@
   "nutritionPer100g": {
    "kcal": 355.0,
    "fat": 6.0,
+   "saturatedFat": 1.0,
    "carbs": 60.0,
    "sugar": 17.0,
    "protein": 9.5,
@@ -7273,6 +7575,7 @@
   "nutritionPer100g": {
    "kcal": 395.0,
    "fat": 5.3,
+   "saturatedFat": 1.2,
    "carbs": 67.48,
    "sugar": 6.2,
    "protein": 13.35,
@@ -7293,6 +7596,7 @@
   "nutritionPer100g": {
    "kcal": 365.0,
    "fat": 2.5,
+   "saturatedFat": 0.6,
    "carbs": 74.0,
    "sugar": 3.0,
    "protein": 11.0,
@@ -7315,6 +7619,7 @@
   "nutritionPer100g": {
    "kcal": 370.0,
    "fat": 1.75,
+   "saturatedFat": 0.22,
    "carbs": 75.55,
    "sugar": 1.61,
    "protein": 7.11,
@@ -7335,6 +7640,7 @@
   "nutritionPer100g": {
    "kcal": 368.0,
    "fat": 6.07,
+   "saturatedFat": 0.71,
    "carbs": 57.16,
    "sugar": null,
    "protein": 14.12,
@@ -7358,6 +7664,7 @@
   "nutritionPer100g": {
    "kcal": 349.0,
    "fat": 1.52,
+   "saturatedFat": 0.18,
    "carbs": 63.63,
    "sugar": 1.1,
    "protein": 10.88,
@@ -7378,6 +7685,7 @@
   "nutritionPer100g": {
    "kcal": 325.0,
    "fat": 2.22,
+   "saturatedFat": 0.27,
    "carbs": 44.83,
    "sugar": 2.31,
    "protein": 15.91,
@@ -7404,6 +7712,7 @@
   "nutritionPer100g": {
    "kcal": 381.0,
    "fat": 0.05,
+   "saturatedFat": 0.01,
    "carbs": 90.37,
    "sugar": 0.0,
    "protein": 0.26,
@@ -7426,6 +7735,7 @@
   "nutritionPer100g": {
    "kcal": 369.0,
    "fat": 0.5,
+   "saturatedFat": 0.08,
    "carbs": 76.1,
    "sugar": null,
    "protein": 10.6,
@@ -7449,6 +7759,7 @@
   "nutritionPer100g": {
    "kcal": 364.0,
    "fat": 0.98,
+   "saturatedFat": 0.15,
    "carbs": 73.61,
    "sugar": 0.27,
    "protein": 10.33,
@@ -7471,6 +7782,7 @@
   "nutritionPer100g": {
    "kcal": 340.0,
    "fat": 1.8,
+   "saturatedFat": 0.3,
    "carbs": 67.0,
    "sugar": 0.7,
    "protein": 12.0,
@@ -7496,6 +7808,7 @@
   "nutritionPer100g": {
    "kcal": 364.0,
    "fat": 0.98,
+   "saturatedFat": 0.15,
    "carbs": 73.61,
    "sugar": 0.27,
    "protein": 10.33,
@@ -7518,6 +7831,7 @@
   "nutritionPer100g": {
    "kcal": 361.0,
    "fat": 1.66,
+   "saturatedFat": 0.24,
    "carbs": 70.13,
    "sugar": 0.31,
    "protein": 11.98,
@@ -7540,6 +7854,7 @@
   "nutritionPer100g": {
    "kcal": 340.0,
    "fat": 2.5,
+   "saturatedFat": 0.43,
    "carbs": 61.27,
    "sugar": 0.41,
    "protein": 13.21,
@@ -7562,6 +7877,7 @@
   "nutritionPer100g": {
    "kcal": 337.0,
    "fat": 15.9,
+   "saturatedFat": 0.59,
    "carbs": 35.42,
    "sugar": null,
    "protein": 17.6,
@@ -7582,6 +7898,7 @@
   "nutritionPer100g": {
    "kcal": 328.0,
    "fat": 15.8,
+   "saturatedFat": 1.0,
    "carbs": 18.0,
    "sugar": 1.0,
    "protein": 16.4,
@@ -7602,6 +7919,7 @@
   "nutritionPer100g": {
    "kcal": 318.0,
    "fat": 17.27,
+   "saturatedFat": 3.26,
    "carbs": 29.43,
    "sugar": 10.34,
    "protein": 12.01,
@@ -7624,6 +7942,7 @@
   "nutritionPer100g": {
    "kcal": 318.0,
    "fat": 17.27,
+   "saturatedFat": 3.26,
    "carbs": 29.43,
    "sugar": 10.34,
    "protein": 12.01,
@@ -7646,6 +7965,7 @@
   "nutritionPer100g": {
    "kcal": 318.0,
    "fat": 17.27,
+   "saturatedFat": 3.26,
    "carbs": 29.43,
    "sugar": 10.34,
    "protein": 12.01,
@@ -7668,6 +7988,7 @@
   "nutritionPer100g": {
    "kcal": 325.0,
    "fat": 14.01,
+   "saturatedFat": 1.65,
    "carbs": 2.76,
    "sugar": 2.76,
    "protein": 14.29,
@@ -7690,6 +8011,7 @@
   "nutritionPer100g": {
    "kcal": 345.0,
    "fat": 14.87,
+   "saturatedFat": 0.48,
    "carbs": 12.49,
    "sugar": null,
    "protein": 15.8,
@@ -7718,6 +8040,7 @@
   "nutritionPer100g": {
    "kcal": 0.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -7773,6 +8096,7 @@
   "nutritionPer100g": {
    "kcal": 274.0,
    "fat": 13.0,
+   "saturatedFat": 3.95,
    "carbs": 31.63,
    "sugar": 2.38,
    "protein": 5.97,
@@ -7797,6 +8121,7 @@
   "nutritionPer100g": {
    "kcal": 0.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -7831,6 +8156,7 @@
   "nutritionPer100g": {
    "kcal": 335.0,
    "fat": 4.24,
+   "saturatedFat": 2.6,
    "carbs": 57.52,
    "sugar": 3.39,
    "protein": 8.98,
@@ -7853,6 +8179,7 @@
   "nutritionPer100g": {
    "kcal": 311.0,
    "fat": 6.7,
+   "saturatedFat": 0.68,
    "carbs": 40.47,
    "sugar": null,
    "protein": 10.76,
@@ -7876,6 +8203,7 @@
   "nutritionPer100g": {
    "kcal": 311.0,
    "fat": 6.7,
+   "saturatedFat": 0.68,
    "carbs": 40.47,
    "sugar": null,
    "protein": 10.76,
@@ -7898,6 +8226,7 @@
   "nutritionPer100g": {
    "kcal": 331.0,
    "fat": 0.73,
+   "saturatedFat": 0.25,
    "carbs": 63.73,
    "sugar": 2.43,
    "protein": 16.55,
@@ -7920,6 +8249,7 @@
   "nutritionPer100g": {
    "kcal": 298.0,
    "fat": 17.77,
+   "saturatedFat": 0.99,
    "carbs": 13.09,
    "sugar": null,
    "protein": 12.37,
@@ -7944,6 +8274,7 @@
   "nutritionPer100g": {
    "kcal": 298.0,
    "fat": 17.77,
+   "saturatedFat": 0.99,
    "carbs": 13.09,
    "sugar": null,
    "protein": 12.37,
@@ -7967,6 +8298,7 @@
   "nutritionPer100g": {
    "kcal": 375.0,
    "fat": 22.27,
+   "saturatedFat": 1.53,
    "carbs": 33.74,
    "sugar": 2.25,
    "protein": 17.81,
@@ -7990,6 +8322,7 @@
   "nutritionPer100g": {
    "kcal": 375.0,
    "fat": 22.27,
+   "saturatedFat": 1.53,
    "carbs": 33.74,
    "sugar": 2.25,
    "protein": 17.81,
@@ -8013,6 +8346,7 @@
   "nutritionPer100g": {
    "kcal": 312.0,
    "fat": 3.25,
+   "saturatedFat": 1.84,
    "carbs": 44.44,
    "sugar": 3.21,
    "protein": 9.68,
@@ -8036,6 +8370,7 @@
   "nutritionPer100g": {
    "kcal": 333.0,
    "fat": 14.59,
+   "saturatedFat": 0.62,
    "carbs": 11.9,
    "sugar": 0.64,
    "protein": 19.77,
@@ -8061,6 +8396,7 @@
   "nutritionPer100g": {
    "kcal": 342.0,
    "fat": 12.6,
+   "saturatedFat": 6.53,
    "carbs": 54.48,
    "sugar": 7.76,
    "protein": 5.76,
@@ -8084,6 +8420,7 @@
   "nutritionPer100g": {
    "kcal": 525.0,
    "fat": 36.31,
+   "saturatedFat": 25.94,
    "carbs": 28.49,
    "sugar": 2.99,
    "protein": 5.84,
@@ -8109,6 +8446,7 @@
   "nutritionPer100g": {
    "kcal": 282.0,
    "fat": 12.89,
+   "saturatedFat": 2.14,
    "carbs": 19.09,
    "sugar": 10.34,
    "protein": 14.14,
@@ -8133,6 +8471,7 @@
   "nutritionPer100g": {
    "kcal": 282.0,
    "fat": 12.89,
+   "saturatedFat": 2.14,
    "carbs": 19.09,
    "sugar": 10.34,
    "protein": 14.14,
@@ -8156,6 +8495,7 @@
   "nutritionPer100g": {
    "kcal": 282.0,
    "fat": 12.89,
+   "saturatedFat": 2.14,
    "carbs": 19.09,
    "sugar": 10.34,
    "protein": 14.14,
@@ -8185,6 +8525,7 @@
   "nutritionPer100g": {
    "kcal": 251.0,
    "fat": 3.26,
+   "saturatedFat": 1.39,
    "carbs": 38.65,
    "sugar": 0.64,
    "protein": 10.39,
@@ -8208,6 +8549,7 @@
   "nutritionPer100g": {
    "kcal": 251.0,
    "fat": 3.26,
+   "saturatedFat": 1.39,
    "carbs": 38.65,
    "sugar": 0.64,
    "protein": 10.39,
@@ -8232,6 +8574,7 @@
   "nutritionPer100g": {
    "kcal": 263.0,
    "fat": 8.69,
+   "saturatedFat": 2.55,
    "carbs": 50.52,
    "sugar": null,
    "protein": 6.09,
@@ -8255,6 +8598,7 @@
   "nutritionPer100g": {
    "kcal": 282.0,
    "fat": 12.89,
+   "saturatedFat": 2.14,
    "carbs": 19.09,
    "sugar": 10.34,
    "protein": 14.14,
@@ -8294,6 +8638,7 @@
   "nutritionPer100g": {
    "kcal": 310.0,
    "fat": 5.85,
+   "saturatedFat": 1.59,
    "carbs": 61.47,
    "sugar": null,
    "protein": 11.43,
@@ -8325,6 +8670,7 @@
   "nutritionPer100g": {
    "kcal": 0.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -8360,6 +8706,7 @@
   "nutritionPer100g": {
    "kcal": 508.0,
    "fat": 36.24,
+   "saturatedFat": 1.99,
    "carbs": 15.89,
    "sugar": 6.79,
    "protein": 26.08,
@@ -8382,6 +8729,7 @@
   "nutritionPer100g": {
    "kcal": 508.0,
    "fat": 36.24,
+   "saturatedFat": 1.99,
    "carbs": 15.89,
    "sugar": 6.79,
    "protein": 26.08,
@@ -8448,6 +8796,7 @@
   "nutritionPer100g": {
    "kcal": 322.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 44.7,
    "sugar": 10.83,
    "protein": 4.5,
@@ -8500,6 +8849,7 @@
   "nutritionPer100g": {
    "kcal": 296.0,
    "fat": 2.12,
+   "saturatedFat": 0.63,
    "carbs": 42.41,
    "sugar": null,
    "protein": 10.4,
@@ -8539,6 +8889,7 @@
   "nutritionPer100g": {
    "kcal": 247.0,
    "fat": 1.24,
+   "saturatedFat": 0.34,
    "carbs": 27.49,
    "sugar": 2.17,
    "protein": 3.99,
@@ -8562,6 +8913,7 @@
   "nutritionPer100g": {
    "kcal": 247.0,
    "fat": 1.24,
+   "saturatedFat": 0.34,
    "carbs": 27.49,
    "sugar": 2.17,
    "protein": 3.99,
@@ -8584,6 +8936,7 @@
   "nutritionPer100g": {
    "kcal": 341.0,
    "fat": 1.04,
+   "saturatedFat": 0.22,
    "carbs": 63.92,
    "sugar": 6.63,
    "protein": 10.41,
@@ -8606,6 +8959,7 @@
   "nutritionPer100g": {
    "kcal": 352.0,
    "fat": 1.06,
+   "saturatedFat": 0.15,
    "carbs": 52.65,
    "sugar": 2.03,
    "protein": 24.63,
@@ -8628,6 +8982,7 @@
   "nutritionPer100g": {
    "kcal": 109.0,
    "fat": 4.73,
+   "saturatedFat": 0.6,
    "carbs": 2.81,
    "sugar": 2.48,
    "protein": 11.22,
@@ -8648,6 +9003,7 @@
   "nutritionPer100g": {
    "kcal": 240.0,
    "fat": 12.0,
+   "saturatedFat": 1.3,
    "carbs": 22.0,
    "sugar": 2.0,
    "protein": 8.0,
@@ -8668,6 +9024,7 @@
   "nutritionPer100g": {
    "kcal": 237.0,
    "fat": 17.82,
+   "saturatedFat": 2.56,
    "carbs": 9.5,
    "sugar": 0.62,
    "protein": 7.78,
@@ -8695,6 +9052,7 @@
   "nutritionPer100g": {
    "kcal": 139.0,
    "fat": 2.77,
+   "saturatedFat": 0.21,
    "carbs": 16.13,
    "sugar": 4.01,
    "protein": 7.05,
@@ -8717,6 +9075,7 @@
   "nutritionPer100g": {
    "kcal": 378.0,
    "fat": 6.04,
+   "saturatedFat": 0.6,
    "carbs": 50.75,
    "sugar": 10.7,
    "protein": 20.47,
@@ -8745,6 +9104,7 @@
   "nutritionPer100g": {
    "kcal": 124.0,
    "fat": 1.05,
+   "saturatedFat": 0.18,
    "carbs": 15.99,
    "sugar": 3.8,
    "protein": 7.98,
@@ -8765,6 +9125,7 @@
   "nutritionPer100g": {
    "kcal": 358.0,
    "fat": 2.17,
+   "saturatedFat": 0.38,
    "carbs": 52.3,
    "sugar": null,
    "protein": 23.91,
@@ -8790,6 +9151,7 @@
   "nutritionPer100g": {
    "kcal": 160.0,
    "fat": 9.0,
+   "saturatedFat": 1.5,
    "carbs": 2.0,
    "sugar": 0.5,
    "protein": 17.0,
@@ -8817,6 +9179,7 @@
   "nutritionPer100g": {
    "kcal": 91.0,
    "fat": 0.29,
+   "saturatedFat": 0.07,
    "carbs": 9.65,
    "sugar": 0.23,
    "protein": 6.03,
@@ -8842,6 +9205,7 @@
   "nutritionPer100g": {
    "kcal": 364.0,
    "fat": 3.89,
+   "saturatedFat": 0.41,
    "carbs": 39.43,
    "sugar": 3.14,
    "protein": 23.12,
@@ -8862,6 +9226,7 @@
   "nutritionPer100g": {
    "kcal": 55.0,
    "fat": 2.7,
+   "saturatedFat": 0.36,
    "carbs": 2.8,
    "sugar": 1.31,
    "protein": 4.8,
@@ -8886,6 +9251,7 @@
   "nutritionPer100g": {
    "kcal": 340.0,
    "fat": 1.5,
+   "saturatedFat": 0.2,
    "carbs": 15.0,
    "sugar": 8.0,
    "protein": 50.0,
@@ -8910,6 +9276,7 @@
   "nutritionPer100g": {
    "kcal": 352.0,
    "fat": 1.06,
+   "saturatedFat": 0.15,
    "carbs": 52.65,
    "sugar": 2.03,
    "protein": 24.63,
@@ -8930,6 +9297,7 @@
   "nutritionPer100g": {
    "kcal": 192.0,
    "fat": 10.8,
+   "saturatedFat": 2.54,
    "carbs": 7.64,
    "sugar": null,
    "protein": 20.29,
@@ -8958,6 +9326,7 @@
   "nutritionPer100g": {
    "kcal": 144.0,
    "fat": 8.72,
+   "saturatedFat": 1.26,
    "carbs": 0.48,
    "sugar": null,
    "protein": 17.27,
@@ -8986,6 +9355,7 @@
   "nutritionPer100g": {
    "kcal": 114.0,
    "fat": 0.29,
+   "saturatedFat": 0.07,
    "carbs": 16.4,
    "sugar": 0.29,
    "protein": 7.26,
@@ -9021,6 +9391,7 @@
   "nutritionPer100g": {
    "kcal": 23.0,
    "fat": 0.64,
+   "saturatedFat": 0.04,
    "carbs": 1.05,
    "sugar": 0.3,
    "protein": 3.15,
@@ -9043,6 +9414,7 @@
   "nutritionPer100g": {
    "kcal": 233.0,
    "fat": 4.07,
+   "saturatedFat": 2.16,
    "carbs": 10.05,
    "sugar": 1.71,
    "protein": 22.98,
@@ -9099,6 +9471,7 @@
   "nutritionPer100g": {
    "kcal": 20.0,
    "fat": 0.4,
+   "saturatedFat": 0.1,
    "carbs": 2.0,
    "sugar": 1.0,
    "protein": 2.0,
@@ -9126,6 +9499,7 @@
   "nutritionPer100g": {
    "kcal": 43.0,
    "fat": 1.12,
+   "saturatedFat": 0.06,
    "carbs": 4.92,
    "sugar": null,
    "protein": 3.46,
@@ -9175,6 +9549,7 @@
   "nutritionPer100g": {
    "kcal": 275.0,
    "fat": 7.6,
+   "saturatedFat": 1.5,
    "carbs": 21.0,
    "sugar": 2.9,
    "protein": 11.7,
@@ -9226,6 +9601,7 @@
   "nutritionPer100g": {
    "kcal": 23.0,
    "fat": 0.52,
+   "saturatedFat": 0.01,
    "carbs": 0.87,
    "sugar": 0.87,
    "protein": 2.13,
@@ -9248,6 +9624,7 @@
   "nutritionPer100g": {
    "kcal": 32.0,
    "fat": 0.7,
+   "saturatedFat": 0.02,
    "carbs": 4.4,
    "sugar": 4.4,
    "protein": 2.6,
@@ -9268,6 +9645,7 @@
   "nutritionPer100g": {
    "kcal": 283.0,
    "fat": 8.0,
+   "saturatedFat": 1.8,
    "carbs": 23.6,
    "sugar": 3.3,
    "protein": 8.5,
@@ -9304,6 +9682,7 @@
   "nutritionPer100g": {
    "kcal": 313.0,
    "fat": 8.36,
+   "saturatedFat": 2.28,
    "carbs": 48.67,
    "sugar": null,
    "protein": 7.61,
@@ -9327,6 +9706,7 @@
   "nutritionPer100g": {
    "kcal": 271.0,
    "fat": 7.04,
+   "saturatedFat": 0.53,
    "carbs": 20.26,
    "sugar": 4.09,
    "protein": 12.66,
@@ -9361,6 +9741,7 @@
   "nutritionPer100g": {
    "kcal": 44.0,
    "fat": 0.73,
+   "saturatedFat": 0.19,
    "carbs": 1.61,
    "sugar": null,
    "protein": 3.29,
@@ -9383,6 +9764,7 @@
   "nutritionPer100g": {
    "kcal": 285.0,
    "fat": 6.03,
+   "saturatedFat": 1.58,
    "carbs": 22.24,
    "sugar": null,
    "protein": 19.93,
@@ -9406,6 +9788,7 @@
   "nutritionPer100g": {
    "kcal": 265.0,
    "fat": 4.28,
+   "saturatedFat": 1.55,
    "carbs": 26.42,
    "sugar": 4.09,
    "protein": 9.0,
@@ -9440,6 +9823,7 @@
   "nutritionPer100g": {
    "kcal": 36.0,
    "fat": 0.79,
+   "saturatedFat": 0.13,
    "carbs": 3.03,
    "sugar": 0.85,
    "protein": 2.97,
@@ -9467,6 +9851,7 @@
   "nutritionPer100g": {
    "kcal": 131.0,
    "fat": 5.86,
+   "saturatedFat": 2.84,
    "carbs": 6.6,
    "sugar": null,
    "protein": 3.31,
@@ -9489,6 +9874,7 @@
   "nutritionPer100g": {
    "kcal": 331.0,
    "fat": 15.22,
+   "saturatedFat": 7.37,
    "carbs": 21.46,
    "sugar": null,
    "protein": 4.88,
@@ -9531,6 +9917,7 @@
   "nutritionPer100g": {
    "kcal": 30.0,
    "fat": 0.73,
+   "saturatedFat": 0.15,
    "carbs": 1.85,
    "sugar": 1.85,
    "protein": 3.27,
@@ -9556,6 +9943,7 @@
   "nutritionPer100g": {
    "kcal": 23.0,
    "fat": 0.64,
+   "saturatedFat": 0.04,
    "carbs": 1.05,
    "sugar": 0.3,
    "protein": 3.15,
@@ -9583,6 +9971,7 @@
   "nutritionPer100g": {
    "kcal": 101.0,
    "fat": 1.68,
+   "saturatedFat": 0.47,
    "carbs": 10.45,
    "sugar": null,
    "protein": 5.56,
@@ -9605,6 +9994,7 @@
   "nutritionPer100g": {
    "kcal": 276.0,
    "fat": 7.43,
+   "saturatedFat": 2.73,
    "carbs": 26.94,
    "sugar": 1.71,
    "protein": 9.11,
@@ -9630,6 +10020,7 @@
   "nutritionPer100g": {
    "kcal": 40.0,
    "fat": 0.7,
+   "saturatedFat": 0.1,
    "carbs": 3.5,
    "sugar": 1.5,
    "protein": 3.0,
@@ -9655,6 +10046,7 @@
   "nutritionPer100g": {
    "kcal": 99.0,
    "fat": 0.49,
+   "saturatedFat": 0.12,
    "carbs": 25.31,
    "sugar": null,
    "protein": 1.82,
@@ -9677,6 +10069,7 @@
   "nutritionPer100g": {
    "kcal": 413.0,
    "fat": 32.34,
+   "saturatedFat": 18.91,
    "carbs": 0.36,
    "sugar": 0.36,
    "protein": 29.81,
@@ -9697,6 +10090,7 @@
   "nutritionPer100g": {
    "kcal": 334.0,
    "fat": 27.68,
+   "saturatedFat": 17.41,
    "carbs": 0.45,
    "sugar": 0.45,
    "protein": 20.75,
@@ -9717,6 +10111,7 @@
   "nutritionPer100g": {
    "kcal": 250.0,
    "fat": 21.0,
+   "saturatedFat": 13.0,
    "carbs": 2.0,
    "sugar": 2.0,
    "protein": 14.0,
@@ -9745,6 +10140,7 @@
   "nutritionPer100g": {
    "kcal": 717.0,
    "fat": 81.11,
+   "saturatedFat": 50.49,
    "carbs": 0.06,
    "sugar": 0.06,
    "protein": 0.85,
@@ -9765,6 +10161,7 @@
   "nutritionPer100g": {
    "kcal": 40.0,
    "fat": 1.07,
+   "saturatedFat": 0.66,
    "carbs": 5.36,
    "sugar": 5.36,
    "protein": 3.31,
@@ -9785,6 +10182,7 @@
   "nutritionPer100g": {
    "kcal": 300.0,
    "fat": 24.26,
+   "saturatedFat": 15.26,
    "carbs": 0.46,
    "sugar": 0.46,
    "protein": 19.8,
@@ -9810,6 +10208,7 @@
   "nutritionPer100g": {
    "kcal": 403.0,
    "fat": 33.31,
+   "saturatedFat": 18.87,
    "carbs": 3.37,
    "sugar": 0.48,
    "protein": 22.87,
@@ -9835,6 +10234,7 @@
   "nutritionPer100g": {
    "kcal": 293.0,
    "fat": 30.0,
+   "saturatedFat": 20.0,
    "carbs": 2.6,
    "sugar": 2.6,
    "protein": 2.4,
@@ -9858,6 +10258,7 @@
   "nutritionPer100g": {
    "kcal": 143.0,
    "fat": 9.51,
+   "saturatedFat": 3.13,
    "carbs": 0.72,
    "sugar": 0.37,
    "protein": 12.56,
@@ -9881,6 +10282,7 @@
   "nutritionPer100g": {
    "kcal": 322.0,
    "fat": 26.54,
+   "saturatedFat": 9.55,
    "carbs": 3.59,
    "sugar": 0.56,
    "protein": 15.86,
@@ -9903,6 +10305,7 @@
   "nutritionPer100g": {
    "kcal": 52.0,
    "fat": 0.17,
+   "saturatedFat": 0.0,
    "carbs": 0.73,
    "sugar": 0.71,
    "protein": 10.9,
@@ -9928,6 +10331,7 @@
   "nutritionPer100g": {
    "kcal": 393.0,
    "fat": 30.99,
+   "saturatedFat": 18.23,
    "carbs": 1.44,
    "sugar": 0.0,
    "protein": 26.96,
@@ -9955,6 +10359,7 @@
   "nutritionPer100g": {
    "kcal": 265.0,
    "fat": 21.49,
+   "saturatedFat": 13.3,
    "carbs": 3.88,
    "sugar": 0.0,
    "protein": 14.21,
@@ -9977,6 +10382,7 @@
   "nutritionPer100g": {
    "kcal": 47.0,
    "fat": 1.5,
+   "saturatedFat": 1.0,
    "carbs": 4.9,
    "sugar": 4.9,
    "protein": 3.4,
@@ -10005,6 +10411,7 @@
   "nutritionPer100g": {
    "kcal": 250.0,
    "fat": 23.0,
+   "saturatedFat": 15.0,
    "carbs": 3.5,
    "sugar": 3.5,
    "protein": 5.5,
@@ -10032,6 +10439,7 @@
   "nutritionPer100g": {
    "kcal": 321.0,
    "fat": 8.7,
+   "saturatedFat": 5.49,
    "carbs": 54.4,
    "sugar": 54.4,
    "protein": 7.91,
@@ -10052,6 +10460,7 @@
   "nutritionPer100g": {
    "kcal": 353.0,
    "fat": 28.74,
+   "saturatedFat": 18.67,
    "carbs": 2.34,
    "sugar": 0.5,
    "protein": 21.4,
@@ -10080,6 +10489,7 @@
   "nutritionPer100g": {
    "kcal": 356.0,
    "fat": 27.44,
+   "saturatedFat": 17.61,
    "carbs": 2.22,
    "sugar": 2.22,
    "protein": 24.94,
@@ -10100,6 +10510,7 @@
   "nutritionPer100g": {
    "kcal": 392.0,
    "fat": 25.0,
+   "saturatedFat": 14.85,
    "carbs": 3.22,
    "sugar": 0.11,
    "protein": 35.75,
@@ -10123,6 +10534,7 @@
   "nutritionPer100g": {
    "kcal": 122.0,
    "fat": 10.0,
+   "saturatedFat": 6.5,
    "carbs": 4.0,
    "sugar": 4.0,
    "protein": 4.5,
@@ -10145,6 +10557,7 @@
   "nutritionPer100g": {
    "kcal": 413.0,
    "fat": 32.34,
+   "saturatedFat": 18.91,
    "carbs": 0.36,
    "sugar": 0.36,
    "protein": 29.81,
@@ -10167,6 +10580,7 @@
   "nutritionPer100g": {
    "kcal": 46.0,
    "fat": 1.5,
+   "saturatedFat": 0.2,
    "carbs": 6.6,
    "sugar": 4.0,
    "protein": 1.0,
@@ -10189,6 +10603,7 @@
   "nutritionPer100g": {
    "kcal": 317.0,
    "fat": 25.0,
+   "saturatedFat": 16.5,
    "carbs": 1.6,
    "sugar": 1.6,
    "protein": 21.0,
@@ -10218,6 +10633,7 @@
   "nutritionPer100g": {
    "kcal": 262.0,
    "fat": 21.0,
+   "saturatedFat": 14.5,
    "carbs": 0.5,
    "sugar": 0.5,
    "protein": 17.0,
@@ -10246,6 +10662,7 @@
   "nutritionPer100g": {
    "kcal": 98.0,
    "fat": 4.3,
+   "saturatedFat": 1.72,
    "carbs": 3.38,
    "sugar": 2.67,
    "protein": 11.12,
@@ -10271,6 +10688,7 @@
   "nutritionPer100g": {
    "kcal": 61.0,
    "fat": 3.25,
+   "saturatedFat": 2.1,
    "carbs": 4.66,
    "sugar": 4.66,
    "protein": 3.47,
@@ -10298,6 +10716,7 @@
   "nutritionPer100g": {
    "kcal": 165.0,
    "fat": 15.0,
+   "saturatedFat": 9.5,
    "carbs": 4.0,
    "sugar": 3.5,
    "protein": 2.8,
@@ -10322,6 +10741,7 @@
   "nutritionPer100g": {
    "kcal": 357.0,
    "fat": 16.31,
+   "saturatedFat": 15.47,
    "carbs": 53.01,
    "sugar": 51.5,
    "protein": 1.17,
@@ -10347,6 +10767,7 @@
   "nutritionPer100g": {
    "kcal": 197.0,
    "fat": 21.33,
+   "saturatedFat": 18.91,
    "carbs": 2.81,
    "sugar": null,
    "protein": 2.02,
@@ -10371,6 +10792,7 @@
   "nutritionPer100g": {
    "kcal": 134.0,
    "fat": 7.56,
+   "saturatedFat": 4.59,
    "carbs": 10.04,
    "sugar": 10.04,
    "protein": 6.81,
@@ -10391,6 +10813,7 @@
   "nutritionPer100g": {
    "kcal": 660.0,
    "fat": 72.0,
+   "saturatedFat": 47.0,
    "carbs": 1.5,
    "sugar": 1.0,
    "protein": 1.0,
@@ -10419,6 +10842,7 @@
   "nutritionPer100g": {
    "kcal": 67.0,
    "fat": 0.3,
+   "saturatedFat": 0.2,
    "carbs": 4.0,
    "sugar": 4.0,
    "protein": 12.0,
@@ -10441,6 +10865,7 @@
   "nutritionPer100g": {
    "kcal": 16.0,
    "fat": 1.2,
+   "saturatedFat": 0.1,
    "carbs": 0.5,
    "sugar": 0.1,
    "protein": 0.5,
@@ -10466,6 +10891,7 @@
   "nutritionPer100g": {
    "kcal": 420.0,
    "fat": 43.0,
+   "saturatedFat": 29.0,
    "carbs": 3.5,
    "sugar": 3.5,
    "protein": 4.5,
@@ -10491,6 +10917,7 @@
   "nutritionPer100g": {
    "kcal": 61.0,
    "fat": 3.25,
+   "saturatedFat": 1.86,
    "carbs": 5.05,
    "sugar": 5.05,
    "protein": 3.15,
@@ -10515,6 +10942,7 @@
   "nutritionPer100g": {
    "kcal": 253.0,
    "fat": 19.0,
+   "saturatedFat": 13.0,
    "carbs": 1.5,
    "sugar": 1.5,
    "protein": 18.0,
@@ -10535,6 +10963,7 @@
   "nutritionPer100g": {
    "kcal": 300.0,
    "fat": 24.0,
+   "saturatedFat": 15.5,
    "carbs": 2.0,
    "sugar": 2.0,
    "protein": 19.0,
@@ -10557,6 +10986,7 @@
   "nutritionPer100g": {
    "kcal": 392.0,
    "fat": 25.0,
+   "saturatedFat": 14.85,
    "carbs": 3.22,
    "sugar": 0.11,
    "protein": 35.75,
@@ -10577,6 +11007,7 @@
   "nutritionPer100g": {
    "kcal": 387.0,
    "fat": 26.94,
+   "saturatedFat": 17.11,
    "carbs": 3.63,
    "sugar": 0.73,
    "protein": 31.8,
@@ -10602,6 +11033,7 @@
   "nutritionPer100g": {
    "kcal": 350.0,
    "fat": 28.0,
+   "saturatedFat": 18.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 24.0,
@@ -10627,6 +11059,7 @@
   "nutritionPer100g": {
    "kcal": 350.0,
    "fat": 27.0,
+   "saturatedFat": 18.0,
    "carbs": 0.5,
    "sugar": 0.1,
    "protein": 26.0,
@@ -10652,6 +11085,7 @@
   "nutritionPer100g": {
    "kcal": 150.0,
    "fat": 10.18,
+   "saturatedFat": 6.42,
    "carbs": 7.27,
    "sugar": 0.27,
    "protein": 7.54,
@@ -10684,6 +11118,7 @@
   "nutritionPer100g": {
    "kcal": 292.0,
    "fat": 30.91,
+   "saturatedFat": 19.34,
    "carbs": 2.96,
    "sugar": 2.96,
    "protein": 2.17,
@@ -10712,6 +11147,7 @@
   "nutritionPer100g": {
    "kcal": 117.0,
    "fat": 10.0,
+   "saturatedFat": 6.5,
    "carbs": 3.5,
    "sugar": 3.5,
    "protein": 3.0,
@@ -10737,6 +11173,7 @@
   "nutritionPer100g": {
    "kcal": 240.0,
    "fat": 24.0,
+   "saturatedFat": 16.0,
    "carbs": 3.5,
    "sugar": 3.5,
    "protein": 2.6,
@@ -10765,6 +11202,7 @@
   "nutritionPer100g": {
    "kcal": 280.0,
    "fat": 22.0,
+   "saturatedFat": 14.5,
    "carbs": 4.5,
    "sugar": 4.0,
    "protein": 15.0,
@@ -10785,6 +11223,7 @@
   "nutritionPer100g": {
    "kcal": 63.0,
    "fat": 0.2,
+   "saturatedFat": 0.1,
    "carbs": 4.0,
    "sugar": 4.0,
    "protein": 11.0,
@@ -10807,6 +11246,7 @@
   "nutritionPer100g": {
    "kcal": 50.0,
    "fat": 2.3,
+   "saturatedFat": 0.4,
    "carbs": 2.0,
    "sugar": 1.5,
    "protein": 4.0,
@@ -10829,6 +11269,7 @@
   "nutritionPer100g": {
    "kcal": 37.0,
    "fat": 1.8,
+   "saturatedFat": 0.3,
    "carbs": 1.5,
    "sugar": 1.2,
    "protein": 3.3,
@@ -10856,6 +11297,7 @@
   "nutritionPer100g": {
    "kcal": 105.0,
    "fat": 4.8,
+   "saturatedFat": 3.1,
    "carbs": 3.5,
    "sugar": 3.5,
    "protein": 12.0,
@@ -10884,6 +11326,7 @@
   "nutritionPer100g": {
    "kcal": 160.0,
    "fat": 11.4,
+   "saturatedFat": 7.5,
    "carbs": 2.7,
    "sugar": 2.7,
    "protein": 11.0,
@@ -10904,6 +11347,7 @@
   "nutritionPer100g": {
    "kcal": 210.0,
    "fat": 18.0,
+   "saturatedFat": 12.0,
    "carbs": 1.5,
    "sugar": 1.5,
    "protein": 11.0,
@@ -10927,6 +11371,7 @@
   "nutritionPer100g": {
    "kcal": 264.0,
    "fat": 21.08,
+   "saturatedFat": 14.57,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 18.52,
@@ -10951,6 +11396,7 @@
   "nutritionPer100g": {
    "kcal": 384.0,
    "fat": 4.44,
+   "saturatedFat": 1.18,
    "carbs": 67.97,
    "sugar": 1.88,
    "protein": 14.16,
@@ -10973,6 +11419,7 @@
   "nutritionPer100g": {
    "kcal": 365.0,
    "fat": 0.66,
+   "saturatedFat": 0.18,
    "carbs": 78.65,
    "sugar": 0.12,
    "protein": 7.13,
@@ -10998,6 +11445,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11020,6 +11468,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11043,6 +11492,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11070,6 +11520,7 @@
   "nutritionPer100g": {
    "kcal": 384.0,
    "fat": 4.44,
+   "saturatedFat": 1.18,
    "carbs": 67.97,
    "sugar": 1.88,
    "protein": 14.16,
@@ -11090,6 +11541,7 @@
   "nutritionPer100g": {
    "kcal": 351.0,
    "fat": 0.06,
+   "saturatedFat": 0.02,
    "carbs": 85.59,
    "sugar": 0.0,
    "protein": 0.16,
@@ -11115,6 +11567,7 @@
   "nutritionPer100g": {
    "kcal": 155.0,
    "fat": 0.4,
+   "saturatedFat": 0.1,
    "carbs": 33.0,
    "sugar": 0.5,
    "protein": 3.6,
@@ -11137,6 +11590,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11160,6 +11614,7 @@
   "nutritionPer100g": {
    "kcal": 365.0,
    "fat": 0.66,
+   "saturatedFat": 0.18,
    "carbs": 78.65,
    "sugar": 0.12,
    "protein": 7.13,
@@ -11183,6 +11638,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11207,6 +11663,7 @@
   "nutritionPer100g": {
    "kcal": 365.0,
    "fat": 0.66,
+   "saturatedFat": 0.18,
    "carbs": 78.65,
    "sugar": 0.12,
    "protein": 7.13,
@@ -11229,6 +11686,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11249,6 +11707,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11271,6 +11730,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11294,6 +11754,7 @@
   "nutritionPer100g": {
    "kcal": 384.0,
    "fat": 4.44,
+   "saturatedFat": 1.18,
    "carbs": 67.97,
    "sugar": 1.88,
    "protein": 14.16,
@@ -11316,6 +11777,7 @@
   "nutritionPer100g": {
    "kcal": 358.0,
    "fat": 0.52,
+   "saturatedFat": 0.14,
    "carbs": 79.15,
    "sugar": null,
    "protein": 6.5,
@@ -11339,6 +11801,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11361,6 +11824,7 @@
   "nutritionPer100g": {
    "kcal": 360.0,
    "fat": 0.58,
+   "saturatedFat": 0.16,
    "carbs": 79.34,
    "sugar": null,
    "protein": 6.61,
@@ -11381,6 +11845,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11403,6 +11868,7 @@
   "nutritionPer100g": {
    "kcal": 350.0,
    "fat": 1.5,
+   "saturatedFat": 0.4,
    "carbs": 70.0,
    "sugar": 2.0,
    "protein": 11.0,
@@ -11427,6 +11893,7 @@
   "nutritionPer100g": {
    "kcal": 364.0,
    "fat": 0.56,
+   "saturatedFat": 0.15,
    "carbs": 78.58,
    "sugar": 0.12,
    "protein": 5.95,
@@ -11447,6 +11914,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11470,6 +11938,7 @@
   "nutritionPer100g": {
    "kcal": 360.0,
    "fat": 0.58,
+   "saturatedFat": 0.16,
    "carbs": 79.34,
    "sugar": null,
    "protein": 6.61,
@@ -11497,6 +11966,7 @@
   "nutritionPer100g": {
    "kcal": 165.0,
    "fat": 0.6,
+   "saturatedFat": 0.1,
    "carbs": 35.0,
    "sugar": 0.5,
    "protein": 4.0,
@@ -11517,6 +11987,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11546,6 +12017,7 @@
   "nutritionPer100g": {
    "kcal": 170.0,
    "fat": 2.5,
+   "saturatedFat": 0.7,
    "carbs": 30.0,
    "sugar": 0.5,
    "protein": 6.5,
@@ -11570,6 +12042,7 @@
   "nutritionPer100g": {
    "kcal": 371.0,
    "fat": 1.51,
+   "saturatedFat": 0.28,
    "carbs": 71.47,
    "sugar": 2.67,
    "protein": 13.04,
@@ -11590,6 +12063,7 @@
   "nutritionPer100g": {
    "kcal": 358.0,
    "fat": 0.52,
+   "saturatedFat": 0.14,
    "carbs": 79.15,
    "sugar": null,
    "protein": 6.5,
@@ -11612,6 +12086,7 @@
   "nutritionPer100g": {
    "kcal": 384.0,
    "fat": 4.44,
+   "saturatedFat": 1.18,
    "carbs": 67.97,
    "sugar": 1.88,
    "protein": 14.16,
@@ -11637,6 +12112,7 @@
   "nutritionPer100g": {
    "kcal": 307.0,
    "fat": 7.23,
+   "saturatedFat": 3.6,
    "carbs": 45.1,
    "sugar": 0.95,
    "protein": 13.5,
@@ -11664,6 +12140,7 @@
   "nutritionPer100g": {
    "kcal": 135.0,
    "fat": 0.4,
+   "saturatedFat": 0.1,
    "carbs": 28.0,
    "sugar": 0.4,
    "protein": 3.4,
@@ -11687,6 +12164,7 @@
   "nutritionPer100g": {
    "kcal": 352.0,
    "fat": 2.93,
+   "saturatedFat": 0.43,
    "carbs": 64.17,
    "sugar": 2.74,
    "protein": 13.87,
@@ -11710,6 +12188,7 @@
   "nutritionPer100g": {
    "kcal": 367.0,
    "fat": 3.2,
+   "saturatedFat": 0.59,
    "carbs": 72.65,
    "sugar": 0.66,
    "protein": 7.54,
@@ -11733,6 +12212,7 @@
   "nutritionPer100g": {
    "kcal": 553.0,
    "fat": 43.85,
+   "saturatedFat": 7.78,
    "carbs": 26.89,
    "sugar": 5.91,
    "protein": 18.22,
@@ -11755,6 +12235,7 @@
   "nutritionPer100g": {
    "kcal": 486.0,
    "fat": 30.74,
+   "saturatedFat": 3.33,
    "carbs": 7.72,
    "sugar": null,
    "protein": 16.54,
@@ -11778,6 +12259,7 @@
   "nutritionPer100g": {
    "kcal": 598.0,
    "fat": 51.36,
+   "saturatedFat": 10.32,
    "carbs": 17.31,
    "sugar": 10.49,
    "protein": 22.21,
@@ -11802,6 +12284,7 @@
   "nutritionPer100g": {
    "kcal": 587.0,
    "fat": 49.66,
+   "saturatedFat": 7.72,
    "carbs": 12.86,
    "sugar": 4.9,
    "protein": 24.35,
@@ -11829,6 +12312,7 @@
   "nutritionPer100g": {
    "kcal": 628.0,
    "fat": 60.75,
+   "saturatedFat": 4.46,
    "carbs": 7.0,
    "sugar": 4.34,
    "protein": 14.95,
@@ -11856,6 +12340,7 @@
   "nutritionPer100g": {
    "kcal": 590.0,
    "fat": 52.52,
+   "saturatedFat": 3.95,
    "carbs": 8.77,
    "sugar": 4.63,
    "protein": 21.4,
@@ -11879,6 +12364,7 @@
   "nutritionPer100g": {
    "kcal": 628.0,
    "fat": 60.75,
+   "saturatedFat": 4.46,
    "carbs": 7.0,
    "sugar": 4.34,
    "protein": 14.95,
@@ -11902,6 +12388,7 @@
   "nutritionPer100g": {
    "kcal": 660.0,
    "fat": 64.53,
+   "saturatedFat": 57.22,
    "carbs": 7.35,
    "sugar": 7.35,
    "protein": 6.88,
@@ -11922,6 +12409,7 @@
   "nutritionPer100g": {
    "kcal": 559.0,
    "fat": 49.05,
+   "saturatedFat": 8.66,
    "carbs": 4.71,
    "sugar": 1.4,
    "protein": 30.23,
@@ -11944,6 +12432,7 @@
   "nutritionPer100g": {
    "kcal": 534.0,
    "fat": 42.16,
+   "saturatedFat": 3.66,
    "carbs": 1.58,
    "sugar": 1.55,
    "protein": 18.29,
@@ -11966,6 +12455,7 @@
   "nutritionPer100g": {
    "kcal": 579.0,
    "fat": 49.93,
+   "saturatedFat": 3.8,
    "carbs": 9.05,
    "sugar": 4.35,
    "protein": 21.15,
@@ -11986,6 +12476,7 @@
   "nutritionPer100g": {
    "kcal": 614.0,
    "fat": 55.5,
+   "saturatedFat": 4.15,
    "carbs": 8.52,
    "sugar": 4.43,
    "protein": 20.96,
@@ -12016,6 +12507,7 @@
   "nutritionPer100g": {
    "kcal": 579.0,
    "fat": 49.93,
+   "saturatedFat": 3.8,
    "carbs": 9.05,
    "sugar": 4.35,
    "protein": 21.15,
@@ -12038,6 +12530,7 @@
   "nutritionPer100g": {
    "kcal": 590.0,
    "fat": 52.52,
+   "saturatedFat": 3.95,
    "carbs": 8.77,
    "sugar": 4.63,
    "protein": 21.4,
@@ -12071,6 +12564,7 @@
   "nutritionPer100g": {
    "kcal": 131.0,
    "fat": 1.38,
+   "saturatedFat": 0.26,
    "carbs": 27.76,
    "sugar": null,
    "protein": 2.0,
@@ -12093,6 +12587,7 @@
   "nutritionPer100g": {
    "kcal": 525.0,
    "fat": 41.56,
+   "saturatedFat": 4.52,
    "carbs": 8.63,
    "sugar": 2.99,
    "protein": 17.99,
@@ -12113,6 +12608,7 @@
   "nutritionPer100g": {
    "kcal": 691.0,
    "fat": 71.97,
+   "saturatedFat": 6.18,
    "carbs": 4.26,
    "sugar": 3.97,
    "protein": 9.17,
@@ -12133,6 +12629,7 @@
   "nutritionPer100g": {
    "kcal": 673.0,
    "fat": 68.37,
+   "saturatedFat": 4.9,
    "carbs": 9.38,
    "sugar": 3.59,
    "protein": 13.69,
@@ -12155,6 +12652,7 @@
   "nutritionPer100g": {
    "kcal": 560.0,
    "fat": 45.32,
+   "saturatedFat": 5.91,
    "carbs": 16.57,
    "sugar": 7.66,
    "protein": 20.16,
@@ -12180,6 +12678,7 @@
   "nutritionPer100g": {
    "kcal": 573.0,
    "fat": 49.67,
+   "saturatedFat": 6.96,
    "carbs": 11.65,
    "sugar": 0.3,
    "protein": 17.73,
@@ -12200,6 +12699,7 @@
   "nutritionPer100g": {
    "kcal": 584.0,
    "fat": 51.46,
+   "saturatedFat": 4.46,
    "carbs": 11.4,
    "sugar": 2.62,
    "protein": 20.78,
@@ -12225,6 +12725,7 @@
   "nutritionPer100g": {
    "kcal": 595.0,
    "fat": 53.76,
+   "saturatedFat": 7.53,
    "carbs": 11.89,
    "sugar": 0.49,
    "protein": 17.0,
@@ -12248,6 +12749,7 @@
   "nutritionPer100g": {
    "kcal": 654.0,
    "fat": 65.21,
+   "saturatedFat": 6.13,
    "carbs": 7.01,
    "sugar": 2.61,
    "protein": 15.23,
@@ -12268,6 +12770,7 @@
   "nutritionPer100g": {
    "kcal": 50.0,
    "fat": 0.12,
+   "saturatedFat": 0.01,
    "carbs": 11.72,
    "sugar": 9.85,
    "protein": 0.54,
@@ -12301,6 +12804,7 @@
   "nutritionPer100g": {
    "kcal": 60.0,
    "fat": 0.11,
+   "saturatedFat": 0.01,
    "carbs": 14.26,
    "sugar": 14.26,
    "protein": 0.51,
@@ -12321,6 +12825,7 @@
   "nutritionPer100g": {
    "kcal": 52.0,
    "fat": 0.17,
+   "saturatedFat": 0.03,
    "carbs": 11.41,
    "sugar": 10.39,
    "protein": 0.26,
@@ -12348,6 +12853,7 @@
   "nutritionPer100g": {
    "kcal": 68.0,
    "fat": 0.17,
+   "saturatedFat": 0.03,
    "carbs": 16.29,
    "sugar": 14.67,
    "protein": 0.16,
@@ -12370,6 +12876,7 @@
   "nutritionPer100g": {
    "kcal": 48.0,
    "fat": 0.39,
+   "saturatedFat": 0.03,
    "carbs": 9.24,
    "sugar": 9.24,
    "protein": 1.4,
@@ -12390,6 +12897,7 @@
   "nutritionPer100g": {
    "kcal": 89.0,
    "fat": 0.33,
+   "saturatedFat": 0.11,
    "carbs": 20.24,
    "sugar": 12.23,
    "protein": 1.09,
@@ -12410,6 +12918,7 @@
   "nutritionPer100g": {
    "kcal": 57.0,
    "fat": 0.14,
+   "saturatedFat": 0.02,
    "carbs": 12.13,
    "sugar": 9.75,
    "protein": 0.36,
@@ -12430,6 +12939,7 @@
   "nutritionPer100g": {
    "kcal": 43.0,
    "fat": 0.49,
+   "saturatedFat": 0.01,
    "carbs": 4.88,
    "sugar": 4.88,
    "protein": 1.39,
@@ -12452,6 +12962,7 @@
   "nutritionPer100g": {
    "kcal": 165.0,
    "fat": 0.21,
+   "saturatedFat": 0.04,
    "carbs": 38.77,
    "sugar": 38.77,
    "protein": 0.22,
@@ -12474,6 +12985,7 @@
   "nutritionPer100g": {
    "kcal": 282.0,
    "fat": 0.39,
+   "saturatedFat": 0.03,
    "carbs": 67.03,
    "sugar": 63.35,
    "protein": 2.45,
@@ -12494,6 +13006,7 @@
   "nutritionPer100g": {
    "kcal": 32.0,
    "fat": 0.3,
+   "saturatedFat": 0.01,
    "carbs": 5.68,
    "sugar": 4.89,
    "protein": 0.67,
@@ -12514,6 +13027,7 @@
   "nutritionPer100g": {
    "kcal": 74.0,
    "fat": 0.3,
+   "saturatedFat": 0.06,
    "carbs": 16.28,
    "sugar": 16.26,
    "protein": 0.75,
@@ -12536,6 +13050,7 @@
   "nutritionPer100g": {
    "kcal": 241.0,
    "fat": 0.51,
+   "saturatedFat": 0.02,
    "carbs": 55.34,
    "sugar": 53.44,
    "protein": 3.39,
@@ -12560,6 +13075,7 @@
   "nutritionPer100g": {
    "kcal": 308.0,
    "fat": 1.09,
+   "saturatedFat": 0.09,
    "carbs": 77.5,
    "sugar": 72.56,
    "protein": 0.17,
@@ -12582,6 +13098,7 @@
   "nutritionPer100g": {
    "kcal": 83.0,
    "fat": 1.17,
+   "saturatedFat": 0.12,
    "carbs": 14.7,
    "sugar": 13.67,
    "protein": 1.67,
@@ -12604,6 +13121,7 @@
   "nutritionPer100g": {
    "kcal": 32.0,
    "fat": 0.1,
+   "saturatedFat": 0.01,
    "carbs": 6.98,
    "sugar": 6.98,
    "protein": 0.63,
@@ -12626,6 +13144,7 @@
   "nutritionPer100g": {
    "kcal": 57.0,
    "fat": 0.33,
+   "saturatedFat": 0.03,
    "carbs": 12.09,
    "sugar": 9.96,
    "protein": 0.74,
@@ -12646,6 +13165,7 @@
   "nutritionPer100g": {
    "kcal": 52.0,
    "fat": 0.65,
+   "saturatedFat": 0.02,
    "carbs": 5.44,
    "sugar": 4.42,
    "protein": 1.2,
@@ -12670,6 +13190,7 @@
   "nutritionPer100g": {
    "kcal": 36.0,
    "fat": 0.14,
+   "saturatedFat": 0.04,
    "carbs": 8.29,
    "sugar": 8.12,
    "protein": 0.54,
@@ -12693,6 +13214,7 @@
   "nutritionPer100g": {
    "kcal": 56.0,
    "fat": 0.2,
+   "saturatedFat": 0.02,
    "carbs": 9.5,
    "sugar": 7.37,
    "protein": 1.4,
@@ -12715,6 +13237,7 @@
   "nutritionPer100g": {
    "kcal": 63.0,
    "fat": 0.2,
+   "saturatedFat": 0.04,
    "carbs": 13.91,
    "sugar": 12.82,
    "protein": 1.06,
@@ -12735,6 +13258,7 @@
   "nutritionPer100g": {
    "kcal": 61.0,
    "fat": 0.52,
+   "saturatedFat": 0.03,
    "carbs": 11.66,
    "sugar": 8.99,
    "protein": 1.14,
@@ -12757,6 +13281,7 @@
   "nutritionPer100g": {
    "kcal": 30.0,
    "fat": 0.2,
+   "saturatedFat": 0.02,
    "carbs": 7.74,
    "sugar": 1.69,
    "protein": 0.7,
@@ -12777,6 +13302,7 @@
   "nutritionPer100g": {
    "kcal": 25.0,
    "fat": 0.07,
+   "saturatedFat": 0.01,
    "carbs": 8.02,
    "sugar": 1.69,
    "protein": 0.42,
@@ -12799,6 +13325,7 @@
   "nutritionPer100g": {
    "kcal": 53.0,
    "fat": 0.31,
+   "saturatedFat": 0.04,
    "carbs": 11.54,
    "sugar": 10.58,
    "protein": 0.81,
@@ -12826,6 +13353,7 @@
   "nutritionPer100g": {
    "kcal": 38.0,
    "fat": 0.04,
+   "saturatedFat": 0.0,
    "carbs": 8.25,
    "sugar": 8.25,
    "protein": 0.75,
@@ -12846,6 +13374,7 @@
   "nutritionPer100g": {
    "kcal": 60.0,
    "fat": 0.38,
+   "saturatedFat": 0.09,
    "carbs": 13.66,
    "sugar": 13.66,
    "protein": 0.82,
@@ -12868,6 +13397,7 @@
   "nutritionPer100g": {
    "kcal": 277.0,
    "fat": 0.15,
+   "saturatedFat": 0.0,
    "carbs": 68.27,
    "sugar": 66.47,
    "protein": 1.81,
@@ -12888,6 +13418,7 @@
   "nutritionPer100g": {
    "kcal": 44.0,
    "fat": 0.32,
+   "saturatedFat": 0.03,
    "carbs": 8.85,
    "sugar": 7.89,
    "protein": 1.06,
@@ -12912,6 +13443,7 @@
   "nutritionPer100g": {
    "kcal": 47.0,
    "fat": 0.12,
+   "saturatedFat": 0.01,
    "carbs": 9.35,
    "sugar": 9.35,
    "protein": 0.94,
@@ -12936,6 +13468,7 @@
   "nutritionPer100g": {
    "kcal": 97.0,
    "fat": 0.2,
+   "saturatedFat": 0.02,
    "carbs": 14.4,
    "sugar": null,
    "protein": 1.5,
@@ -12958,6 +13491,7 @@
   "nutritionPer100g": {
    "kcal": 97.0,
    "fat": 0.7,
+   "saturatedFat": 0.06,
    "carbs": 12.98,
    "sugar": 11.2,
    "protein": 2.2,
@@ -12978,6 +13512,7 @@
   "nutritionPer100g": {
    "kcal": 39.0,
    "fat": 0.25,
+   "saturatedFat": 0.02,
    "carbs": 8.39,
    "sugar": 8.39,
    "protein": 0.91,
@@ -13006,6 +13541,7 @@
   "nutritionPer100g": {
    "kcal": 72.0,
    "fat": 0.18,
+   "saturatedFat": 0.01,
    "carbs": 17.23,
    "sugar": 14.66,
    "protein": 0.52,
@@ -13026,6 +13562,7 @@
   "nutritionPer100g": {
    "kcal": 46.0,
    "fat": 0.28,
+   "saturatedFat": 0.02,
    "carbs": 10.02,
    "sugar": 9.92,
    "protein": 0.7,
@@ -13051,6 +13588,7 @@
   "nutritionPer100g": {
    "kcal": 180.0,
    "fat": 0.3,
+   "saturatedFat": 0.05,
    "carbs": 43.0,
    "sugar": 42.0,
    "protein": 0.3,
@@ -13076,6 +13614,7 @@
   "nutritionPer100g": {
    "kcal": 21.0,
    "fat": 0.2,
+   "saturatedFat": 0.05,
    "carbs": 2.74,
    "sugar": 1.1,
    "protein": 0.9,
@@ -13099,6 +13638,7 @@
   "nutritionPer100g": {
    "kcal": 299.0,
    "fat": 0.25,
+   "saturatedFat": 0.09,
    "carbs": 74.82,
    "sugar": 65.18,
    "protein": 3.3,
@@ -13128,6 +13668,7 @@
   "nutritionPer100g": {
    "kcal": 75.0,
    "fat": 0.1,
+   "saturatedFat": 0.02,
    "carbs": 18.5,
    "sugar": null,
    "protein": 0.74,
@@ -13148,6 +13689,7 @@
   "nutritionPer100g": {
    "kcal": 63.0,
    "fat": 0.41,
+   "saturatedFat": 0.03,
    "carbs": 15.38,
    "sugar": null,
    "protein": 1.4,
@@ -13168,6 +13710,7 @@
   "nutritionPer100g": {
    "kcal": 44.0,
    "fat": 0.58,
+   "saturatedFat": 0.04,
    "carbs": 5.88,
    "sugar": null,
    "protein": 0.88,
@@ -13192,6 +13735,7 @@
   "nutritionPer100g": {
    "kcal": 45.0,
    "fat": 0.5,
+   "saturatedFat": 0.05,
    "carbs": 7.0,
    "sugar": 6.0,
    "protein": 1.1,
@@ -13212,6 +13756,7 @@
   "nutritionPer100g": {
    "kcal": 56.0,
    "fat": 0.81,
+   "saturatedFat": 0.06,
    "carbs": 8.25,
    "sugar": 6.54,
    "protein": 1.15,
@@ -13241,6 +13786,7 @@
   "nutritionPer100g": {
    "kcal": 240.0,
    "fat": 0.38,
+   "saturatedFat": 0.09,
    "carbs": 56.78,
    "sugar": 38.13,
    "protein": 2.18,
@@ -13261,6 +13807,7 @@
   "nutritionPer100g": {
    "kcal": 30.0,
    "fat": 0.15,
+   "saturatedFat": 0.02,
    "carbs": 7.15,
    "sugar": 6.2,
    "protein": 0.61,
@@ -13289,6 +13836,7 @@
   "nutritionPer100g": {
    "kcal": 69.0,
    "fat": 0.16,
+   "saturatedFat": 0.05,
    "carbs": 17.2,
    "sugar": 15.48,
    "protein": 0.72,
@@ -13312,6 +13860,7 @@
   "nutritionPer100g": {
    "kcal": 29.0,
    "fat": 0.3,
+   "saturatedFat": 0.04,
    "carbs": 6.52,
    "sugar": 2.5,
    "protein": 1.1,
@@ -13334,6 +13883,7 @@
   "nutritionPer100g": {
    "kcal": 17.0,
    "fat": 0.07,
+   "saturatedFat": 0.03,
    "carbs": 4.92,
    "sugar": 1.53,
    "protein": 0.45,
@@ -13363,6 +13913,7 @@
   "nutritionPer100g": {
    "kcal": 47.0,
    "fat": 0.3,
+   "saturatedFat": 0.04,
    "carbs": 5.4,
    "sugar": 4.17,
    "protein": 1.5,
@@ -13386,6 +13937,7 @@
   "nutritionPer100g": {
    "kcal": 46.0,
    "fat": 0.28,
+   "saturatedFat": 0.02,
    "carbs": 10.02,
    "sugar": 9.92,
    "protein": 0.7,
@@ -13409,6 +13961,7 @@
   "nutritionPer100g": {
    "kcal": 876.0,
    "fat": 99.48,
+   "saturatedFat": 61.92,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.28,
@@ -13429,6 +13982,7 @@
   "nutritionPer100g": {
    "kcal": 880.0,
    "fat": 97.5,
+   "saturatedFat": 14.0,
    "carbs": 1.0,
    "sugar": 0.5,
    "protein": 0.5,
@@ -13449,6 +14003,7 @@
   "nutritionPer100g": {
    "kcal": 900.0,
    "fat": 100.0,
+   "saturatedFat": 60.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -13469,6 +14024,7 @@
   "nutritionPer100g": {
    "kcal": 900.0,
    "fat": 99.8,
+   "saturatedFat": 27.7,
    "carbs": 0.0,
    "sugar": null,
    "protein": 0.0,
@@ -13493,6 +14049,7 @@
   "nutritionPer100g": {
    "kcal": 892.0,
    "fat": 99.06,
+   "saturatedFat": 82.47,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -13513,6 +14070,7 @@
   "nutritionPer100g": {
    "kcal": 899.0,
    "fat": 99.9,
+   "saturatedFat": 17.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -13533,6 +14091,7 @@
   "nutritionPer100g": {
    "kcal": 884.0,
    "fat": 99.98,
+   "saturatedFat": 8.98,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.11,
@@ -13562,6 +14121,7 @@
   "nutritionPer100g": {
    "kcal": 717.0,
    "fat": 80.71,
+   "saturatedFat": 15.19,
    "carbs": 0.7,
    "sugar": 0.0,
    "protein": 0.16,
@@ -13585,6 +14145,7 @@
   "nutritionPer100g": {
    "kcal": 884.0,
    "fat": 100.0,
+   "saturatedFat": 13.81,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -13611,6 +14172,7 @@
   "nutritionPer100g": {
    "kcal": 884.0,
    "fat": 100.0,
+   "saturatedFat": 7.37,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -13631,6 +14193,7 @@
   "nutritionPer100g": {
    "kcal": 884.0,
    "fat": 100.0,
+   "saturatedFat": 7.37,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -13653,6 +14216,7 @@
   "nutritionPer100g": {
    "kcal": 902.0,
    "fat": 100.0,
+   "saturatedFat": 39.2,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -13676,6 +14240,7 @@
   "nutritionPer100g": {
    "kcal": 884.0,
    "fat": 100.0,
+   "saturatedFat": 14.2,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -13696,6 +14261,7 @@
   "nutritionPer100g": {
    "kcal": 884.0,
    "fat": 100.0,
+   "saturatedFat": 10.3,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -13716,6 +14282,7 @@
   "nutritionPer100g": {
    "kcal": 884.0,
    "fat": 100.0,
+   "saturatedFat": 9.1,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -13736,6 +14303,7 @@
   "nutritionPer100g": {
    "kcal": 85.0,
    "fat": 5.0,
+   "saturatedFat": 0.5,
    "carbs": 8.0,
    "sugar": 6.0,
    "protein": 1.5,
@@ -13756,6 +14324,7 @@
   "nutritionPer100g": {
    "kcal": 21.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.93,
    "sugar": 0.4,
    "protein": 0.0,
@@ -13776,6 +14345,7 @@
   "nutritionPer100g": {
    "kcal": 51.0,
    "fat": 0.25,
+   "saturatedFat": 0.04,
    "carbs": 10.62,
    "sugar": 0.0,
    "protein": 1.35,
@@ -13799,6 +14369,7 @@
   "nutritionPer100g": {
    "kcal": 230.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 55.0,
    "sugar": 50.0,
    "protein": 0.5,
@@ -13824,6 +14395,7 @@
   "nutritionPer100g": {
    "kcal": 88.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 17.03,
    "sugar": 14.95,
    "protein": 0.49,
@@ -13847,6 +14419,7 @@
   "nutritionPer100g": {
    "kcal": 172.0,
    "fat": 0.63,
+   "saturatedFat": 0.04,
    "carbs": 39.87,
    "sugar": 33.24,
    "protein": 0.82,
@@ -13871,6 +14444,7 @@
   "nutritionPer100g": {
    "kcal": 426.0,
    "fat": 42.42,
+   "saturatedFat": 7.36,
    "carbs": 4.44,
    "sugar": 1.92,
    "protein": 5.0,
@@ -13891,6 +14465,7 @@
   "nutritionPer100g": {
    "kcal": 18.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.04,
    "sugar": 0.04,
    "protein": 0.0,
@@ -13913,6 +14488,7 @@
   "nutritionPer100g": {
    "kcal": 224.0,
    "fat": 0.3,
+   "saturatedFat": 0.1,
    "carbs": 31.0,
    "sugar": 15.0,
    "protein": 24.0,
@@ -13935,6 +14511,7 @@
   "nutritionPer100g": {
    "kcal": 150.0,
    "fat": 11.0,
+   "saturatedFat": 0.7,
    "carbs": 4.0,
    "sugar": 2.0,
    "protein": 7.5,
@@ -13955,6 +14532,7 @@
   "nutritionPer100g": {
    "kcal": 120.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 20.0,
    "sugar": 15.0,
    "protein": 7.0,
@@ -13978,6 +14556,7 @@
   "nutritionPer100g": {
    "kcal": 18.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.04,
    "sugar": 0.04,
    "protein": 0.0,
@@ -13998,6 +14577,7 @@
   "nutritionPer100g": {
    "kcal": 16.0,
    "fat": 0.6,
+   "saturatedFat": 0.13,
    "carbs": 0.4,
    "sugar": 0.09,
    "protein": 2.0,
@@ -14018,6 +14598,7 @@
   "nutritionPer100g": {
    "kcal": 35.0,
    "fat": 0.01,
+   "saturatedFat": 0.0,
    "carbs": 3.64,
    "sugar": 3.64,
    "protein": 5.06,
@@ -14038,6 +14619,7 @@
   "nutritionPer100g": {
    "kcal": 120.0,
    "fat": 5.0,
+   "saturatedFat": 1.5,
    "carbs": 15.0,
    "sugar": 6.0,
    "protein": 3.0,
@@ -14060,6 +14642,7 @@
   "nutritionPer100g": {
    "kcal": 5.0,
    "fat": 0.07,
+   "saturatedFat": 0.03,
    "carbs": 0.93,
    "sugar": 0.55,
    "protein": 0.24,
@@ -14092,6 +14675,7 @@
   "nutritionPer100g": {
    "kcal": 230.0,
    "fat": 12.0,
+   "saturatedFat": 5.5,
    "carbs": 25.0,
    "sugar": 9.0,
    "protein": 6.0,
@@ -14112,6 +14696,7 @@
   "nutritionPer100g": {
    "kcal": 210.0,
    "fat": 1.5,
+   "saturatedFat": 0.3,
    "carbs": 45.0,
    "sugar": 22.0,
    "protein": 5.0,
@@ -14134,6 +14719,7 @@
   "nutritionPer100g": {
    "kcal": 280.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 68.0,
    "sugar": 60.0,
    "protein": 0.5,
@@ -14154,6 +14740,7 @@
   "nutritionPer100g": {
    "kcal": 100.0,
    "fat": 4.0,
+   "saturatedFat": 1.0,
    "carbs": 12.0,
    "sugar": 5.0,
    "protein": 2.5,
@@ -14174,6 +14761,7 @@
   "nutritionPer100g": {
    "kcal": 100.0,
    "fat": 6.0,
+   "saturatedFat": 0.8,
    "carbs": 8.0,
    "sugar": 4.0,
    "protein": 2.5,
@@ -14197,6 +14785,7 @@
   "nutritionPer100g": {
    "kcal": 88.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 17.03,
    "sugar": 14.95,
    "protein": 0.49,
@@ -14217,6 +14806,7 @@
   "nutritionPer100g": {
    "kcal": 220.0,
    "fat": 3.39,
+   "saturatedFat": 0.57,
    "carbs": 41.28,
    "sugar": 27.26,
    "protein": 3.31,
@@ -14241,6 +14831,7 @@
   "nutritionPer100g": {
    "kcal": 6.0,
    "fat": 0.21,
+   "saturatedFat": 0.01,
    "carbs": 0.44,
    "sugar": 0.43,
    "protein": 0.64,
@@ -14261,6 +14852,7 @@
   "nutritionPer100g": {
    "kcal": 13.0,
    "fat": 0.09,
+   "saturatedFat": 0.04,
    "carbs": 1.2,
    "sugar": 0.54,
    "protein": 1.97,
@@ -14283,6 +14875,7 @@
   "nutritionPer100g": {
    "kcal": 101.0,
    "fat": 0.1,
+   "saturatedFat": 0.01,
    "carbs": 27.1,
    "sugar": 21.27,
    "protein": 1.04,
@@ -14306,6 +14899,7 @@
   "nutritionPer100g": {
    "kcal": 280.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 65.0,
    "sugar": 55.0,
    "protein": 3.0,
@@ -14328,6 +14922,7 @@
   "nutritionPer100g": {
    "kcal": 130.0,
    "fat": 8.0,
+   "saturatedFat": 0.5,
    "carbs": 6.0,
    "sugar": 3.5,
    "protein": 7.5,
@@ -14353,6 +14948,7 @@
   "nutritionPer100g": {
    "kcal": 30.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 2.5,
    "sugar": 0.5,
    "protein": 5.0,
@@ -14376,6 +14972,7 @@
   "nutritionPer100g": {
    "kcal": 680.0,
    "fat": 74.85,
+   "saturatedFat": 11.7,
    "carbs": 0.57,
    "sugar": 0.57,
    "protein": 0.96,
@@ -14398,6 +14995,7 @@
   "nutritionPer100g": {
    "kcal": 48.0,
    "fat": 0.69,
+   "saturatedFat": 0.09,
    "carbs": 7.99,
    "sugar": 7.99,
    "protein": 1.18,
@@ -14418,6 +15016,7 @@
   "nutritionPer100g": {
    "kcal": 230.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 45.0,
    "sugar": 40.0,
    "protein": 0.3,
@@ -14441,6 +15040,7 @@
   "nutritionPer100g": {
    "kcal": 198.0,
    "fat": 6.01,
+   "saturatedFat": 1.02,
    "carbs": 19.97,
    "sugar": 6.2,
    "protein": 12.79,
@@ -14463,6 +15063,7 @@
   "nutritionPer100g": {
    "kcal": 80.0,
    "fat": 1.0,
+   "saturatedFat": 0.2,
    "carbs": 13.0,
    "sugar": 9.0,
    "protein": 3.0,
@@ -14485,6 +15086,7 @@
   "nutritionPer100g": {
    "kcal": 20.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 1.0,
    "sugar": 0.5,
    "protein": 0.2,
@@ -14508,6 +15110,7 @@
   "nutritionPer100g": {
    "kcal": 130.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 4.0,
    "sugar": 2.0,
    "protein": 1.5,
@@ -14528,6 +15131,7 @@
   "nutritionPer100g": {
    "kcal": 480.0,
    "fat": 50.0,
+   "saturatedFat": 4.0,
    "carbs": 5.0,
    "sugar": 4.0,
    "protein": 1.0,
@@ -14552,6 +15156,7 @@
   "nutritionPer100g": {
    "kcal": 7.0,
    "fat": 0.22,
+   "saturatedFat": 0.11,
    "carbs": 0.04,
    "sugar": 0.0,
    "protein": 1.14,
@@ -14572,6 +15177,7 @@
   "nutritionPer100g": {
    "kcal": 110.0,
    "fat": 4.0,
+   "saturatedFat": 1.0,
    "carbs": 14.0,
    "sugar": 6.0,
    "protein": 3.0,
@@ -14594,6 +15200,7 @@
   "nutritionPer100g": {
    "kcal": 330.0,
    "fat": 30.0,
+   "saturatedFat": 4.0,
    "carbs": 9.0,
    "sugar": 6.0,
    "protein": 5.0,
@@ -14614,6 +15221,7 @@
   "nutritionPer100g": {
    "kcal": 19.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.27,
    "sugar": 0.0,
    "protein": 0.04,
@@ -14636,6 +15244,7 @@
   "nutritionPer100g": {
    "kcal": 197.0,
    "fat": 15.0,
+   "saturatedFat": 7.0,
    "carbs": 12.0,
    "sugar": 9.0,
    "protein": 2.0,
@@ -14659,6 +15268,7 @@
   "nutritionPer100g": {
    "kcal": 134.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 5.0,
    "sugar": 0.0,
    "protein": 0.5,
@@ -14681,6 +15291,7 @@
   "nutritionPer100g": {
    "kcal": 474.0,
    "fat": 50.0,
+   "saturatedFat": 4.0,
    "carbs": 5.0,
    "sugar": 3.0,
    "protein": 1.0,
@@ -14705,6 +15316,7 @@
   "nutritionPer100g": {
    "kcal": 29.0,
    "fat": 0.17,
+   "saturatedFat": 0.02,
    "carbs": 4.74,
    "sugar": 4.01,
    "protein": 1.52,
@@ -14725,6 +15337,7 @@
   "nutritionPer100g": {
    "kcal": 45.0,
    "fat": 0.8,
+   "saturatedFat": 0.1,
    "carbs": 6.0,
    "sugar": 3.0,
    "protein": 1.8,
@@ -14752,6 +15365,7 @@
   "nutritionPer100g": {
    "kcal": 310.0,
    "fat": 31.0,
+   "saturatedFat": 17.0,
    "carbs": 5.5,
    "sugar": 1.5,
    "protein": 0.8,
@@ -14774,6 +15388,7 @@
   "nutritionPer100g": {
    "kcal": 460.0,
    "fat": 12.0,
+   "saturatedFat": 5.5,
    "carbs": 82.0,
    "sugar": 2.0,
    "protein": 1.0,
@@ -14797,6 +15412,7 @@
   "nutritionPer100g": {
    "kcal": 85.0,
    "fat": 4.5,
+   "saturatedFat": 0.3,
    "carbs": 5.0,
    "sugar": 3.0,
    "protein": 5.5,
@@ -14822,6 +15438,7 @@
   "nutritionPer100g": {
    "kcal": 53.0,
    "fat": 0.57,
+   "saturatedFat": 0.07,
    "carbs": 4.13,
    "sugar": 0.4,
    "protein": 8.14,
@@ -14844,6 +15461,7 @@
   "nutritionPer100g": {
    "kcal": 93.0,
    "fat": 0.93,
+   "saturatedFat": 0.1,
    "carbs": 16.96,
    "sugar": 15.11,
    "protein": 1.93,
@@ -14867,6 +15485,7 @@
   "nutritionPer100g": {
    "kcal": 230.0,
    "fat": 0.3,
+   "saturatedFat": 0.05,
    "carbs": 55.0,
    "sugar": 50.0,
    "protein": 0.5,
@@ -14889,6 +15508,7 @@
   "nutritionPer100g": {
    "kcal": 160.0,
    "fat": 3.5,
+   "saturatedFat": 0.2,
    "carbs": 28.0,
    "sugar": 26.0,
    "protein": 4.5,
@@ -14912,6 +15532,7 @@
   "nutritionPer100g": {
    "kcal": 12.0,
    "fat": 0.76,
+   "saturatedFat": 0.11,
    "carbs": 0.2,
    "sugar": 0.13,
    "protein": 1.29,
@@ -14932,6 +15553,7 @@
   "nutritionPer100g": {
    "kcal": 239.0,
    "fat": 0.6,
+   "saturatedFat": 0.27,
    "carbs": 57.4,
    "sugar": 38.8,
    "protein": 2.8,
@@ -14952,6 +15574,7 @@
   "nutritionPer100g": {
    "kcal": 89.0,
    "fat": 0.02,
+   "saturatedFat": 0.0,
    "carbs": 15.46,
    "sugar": 14.1,
    "protein": 5.93,
@@ -14975,6 +15598,7 @@
   "nutritionPer100g": {
    "kcal": 50.0,
    "fat": 1.61,
+   "saturatedFat": 0.22,
    "carbs": 5.63,
    "sugar": 4.91,
    "protein": 1.39,
@@ -14997,6 +15621,7 @@
   "nutritionPer100g": {
    "kcal": 292.0,
    "fat": 10.9,
+   "saturatedFat": 2.03,
    "carbs": 40.03,
    "sugar": 13.2,
    "protein": 2.23,
@@ -15017,6 +15642,7 @@
   "nutritionPer100g": {
    "kcal": 19.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.27,
    "sugar": 0.0,
    "protein": 0.04,
@@ -15037,6 +15663,7 @@
   "nutritionPer100g": {
    "kcal": 13.0,
    "fat": 0.09,
+   "saturatedFat": 0.04,
    "carbs": 1.2,
    "sugar": 0.54,
    "protein": 1.97,
@@ -15059,6 +15686,7 @@
   "nutritionPer100g": {
    "kcal": 77.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 19.17,
    "sugar": 10.03,
    "protein": 0.0,
@@ -15087,6 +15715,7 @@
   "nutritionPer100g": {
    "kcal": 0.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -15107,6 +15736,7 @@
   "nutritionPer100g": {
    "kcal": 0.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -15130,6 +15760,7 @@
   "nutritionPer100g": {
    "kcal": 365.0,
    "fat": 5.0,
+   "saturatedFat": 0.7,
    "carbs": 15.0,
    "sugar": 5.0,
    "protein": 48.0,
@@ -15159,6 +15790,7 @@
   "nutritionPer100g": {
    "kcal": 95.0,
    "fat": 0.3,
+   "saturatedFat": 0.05,
    "carbs": 20.0,
    "sugar": 0.7,
    "protein": 1.7,
@@ -15199,6 +15831,7 @@
   "nutritionPer100g": {
    "kcal": 340.0,
    "fat": 0.3,
+   "saturatedFat": 0.05,
    "carbs": 82.0,
    "sugar": 0.0,
    "protein": 1.0,
@@ -15221,6 +15854,7 @@
   "nutritionPer100g": {
    "kcal": 580.0,
    "fat": 43.0,
+   "saturatedFat": 20.0,
    "carbs": 39.0,
    "sugar": 9.0,
    "protein": 6.0,
@@ -15245,6 +15879,7 @@
   "nutritionPer100g": {
    "kcal": 147.0,
    "fat": 4.66,
+   "saturatedFat": 0.94,
    "carbs": 22.91,
    "sugar": 0.2,
    "protein": 2.24,
@@ -15268,6 +15903,7 @@
   "nutritionPer100g": {
    "kcal": 472.0,
    "fat": 20.68,
+   "saturatedFat": 2.81,
    "carbs": 62.38,
    "sugar": 0.78,
    "protein": 7.1,
@@ -15300,6 +15936,7 @@
   "nutritionPer100g": {
    "kcal": 300.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 0.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -15322,6 +15959,7 @@
   "nutritionPer100g": {
    "kcal": 310.0,
    "fat": 0.45,
+   "saturatedFat": 0.0,
    "carbs": 76.17,
    "sugar": 68.03,
    "protein": 0.09,
@@ -15342,6 +15980,7 @@
   "nutritionPer100g": {
    "kcal": 260.0,
    "fat": 0.06,
+   "saturatedFat": 0.01,
    "carbs": 67.04,
    "sugar": 60.46,
    "protein": 0.04,
@@ -15365,6 +16004,7 @@
   "nutritionPer100g": {
    "kcal": 242.0,
    "fat": 0.2,
+   "saturatedFat": 0.01,
    "carbs": 64.1,
    "sugar": 43.4,
    "protein": 0.7,
@@ -15389,6 +16029,7 @@
   "nutritionPer100g": {
    "kcal": 380.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 98.09,
    "sugar": 97.02,
    "protein": 0.12,
@@ -15411,6 +16052,7 @@
   "nutritionPer100g": {
    "kcal": 278.0,
    "fat": 0.07,
+   "saturatedFat": 0.01,
    "carbs": 67.76,
    "sugar": 48.5,
    "protein": 0.37,
@@ -15433,6 +16075,7 @@
   "nutritionPer100g": {
    "kcal": 0.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 100.0,
    "sugar": 0.0,
    "protein": 0.0,
@@ -15458,6 +16101,7 @@
   "nutritionPer100g": {
    "kcal": 398.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 99.4,
    "sugar": 98.5,
    "protein": 0.0,
@@ -15483,6 +16127,7 @@
   "nutritionPer100g": {
    "kcal": 395.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 98.8,
    "sugar": 97.0,
    "protein": 0.0,
@@ -15503,6 +16148,7 @@
   "nutritionPer100g": {
    "kcal": 387.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 99.98,
    "sugar": 99.8,
    "protein": 0.0,
@@ -15525,6 +16171,7 @@
   "nutritionPer100g": {
    "kcal": 278.0,
    "fat": 0.07,
+   "saturatedFat": 0.01,
    "carbs": 67.76,
    "sugar": 48.5,
    "protein": 0.37,
@@ -15547,6 +16194,7 @@
   "nutritionPer100g": {
    "kcal": 304.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 82.2,
    "sugar": 82.12,
    "protein": 0.3,
@@ -15569,6 +16217,7 @@
   "nutritionPer100g": {
    "kcal": 266.0,
    "fat": 0.02,
+   "saturatedFat": 0.01,
    "carbs": 68.95,
    "sugar": 51.22,
    "protein": 0.15,
@@ -15589,6 +16238,7 @@
   "nutritionPer100g": {
    "kcal": 380.0,
    "fat": 0.5,
+   "saturatedFat": 0.4,
    "carbs": 93.0,
    "sugar": 89.0,
    "protein": 1.0,
@@ -15612,6 +16262,7 @@
   "nutritionPer100g": {
    "kcal": 278.0,
    "fat": 0.07,
+   "saturatedFat": 0.01,
    "carbs": 67.76,
    "sugar": 48.5,
    "protein": 0.37,
@@ -15635,6 +16286,7 @@
   "nutritionPer100g": {
    "kcal": 539.0,
    "fat": 29.73,
+   "saturatedFat": 28.42,
    "carbs": 56.96,
    "sugar": 54.05,
    "protein": 5.41,
@@ -15655,6 +16307,7 @@
   "nutritionPer100g": {
    "kcal": 375.0,
    "fat": 0.5,
+   "saturatedFat": 0.4,
    "carbs": 92.0,
    "sugar": 85.0,
    "protein": 1.0,
@@ -15678,6 +16331,7 @@
   "nutritionPer100g": {
    "kcal": 220.0,
    "fat": 0.3,
+   "saturatedFat": 0.05,
    "carbs": 52.0,
    "sugar": 48.0,
    "protein": 0.8,
@@ -15700,6 +16354,7 @@
   "nutritionPer100g": {
    "kcal": 389.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 99.77,
    "sugar": 97.81,
    "protein": 0.0,
@@ -15725,6 +16380,7 @@
   "nutritionPer100g": {
    "kcal": 207.0,
    "fat": 11.0,
+   "saturatedFat": 6.79,
    "carbs": 22.9,
    "sugar": 21.22,
    "protein": 3.5,
@@ -15756,6 +16412,7 @@
   "nutritionPer100g": {
    "kcal": 387.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 99.98,
    "sugar": 99.8,
    "protein": 0.0,
@@ -15782,6 +16439,7 @@
   "nutritionPer100g": {
    "kcal": 387.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 99.98,
    "sugar": 99.8,
    "protein": 0.0,
@@ -15805,6 +16463,7 @@
   "nutritionPer100g": {
    "kcal": 300.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 73.0,
    "sugar": 65.0,
    "protein": 1.5,
@@ -15828,6 +16487,7 @@
   "nutritionPer100g": {
    "kcal": 194.0,
    "fat": 0.0,
+   "saturatedFat": 0.0,
    "carbs": 50.0,
    "sugar": 50.0,
    "protein": 0.0,
