@@ -1,6 +1,7 @@
 use axum::Router;
 
 pub mod admin;
+pub mod admin_ingredients;
 pub mod auth;
 pub mod catalogs;
 pub mod categories;

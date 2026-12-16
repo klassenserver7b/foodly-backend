@@ -10130,6 +10130,117 @@ mod admin {
         let (_, list) = call(&app, &admin, "GET", "/users?q=anna", None).await;
         assert!(list["data"][0]["disabledAt"].is_null());
     }
+
+    // ─── Ingredient analysis (Foodly-FE #703) ───────────────────────────
+
+    async fn recipe_with_lines(app: &axum::Router, token: &str, lines: Value) -> i64 {
+        let (status, body) = send_json(
+            app,
+            "POST",
+            "/api/v1/recipes",
+            Some(token),
+            Some(serde_json::json!({
+                "name": "R", "notes": [], "images": [],
+                "sections": [{ "name": null, "ingredients": lines, "steps": [] }]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["id"].as_i64().unwrap()
+    }
+
+    #[tokio::test]
+    async fn ingredient_texts_and_usage_are_aggregates() {
+        let (state, app) = admin_app().await;
+        let (admin, _, _) = admin_user(&state, &app).await;
+        let (anna, _, _) = user(&app, "Anna", "anna703@example.com").await;
+        let (ben, _, _) = user(&app, "Ben", "ben703@example.com").await;
+        let line = |text: &str, unit: Option<&str>| serde_json::json!({ "text": text, "amount": "1", "unit": unit });
+        // Anna: one recipe with the same text twice (other case, double space), and a catalog line.
+        recipe_with_lines(
+            &app,
+            &anna,
+            serde_json::json!([
+                line("Zauber  Pulver", Some("EL")),
+                line(" zauber pulver ", Some("el.")),
+                line("Butter", Some("g")),
+            ]),
+        )
+        .await;
+        // Ben (private recipes, still counted): the most frequent spelling wins.
+        recipe_with_lines(
+            &app,
+            &ben,
+            serde_json::json!([line("zauber pulver", Some("TL")), line("Feenstaub", None)]),
+        )
+        .await;
+        recipe_with_lines(
+            &app,
+            &ben,
+            serde_json::json!([line("zauber pulver", Some("")), line("Butter", Some("kg"))]),
+        )
+        .await;
+
+        let (status, texts) = call(&app, &admin, "GET", "/ingredient-texts", None).await;
+        assert_eq!(status, StatusCode::OK, "{texts}");
+        assert_eq!(
+            texts,
+            serde_json::json!({ "data": [
+                {
+                    "key": "zauber pulver", "text": "zauber pulver", "lines": 4, "recipes": 3,
+                    "units": [
+                        { "unit": "el", "lines": 2 },
+                        { "unit": "tl", "lines": 1 },
+                        { "unit": null, "lines": 1 }
+                    ]
+                },
+                {
+                    "key": "feenstaub", "text": "Feenstaub", "lines": 1, "recipes": 1,
+                    "units": [{ "unit": null, "lines": 1 }]
+                }
+            ] })
+        );
+
+        // Linked lines only count in the usage, per catalog entry.
+        let (status, usage) = call(&app, &admin, "GET", "/ingredient-usage", None).await;
+        assert_eq!(status, StatusCode::OK, "{usage}");
+        let data = usage["data"].as_array().unwrap();
+        assert_eq!(data.len(), 1, "{usage}");
+        assert!(data[0]["ingredientId"].is_i64());
+        assert_eq!(data[0]["lines"], 2);
+        assert_eq!(data[0]["recipes"], 2);
+        assert_eq!(data[0].as_object().unwrap().len(), 3);
+
+        for path in ["/ingredient-texts", "/ingredient-usage"] {
+            let (status, body) = call(&app, &anna, "GET", path, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(body["error"]["code"], "ADMIN_ONLY");
+        }
+    }
+
+    #[tokio::test]
+    async fn most_frequent_spelling_ties_alphabetically() {
+        let (state, app) = admin_app().await;
+        let (admin, _, _) = admin_user(&state, &app).await;
+        let (anna, _, _) = user(&app, "Anna", "anna703@example.com").await;
+        let line = |text: &str| serde_json::json!({ "text": text });
+        recipe_with_lines(
+            &app,
+            &anna,
+            serde_json::json!([line("Feenstaub"), line("feenstaub")]),
+        )
+        .await;
+        // Older data may hold untrimmed text: SQL trims and collapses it for spelling and key.
+        exec_sql(
+            &state,
+            "UPDATE recipe_ingredients SET text = '  feenstaub ' WHERE text = 'feenstaub'",
+        )
+        .await;
+        let (_, texts) = call(&app, &admin, "GET", "/ingredient-texts", None).await;
+        assert_eq!(texts["data"][0]["text"], "Feenstaub");
+        assert_eq!(texts["data"][0]["recipes"], 1);
+        assert_eq!(texts["data"][0]["lines"], 2);
+    }
 }
 
 // ─── Recipe size: decimal servings and sizeNote (Foodly-FE #634) ─────────

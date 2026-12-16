@@ -45,6 +45,14 @@ pub fn router() -> Router<AppState> {
         .route("/groups/{id}/owner", put(set_group_owner))
         .route("/invites", get(list_invites).post(create_invites))
         .route("/invites/{code}", delete(delete_invite))
+        .route(
+            "/ingredient-texts",
+            get(crate::api::rest::admin_ingredients::ingredient_texts),
+        )
+        .route(
+            "/ingredient-usage",
+            get(crate::api::rest::admin_ingredients::ingredient_usage),
+        )
         .route_layer(middleware::from_fn(require_admin))
 }
 

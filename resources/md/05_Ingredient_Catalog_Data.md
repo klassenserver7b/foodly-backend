@@ -69,6 +69,13 @@ still `NULL` and the stored `fat_100g` is known and at least the value; other ro
 `NULL` instead of failing the start. On a fresh database it fills every entry 015 created. Since 024 has run
 everywhere, an entry added later needs its `saturated_fat_100g` in the hand-written migration as well.
 
+## Finding what to add
+
+Admins see which free texts recipes use and how often catalog entries are used through
+`GET /admin/ingredient-texts` and `GET /admin/ingredient-usage` (aggregates only, Foodly-FE #703, see
+`02_API_Design.md`, Admin → Ingredient analysis). The `key` of a free text is the match key for linking those lines
+in a later migration (`lower(regexp_replace(btrim(text), '\s+', ' ', 'g'))`); use exactly that expression.
+
 ## Licence and origin
 
 - Nutrition values with `nutritionSource` `USDA FDC <id>` come from USDA FoodData Central

@@ -1595,6 +1595,26 @@ Each change returns the `AdminGroup`; unknown group id: `404`.
   `invite create`. `count` outside 1–20 or a note over 200 characters: `422`. Response `201 { data: AdminInvite[] }`.
 - **`DELETE /admin/invites/:code`** — deletes an **unused** code (any case). Used: `409`, unknown: `404`.
 
+### Ingredient analysis
+
+Aggregates for curating the ingredient catalog (Foodly-FE #703, part of #529), over all recipes of all users. Only
+counts and texts leave the server: no recipe ids, titles, users or amounts. Not paginated (bounded by the distinct
+free texts or catalog entries).
+
+- **`GET /admin/ingredient-texts`** — free-text ingredient lines (`ingredient_id` null, text not blank) grouped by
+  `key`. Response `{ data: AdminIngredientText[] }`, sorted by `lines` desc, then `key`:
+  ```json
+  { "key": "zauber pulver", "text": "zauber pulver", "lines": 4, "recipes": 3,
+    "units": [ { "unit": "el", "lines": 2 }, { "unit": "tl", "lines": 1 }, { "unit": null, "lines": 1 } ] }
+  ```
+  `key` = `lower(regexp_replace(btrim(text), '\s+', ' ', 'g'))`, computed in SQL only: the FE passes it on unchanged
+  into the catalog change list and the migrations match lines with the same expression. `text` is the most frequent
+  spelling (trimmed, spaces collapsed; ties by byte order, uppercase first), `recipes` the distinct recipes among the lines, `units`
+  the three most used units by lines (`lower(btrim(unit))` without one trailing `.`, blank = `null`; ties by unit,
+  `null` last).
+- **`GET /admin/ingredient-usage`** — lines and distinct recipes per linked catalog entry, only entries in use, sorted
+  by `ingredientId`. Response `{ data: [ { "ingredientId": 12, "lines": 40, "recipes": 31 } ] }`.
+
 ---
 
 ## Taxonomy & Metadata (Catalogs)
@@ -2045,6 +2065,8 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `GET`    | `/api/v1/admin/invites`               | admin | List invite codes                                |
 | `POST`   | `/api/v1/admin/invites`               | admin | Create invite codes                              |
 | `DELETE` | `/api/v1/admin/invites/:code`         | admin | Delete unused invite code                        |
+| `GET`    | `/api/v1/admin/ingredient-texts`      | admin | Free-text ingredient lines, aggregated           |
+| `GET`    | `/api/v1/admin/ingredient-usage`      | admin | Lines and recipes per catalog entry              |
 | `GET`    | `/api/v1/tags`                        | yes  | List tags (or search all with `q`), global counts |
 | `GET`    | `/api/v1/tags/:id/icon`               | yes  | Get tag SVG icon                                 |
 | `GET`    | `/api/v1/ingredients`                 | yes  | List ingredient catalog                          |
