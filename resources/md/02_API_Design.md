@@ -638,6 +638,14 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > 200 ingredients summed across all sections; at most 100 sections, 100 notes and 100 tags of at most
 > 200 characters each.
 
+> **Free tags** (create, update and copy): unknown tags are created, there is no `POST /tags`. Each entry is
+> normalized first (trimmed, inner whitespace collapsed to one space, one leading `#` removed) and matched
+> **case-insensitively**: `" meal  prep"`, `"#Meal Prep"` and `"MEAL PREP"` all store the existing id
+> `"Meal Prep"` in its existing spelling (the first spelling saved, or the curated one, wins). Spellings of the same
+> tag within one payload collapse to one entry. An entry that matches an existing tag as sent (case-insensitively) keeps
+> that tag even if it is not in normalized form (tags from before free tags, e.g. `"Low  Carb"`). `422` for an entry that is empty after normalizing, or a new tag
+> longer than **40** characters (existing longer tags stay usable).
+
 ---
 
 ### `PUT /api/v1/recipes/:id`
@@ -1139,19 +1147,26 @@ Global, read-only catalogs. The frontend loads these once at startup (`CatalogPr
 
 ### `GET /api/v1/tags`
 
-List all tags.
+List the tags the user may see: **curated** tags (those with an icon) and tags on recipes the user can see as
+owner, editor or viewer. Tags only on other people's recipes never show, and unused tags without an icon drop
+out of the list.
+
+**Query:** `sort` — `name` (default, by `id`) or `usage` (`ownCount` desc, then `recipeCount` desc, then `id`).
+Any other value: `422 Unprocessable`.
 
 **Response `200 OK`:**
 ```json
 {
   "data": [
-    { "id": "Hauptgericht", "svg": null },
-    { "id": "Vegan", "svg": "vegan" }
+    { "id": "Hauptgericht", "svg": null, "recipeCount": 12, "ownCount": 5 },
+    { "id": "Vegan", "svg": "vegan", "recipeCount": 0, "ownCount": 0 }
   ]
 }
 ```
 
-> `tag.id` **is** the display name (e.g. `"Hauptgericht"`). `svg` is a hash/filename of an optional icon SVG, or `null`.
+> `tag.id` **is** the display name (e.g. `"Hauptgericht"`), unique case-insensitively. `svg` is a hash/filename of an
+> optional icon SVG, or `null`. `recipeCount` counts the recipes with this tag the user can see, `ownCount` the
+> user's own among them. Tags are created by recipe saves (see [`POST /api/v1/recipes`](#post-apiv1recipes)).
 
 ---
 
@@ -1387,7 +1402,7 @@ server → client (event):    { type: string, payload?: unknown }   // no id
 | `recipes.list`     | request      | List accessible recipes (preview data)                                              |
 | `recipes.get`      | request      | Get full recipe by ID                                                               |
 | `categories.list`  | request      | List user's categories                                                              |
-| `tags.list`        | request      | List all tags                                                                       |
+| `tags.list`        | request      | List visible tags                                                                   |
 | `ingredients.list` | request      | List ingredient catalog                                                             |
 | `users.list`       | request      | List all users (for catalog/invite dropdown, deprecated in favor of `users.search`) |
 | `users.search`     | request      | Search users by name for invite dropdowns                                           |
@@ -1541,7 +1556,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/groups/:id`                  | yes  | Update group                                     |
 | `DELETE` | `/api/v1/groups/:id`                  | yes  | Delete group                                     |
 | `DELETE` | `/api/v1/groups/:id/members/me`       | yes  | Leave a group (member)                           |
-| `GET`    | `/api/v1/tags`                        | yes  | List all tags                                    |
+| `GET`    | `/api/v1/tags`                        | yes  | List visible tags with usage counts              |
 | `GET`    | `/api/v1/tags/:id/icon`               | yes  | Get tag SVG icon                                 |
 | `GET`    | `/api/v1/ingredients`                 | yes  | List ingredient catalog                          |
 | `POST`   | `/api/v1/images`                      | yes  | Upload image (records owner)                     |

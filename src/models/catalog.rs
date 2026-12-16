@@ -2,10 +2,16 @@
 
 use serde::Serialize;
 
+/// One entry of `GET /api/v1/tags`.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Tag {
     pub id: String,
     pub svg: Option<String>,
+    /// Recipes with this tag that the requesting user can see.
+    pub recipe_count: i64,
+    /// Of those, the user's own recipes.
+    pub own_count: i64,
 }
 
 /// One entry of the ingredient catalog (`GET /api/v1/ingredients`).

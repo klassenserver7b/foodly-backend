@@ -5,7 +5,7 @@ use crate::services::storage;
 use crate::{AppState, error::AppError};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -14,6 +14,7 @@ use diesel::prelude::*;
 use diesel::result::OptionalExtension;
 use diesel::sql_types::{BigInt, Bool, Double, Nullable, Text};
 use diesel_async::RunQueryDsl;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
@@ -32,18 +33,68 @@ pub fn ingredients_router() -> Router<AppState> {
     Router::new().route("/", get(list_ingredients))
 }
 
-async fn list_tags(State(state): State<AppState>) -> Result<Json<CatalogResponse<Tag>>, AppError> {
+#[derive(Deserialize)]
+struct TagListQuery {
+    sort: Option<String>,
+}
+
+#[derive(QueryableByName)]
+struct TagRow {
+    #[diesel(sql_type = Text)]
+    id: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    svg: Option<String>,
+    #[diesel(sql_type = BigInt)]
+    recipe_count: i64,
+    #[diesel(sql_type = BigInt)]
+    own_count: i64,
+}
+
+/// Curated tags (with an icon) and tags on recipes the user can see as owner,
+/// editor or viewer, so tags of other people's private recipes never show.
+/// Ordered by name, or with `sort=usage` by own use, then all visible use.
+async fn list_tags(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<i64>,
+    Query(query): Query<TagListQuery>,
+) -> Result<Json<CatalogResponse<Tag>>, AppError> {
+    let order = match query.sort.as_deref() {
+        None | Some("name") => "t.id",
+        Some("usage") => "own_count DESC, recipe_count DESC, t.id",
+        Some(other) => {
+            return Err(AppError::Unprocessable(format!(
+                "sort must be one of name, usage (got {other:?})"
+            )));
+        }
+    };
     let mut conn = state.pool.get().await?;
 
-    let records = tags::table
-        .select((tags::id, tags::svg))
-        .order(tags::id.asc())
-        .load::<(String, Option<String>)>(&mut conn)
-        .await?;
+    let rows = diesel::sql_query(format!(
+        "SELECT t.id, t.svg, \
+                count(r.id) AS recipe_count, \
+                count(r.id) FILTER (WHERE r.owner_id = $1) AS own_count \
+         FROM tags t \
+         LEFT JOIN recipe_tags rt ON rt.tag_id = t.id \
+         LEFT JOIN recipes r ON r.id = rt.recipe_id AND ( \
+             r.owner_id = $1 \
+             OR EXISTS (SELECT 1 FROM recipe_editors e WHERE e.recipe_id = r.id AND e.user_id = $1) \
+             OR EXISTS (SELECT 1 FROM recipe_viewers v WHERE v.recipe_id = r.id AND v.user_id = $1)) \
+         GROUP BY t.id, t.svg \
+         HAVING t.svg IS NOT NULL OR count(r.id) > 0 \
+         ORDER BY {order}"
+    ))
+    .bind::<BigInt, _>(user_id)
+    .load::<TagRow>(&mut conn)
+    .await?;
 
-    let data = records
+    let data = rows
         .into_iter()
-        .map(|(id, svg)| Tag { id, svg })
+        .map(|row| Tag {
+            id: row.id,
+            svg: row.svg,
+            recipe_count: row.recipe_count,
+            own_count: row.own_count,
+        })
         .collect();
 
     Ok(Json(CatalogResponse { data }))

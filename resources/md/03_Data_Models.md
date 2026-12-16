@@ -154,10 +154,16 @@ the `name` (so the frontend can render without fetching the catalog).
 
 ### Tag
 
-| Field | Type             | Notes                                                    |
-|-------|------------------|----------------------------------------------------------|
-| `id`  | `TagId` (string) | The tag name **is** the ID (e.g. `"Hauptgericht"`).      |
-| `svg` | `Hash \| null`   | Hash/filename of an optional SVG icon. `null` = no icon. |
+| Field         | Type             | Notes                                                                        |
+|---------------|------------------|------------------------------------------------------------------------------|
+| `id`          | `TagId` (string) | The tag name **is** the ID (e.g. `"Hauptgericht"`), unique case-insensitively. |
+| `svg`         | `Hash \| null`   | Hash/filename of an optional SVG icon. `null` = no icon. A tag with an icon is *curated*. |
+| `recipeCount` | `number`         | API only: recipes with this tag the requesting user can see.                 |
+| `ownCount`    | `number`         | API only: the user's own recipes among them.                                 |
+
+> Tags are free: a recipe save creates unknown tags (normalized, at most 40 characters, see
+> `POST /api/v1/recipes`). The database enforces the case-insensitive identity with a unique index on `lower(id)`
+> (migration 018, which merged colliding spellings into the curated, else the smallest id).
 
 > **Important:** Because `tagId = name`, renaming a tag would break all references. If tags ever become editable, a
 > separate stable `id` and `label` will be needed.

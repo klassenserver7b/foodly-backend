@@ -16,6 +16,8 @@ pub const MAX_RECIPE_INGREDIENTS: usize = 200;
 pub const MAX_RECIPE_SECTIONS: usize = 100;
 pub const MAX_RECIPE_NOTES: usize = 100;
 pub const MAX_RECIPE_TAGS: usize = 100;
+/// Limit for tags created by a recipe save; existing longer tags stay usable.
+pub const MAX_TAG_CHARS: usize = 40;
 
 /// Rejects `value` if it is longer than `max` characters (not bytes).
 pub fn check_max_chars(field: &str, value: &str, max: usize) -> Result<(), AppError> {
@@ -30,6 +32,19 @@ pub fn check_max_chars(field: &str, value: &str, max: usize) -> Result<(), AppEr
 /// Like [`check_max_chars`] for an optional value.
 pub fn check_opt_max_chars(field: &str, value: Option<&str>, max: usize) -> Result<(), AppError> {
     value.map_or(Ok(()), |v| check_max_chars(field, v, max))
+}
+
+/// Canonical spelling of a user-entered tag: whitespace trimmed and collapsed
+/// to single spaces, one leading `#` removed (`" #Meal   Prep "` → `"Meal Prep"`).
+/// May return an empty string; case is kept, identity is case-insensitive.
+#[must_use]
+pub fn normalize_tag(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_hash = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    without_hash
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A user's display name: non-blank and at most [`MAX_USER_NAME_CHARS`].
@@ -79,6 +94,18 @@ fn is_plausible_email(email: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalizes_tags() {
+        assert_eq!(normalize_tag("Meal Prep"), "Meal Prep");
+        assert_eq!(normalize_tag(" meal  prep "), "meal prep");
+        assert_eq!(normalize_tag("#Meal Prep"), "Meal Prep");
+        assert_eq!(normalize_tag(" # Meal\tPrep"), "Meal Prep");
+        assert_eq!(normalize_tag("##vegan"), "#vegan");
+        assert_eq!(normalize_tag("C#"), "C#");
+        assert_eq!(normalize_tag("   "), "");
+        assert_eq!(normalize_tag("#"), "");
+    }
 
     #[test]
     fn accepts_ordinary_addresses() {

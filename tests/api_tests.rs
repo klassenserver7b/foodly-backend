@@ -6543,3 +6543,315 @@ mod image_cleanup {
         assert!(file_exists(&state, &hash));
     }
 }
+
+// ─── Free tags (Foodly-FE #567) ────────────────────────────────────────
+
+mod free_tags {
+    use super::*;
+
+    fn recipe_body(name: &str, tags: &[&str]) -> Value {
+        serde_json::json!({
+            "name": name, "tags": tags, "source": null, "time": null,
+            "workMinutes": null, "overallMinutes": null, "sizeNumber": null,
+            "sizeText": null, "notes": [], "mainImage": null, "images": [], "sections": []
+        })
+    }
+
+    async fn save(app: &axum::Router, token: &str, id: i64, tags: &[&str]) -> (StatusCode, Value) {
+        send_json(
+            app,
+            "PUT",
+            &format!("/api/v1/recipes/{id}"),
+            Some(token),
+            Some(recipe_body("R", tags)),
+        )
+        .await
+    }
+
+    async fn tag_ids(state: &AppState) -> Vec<String> {
+        #[derive(diesel::QueryableByName)]
+        struct Row {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            id: String,
+        }
+        let mut conn = state.pool.get().await.unwrap();
+        diesel_async::RunQueryDsl::load::<Row>(
+            diesel::sql_query("SELECT id FROM tags ORDER BY id"),
+            &mut conn,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect()
+    }
+
+    async fn user_id(state: &AppState, email: &str) -> i64 {
+        #[derive(diesel::QueryableByName)]
+        struct Row {
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            id: i64,
+        }
+        let mut conn = state.pool.get().await.unwrap();
+        diesel_async::RunQueryDsl::get_result::<Row>(
+            diesel::sql_query("SELECT id FROM users WHERE email = $1")
+                .bind::<diesel::sql_types::Text, _>(email),
+            &mut conn,
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    /// `GET /tags` as `(id, recipeCount, ownCount)` in response order.
+    async fn list(app: &axum::Router, token: &str, query: &str) -> Vec<(String, i64, i64)> {
+        let (status, json) = send_json(
+            app,
+            "GET",
+            &format!("/api/v1/tags{query}"),
+            Some(token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["id"].as_str().unwrap().to_string(),
+                    t["recipeCount"].as_i64().unwrap(),
+                    t["ownCount"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn save_creates_and_normalizes_tags() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let id = create_test_recipe(&app, &token, "R").await["id"]
+            .as_i64()
+            .unwrap();
+
+        let (status, json) = save(&app, &token, id, &["Meal Prep"]).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["tags"], serde_json::json!(["Meal Prep"]));
+        assert_eq!(tag_ids(&state).await, ["Meal Prep"]);
+
+        for variant in [" meal  prep", "#Meal Prep", "MEAL PREP"] {
+            let (status, json) = save(&app, &token, id, &[variant]).await;
+            assert_eq!(status, StatusCode::OK, "{variant}: {json}");
+            assert_eq!(json["tags"], serde_json::json!(["Meal Prep"]), "{variant}");
+        }
+        // Spellings of the same tag in one payload collapse to one entry.
+        let (status, json) = save(&app, &token, id, &["vegan", "Meal Prep", "Vegan "]).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["tags"], serde_json::json!(["vegan", "Meal Prep"]));
+        assert_eq!(tag_ids(&state).await, ["Meal Prep", "vegan"]);
+
+        // POST and copy resolve the same way.
+        let (status, json) = send_json(
+            &app,
+            "POST",
+            "/api/v1/recipes",
+            Some(&token),
+            Some(recipe_body("New", &["#VEGAN", "Neu"])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["tags"], serde_json::json!(["vegan", "Neu"]));
+        assert_eq!(tag_ids(&state).await, ["Meal Prep", "Neu", "vegan"]);
+    }
+
+    #[tokio::test]
+    async fn invalid_tags_are_rejected() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let id = create_test_recipe(&app, &token, "R").await["id"]
+            .as_i64()
+            .unwrap();
+
+        let forty = "x".repeat(40);
+        let forty_one = "x".repeat(41);
+        for bad in ["", "   ", "#", forty_one.as_str()] {
+            let (status, json) = save(&app, &token, id, &["Keep", bad]).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad:?}: {json}");
+        }
+        // Nothing of a rejected save is kept.
+        assert!(tag_ids(&state).await.is_empty());
+
+        let (status, json) = save(&app, &token, id, &[&forty]).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+
+        // Existing tags over the limit (curated before #567) stay usable.
+        exec_sql(
+            &state,
+            &format!("INSERT INTO tags (id) VALUES ('{}')", "L".repeat(50)),
+        )
+        .await;
+        let (status, json) = save(&app, &token, id, &[&"l".repeat(50)]).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["tags"], serde_json::json!(["L".repeat(50)]));
+
+        // So do existing tags that are not in normalized form.
+        exec_sql(
+            &state,
+            "INSERT INTO tags (id) VALUES ('Low  Carb'), ('Low Carb')",
+        )
+        .await;
+        let (status, json) = save(&app, &token, id, &["Low  Carb", "low carb"]).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["tags"], serde_json::json!(["Low  Carb", "Low Carb"]));
+    }
+
+    #[tokio::test]
+    async fn list_shows_only_visible_and_curated_tags() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token_a, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let (token_b, _) = register_test_user(&app, "B", "b@example.com", "password123").await;
+        let uid_b = user_id(&state, "b@example.com").await;
+        exec_sql(
+            &state,
+            "INSERT INTO tags (id, svg) VALUES ('Curated', 'abc'); INSERT INTO tags (id) VALUES ('Unused')",
+        )
+        .await;
+
+        let private = create_test_recipe(&app, &token_a, "Private").await["id"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(
+            save(&app, &token_a, private, &["Geheim"]).await.0,
+            StatusCode::OK
+        );
+
+        assert_eq!(
+            list(&app, &token_a, "").await,
+            [("Curated".into(), 0, 0), ("Geheim".into(), 1, 1)]
+        );
+        assert_eq!(list(&app, &token_b, "").await, [("Curated".into(), 0, 0)]);
+
+        add_recipe_member(&state, "recipe_viewers", private, uid_b).await;
+        assert_eq!(
+            list(&app, &token_b, "").await,
+            [("Curated".into(), 0, 0), ("Geheim".into(), 1, 0)]
+        );
+
+        // B's own recipe with the same tag (other spelling) counts as own.
+        let own_b = create_test_recipe(&app, &token_b, "Own").await["id"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(
+            save(&app, &token_b, own_b, &["geheim"]).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            list(&app, &token_b, "").await,
+            [("Curated".into(), 0, 0), ("Geheim".into(), 2, 1)]
+        );
+        assert_eq!(
+            list(&app, &token_a, "").await,
+            [("Curated".into(), 0, 0), ("Geheim".into(), 1, 1)]
+        );
+    }
+
+    #[tokio::test]
+    async fn list_sorts_by_usage() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token_a, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let (token_b, _) = register_test_user(&app, "B", "b@example.com", "password123").await;
+        let uid_a = user_id(&state, "a@example.com").await;
+        exec_sql(&state, "INSERT INTO tags (id, svg) VALUES ('Aaa', 'abc')").await;
+
+        // A: "Mine" on one own recipe; B shares two recipes tagged "Shared"
+        // and one tagged "Both", which A also uses once.
+        for (token, tags, share) in [
+            (&token_a, vec!["Mine", "Both"], false),
+            (&token_b, vec!["Shared", "Both"], true),
+            (&token_b, vec!["Shared"], true),
+        ] {
+            let id = create_test_recipe(&app, token, "R").await["id"]
+                .as_i64()
+                .unwrap();
+            assert_eq!(save(&app, token, id, &tags).await.0, StatusCode::OK);
+            if share {
+                add_recipe_member(&state, "recipe_editors", id, uid_a).await;
+            }
+        }
+
+        assert_eq!(
+            list(&app, &token_a, "?sort=usage").await,
+            [
+                ("Both".into(), 2, 1),
+                ("Mine".into(), 1, 1),
+                ("Shared".into(), 2, 0),
+                ("Aaa".into(), 0, 0),
+            ]
+        );
+        assert_eq!(
+            list(&app, &token_a, "")
+                .await
+                .into_iter()
+                .map(|t| t.0)
+                .collect::<Vec<_>>(),
+            ["Aaa", "Both", "Mine", "Shared"]
+        );
+        let (status, _) = send_json(&app, "GET", "/api/v1/tags?sort=x", Some(&token_a), None).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    /// Migration 018 on data from before it: colliding spellings merge into
+    /// the curated (else smallest) id, recipes keep their tag.
+    #[tokio::test]
+    async fn migration_merges_colliding_tags() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let r1 = create_test_recipe(&app, &token, "R1").await["id"]
+            .as_i64()
+            .unwrap();
+        let r2 = create_test_recipe(&app, &token, "R2").await["id"]
+            .as_i64()
+            .unwrap();
+        exec_sql(
+            &state,
+            &format!(
+                "DROP INDEX tags_lower_id_key; \
+                 INSERT INTO tags (id, svg) VALUES ('vegan', NULL), ('Vegan', 'abc'), ('VEGAN', NULL), \
+                     ('suppe', NULL), ('Suppe', NULL), ('Other', NULL); \
+                 INSERT INTO recipe_tags (recipe_id, tag_id, position) VALUES \
+                     ({r1}, 'vegan', 0), ({r1}, 'VEGAN', 1), ({r1}, 'suppe', 2), \
+                     ({r2}, 'Vegan', 1), ({r2}, 'Other', 0)"
+            ),
+        )
+        .await;
+
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+
+        assert_eq!(tag_ids(&state).await, ["Other", "Suppe", "Vegan"]);
+        assert_eq!(
+            get_recipe_json(&app, &token, r1).await["tags"],
+            serde_json::json!(["Vegan", "Suppe"])
+        );
+        assert_eq!(
+            get_recipe_json(&app, &token, r2).await["tags"],
+            serde_json::json!(["Other", "Vegan"])
+        );
+        // The index is back.
+        assert_eq!(
+            save(&app, &token, r2, &["suppe"]).await.1["tags"],
+            serde_json::json!(["Suppe"])
+        );
+    }
+}
