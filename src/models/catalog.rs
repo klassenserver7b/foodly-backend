@@ -8,7 +8,7 @@ use serde::Serialize;
 pub struct Tag {
     pub id: String,
     pub svg: Option<String>,
-    /// Recipes with this tag that the requesting user can see.
+    /// All recipes with this tag, of all users (global like hashtags, #694).
     pub recipe_count: i64,
     /// Of those, the user's own recipes.
     pub own_count: i64,

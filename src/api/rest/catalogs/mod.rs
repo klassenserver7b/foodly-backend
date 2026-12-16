@@ -2,6 +2,7 @@
 
 use crate::models::catalog::{CatalogResponse, Ingredient, NutritionPer100g, Tag, UnitWeight};
 use crate::services::storage;
+use crate::services::validation::normalize_tag;
 use crate::{AppState, error::AppError};
 use axum::{
     Json, Router,
@@ -45,7 +46,13 @@ pub fn ingredients_router() -> Router<AppState> {
 #[derive(Deserialize)]
 struct TagListQuery {
     sort: Option<String>,
+    q: Option<String>,
+    limit: Option<i64>,
 }
+
+/// Results of `GET /tags?q=` by default and at most.
+pub const TAG_SEARCH_DEFAULT_LIMIT: i64 = 10;
+pub const TAG_SEARCH_MAX_LIMIT: i64 = 50;
 
 #[derive(QueryableByName)]
 struct TagRow {
@@ -59,17 +66,34 @@ struct TagRow {
     own_count: i64,
 }
 
-/// Curated tags (with an icon) and tags on recipes the user can see as owner,
-/// editor or viewer, so tags of other people's private recipes never show.
-/// Ordered by name, or with `sort=usage` by own use, then all visible use.
+/// Without `q`: curated tags (with an icon) and tags on recipes the user can
+/// see, as before #694, so the list stays small. With `q`: a search over all
+/// tags of all users (Foodly-FE #694, option A), prefix matches first, then
+/// by use. Either way the numbers are global like hashtags: `recipeCount`
+/// counts all recipes with the tag, whoever can see them, `ownCount` the
+/// user's own. Only names and numbers are shown, never which recipes.
 async fn list_tags(
     State(state): State<AppState>,
     Extension(user_id): Extension<i64>,
     Query(query): Query<TagListQuery>,
 ) -> Result<Json<CatalogResponse<Tag>>, AppError> {
+    let search = query
+        .q
+        .as_deref()
+        .map(normalize_tag)
+        .filter(|q| !q.is_empty());
+    // `limit` belongs to the search, `sort` to the plain list; each is only
+    // checked where it applies.
+    let limit = query.limit.unwrap_or(TAG_SEARCH_DEFAULT_LIMIT);
+    if search.is_some() && !(1..=TAG_SEARCH_MAX_LIMIT).contains(&limit) {
+        return Err(AppError::Unprocessable(format!(
+            "limit must be between 1 and {TAG_SEARCH_MAX_LIMIT}"
+        )));
+    }
     let order = match query.sort.as_deref() {
         None | Some("name") => "t.id",
         Some("usage") => "own_count DESC, recipe_count DESC, t.id",
+        Some(_) if search.is_some() => "t.id",
         Some(other) => {
             return Err(AppError::Unprocessable(format!(
                 "sort must be one of name, usage (got {other:?})"
@@ -78,21 +102,45 @@ async fn list_tags(
     };
     let mut conn = state.pool.get().await?;
 
-    let rows = diesel::sql_query(format!(
-        "SELECT t.id, t.svg, \
+    // Counts over all recipes; `visible_count` only decides what the plain list shows.
+    let counts = "SELECT t.id, t.svg, \
                 count(r.id) AS recipe_count, \
-                count(r.id) FILTER (WHERE r.owner_id = $1) AS own_count \
+                count(r.id) FILTER (WHERE r.owner_id = $1) AS own_count, \
+                count(r.id) FILTER (WHERE EXISTS ( \
+                    SELECT 1 FROM recipe_access a WHERE a.recipe_id = r.id AND a.user_id = $1) \
+                ) AS visible_count \
          FROM tags t \
          LEFT JOIN recipe_tags rt ON rt.tag_id = t.id \
-         LEFT JOIN recipes r ON r.id = rt.recipe_id AND EXISTS ( \
-             SELECT 1 FROM recipe_access a WHERE a.recipe_id = r.id AND a.user_id = $1) \
-         GROUP BY t.id, t.svg \
-         HAVING t.svg IS NOT NULL OR count(r.id) > 0 \
-         ORDER BY {order}"
-    ))
-    .bind::<BigInt, _>(user_id)
-    .load::<TagRow>(&mut conn)
-    .await?;
+         LEFT JOIN recipes r ON r.id = rt.recipe_id \
+         GROUP BY t.id, t.svg";
+    let rows = if let Some(search) = search {
+        // The same normalization as `normalize_tag`, so legacy spellings like
+        // "Low  Carb" are found by "low c".
+        diesel::sql_query(format!(
+            "SELECT id, svg, recipe_count, own_count FROM ( \
+                 SELECT c.*, lower(regexp_replace(btrim(regexp_replace(btrim(c.id), '^#', '')), '\\s+', ' ', 'g')) AS n \
+                 FROM ({counts}) c \
+                 WHERE c.svg IS NOT NULL OR c.recipe_count > 0 \
+             ) m \
+             WHERE strpos(m.n, lower($2)) > 0 \
+             ORDER BY strpos(m.n, lower($2)) = 1 DESC, recipe_count DESC, id \
+             LIMIT $3"
+        ))
+        .bind::<BigInt, _>(user_id)
+        .bind::<Text, _>(search)
+        .bind::<BigInt, _>(limit)
+        .load::<TagRow>(&mut conn)
+        .await?
+    } else {
+        diesel::sql_query(format!(
+            "SELECT id, svg, recipe_count, own_count FROM ({counts}) t \
+             WHERE t.svg IS NOT NULL OR t.visible_count > 0 \
+             ORDER BY {order}"
+        ))
+        .bind::<BigInt, _>(user_id)
+        .load::<TagRow>(&mut conn)
+        .await?
+    };
 
     let data = rows
         .into_iter()

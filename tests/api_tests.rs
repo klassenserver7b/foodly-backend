@@ -8341,8 +8341,10 @@ mod free_tags {
         assert_eq!(json["tags"], serde_json::json!(["Low  Carb", "Low Carb"]));
     }
 
+    /// #694, option A: the plain list shows curated and visible tags only, the
+    /// numbers in it are global; `?q=` searches all tags of all users.
     #[tokio::test]
-    async fn list_shows_only_visible_and_curated_tags() {
+    async fn list_is_visible_tags_with_global_counts() {
         let state = test_state().await;
         let app = app(state.clone());
         let (token_a, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
@@ -8362,19 +8364,27 @@ mod free_tags {
             StatusCode::OK
         );
 
+        // A6: B's list has no tag that only sits on someone else's private recipe.
+        assert_eq!(list(&app, &token_b, "").await, [("Curated".into(), 0, 0)]);
         assert_eq!(
             list(&app, &token_a, "").await,
             [("Curated".into(), 0, 0), ("Geheim".into(), 1, 1)]
         );
-        assert_eq!(list(&app, &token_b, "").await, [("Curated".into(), 0, 0)]);
+        // A7: the search finds it, with its global count; only names and numbers.
+        assert_eq!(
+            list(&app, &token_b, "?q=geh").await,
+            [("Geheim".into(), 1, 0)]
+        );
+        let (_, json) = send_json(&app, "GET", "/api/v1/tags?q=geh", Some(&token_b), None).await;
+        let keys: Vec<&String> = json["data"][0].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["id", "ownCount", "recipeCount", "svg"]);
 
+        // Shared with B: now in B's list. B's own recipe counts as own, for A too globally.
         add_recipe_member(&state, "recipe_viewers", private, uid_b).await;
         assert_eq!(
             list(&app, &token_b, "").await,
             [("Curated".into(), 0, 0), ("Geheim".into(), 1, 0)]
         );
-
-        // B's own recipe with the same tag (other spelling) counts as own.
         let own_b = create_test_recipe(&app, &token_b, "Own").await["id"]
             .as_i64()
             .unwrap();
@@ -8388,7 +8398,149 @@ mod free_tags {
         );
         assert_eq!(
             list(&app, &token_a, "").await,
-            [("Curated".into(), 0, 0), ("Geheim".into(), 1, 1)]
+            [("Curated".into(), 0, 0), ("Geheim".into(), 2, 1)]
+        );
+
+        // Deleting lowers the count; a tag without recipes and icon disappears, also from the search.
+        for (token, id) in [(&token_b, own_b), (&token_a, private)] {
+            let (status, _) = send_json(
+                &app,
+                "DELETE",
+                &format!("/api/v1/recipes/{id}"),
+                Some(token),
+                None,
+            )
+            .await;
+            assert!(status.is_success());
+        }
+        assert_eq!(list(&app, &token_a, "").await, [("Curated".into(), 0, 0)]);
+        assert!(list(&app, &token_b, "?q=geh").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_orders_and_limits() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token_a, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let (token_b, _) = register_test_user(&app, "B", "b@example.com", "password123").await;
+        exec_sql(
+            &state,
+            "INSERT INTO tags (id, svg) VALUES ('Vegetarisch', 'abc'); INSERT INTO tags (id) VALUES ('Low  Carb')",
+        )
+        .await;
+        // B's private recipes: "Vegan" twice, "Kaum vegan" once, "Low  Carb" (legacy spelling) once.
+        for tags in [
+            vec!["Vegan", "Kaum vegan"],
+            vec!["Vegan"],
+            vec!["Low  Carb"],
+        ] {
+            let id = create_test_recipe(&app, &token_b, "R").await["id"]
+                .as_i64()
+                .unwrap();
+            assert_eq!(save(&app, &token_b, id, &tags).await.0, StatusCode::OK);
+        }
+
+        // Prefix matches first (by count, then id), then the rest.
+        assert_eq!(
+            list(&app, &token_a, "?q=%20%23VEG").await,
+            [
+                ("Vegan".into(), 2, 0),
+                ("Vegetarisch".into(), 0, 0),
+                ("Kaum vegan".into(), 1, 0),
+            ]
+        );
+        assert_eq!(
+            list(&app, &token_a, "?q=veg&limit=1").await,
+            [("Vegan".into(), 2, 0)]
+        );
+        assert_eq!(
+            list(&app, &token_a, "?q=low%20c").await,
+            [("Low  Carb".into(), 1, 0)]
+        );
+        // An empty search is the plain list.
+        assert_eq!(
+            list(&app, &token_a, "?q=%20").await,
+            [("Vegetarisch".into(), 0, 0)]
+        );
+        // Umlauts match case-insensitively; `limit` only counts for the search,
+        // an unknown `sort` only for the plain list.
+        exec_sql(&state, "INSERT INTO tags (id, svg) VALUES ('Äpfel', 'abc')").await;
+        assert_eq!(
+            list(&app, &token_a, "?q=%C3%A4p").await,
+            [("Äpfel".into(), 0, 0)]
+        );
+        assert_eq!(list(&app, &token_a, "?q=veg&sort=x&limit=1").await.len(), 1);
+        assert_eq!(list(&app, &token_a, "?limit=100").await.len(), 2);
+        for query in ["?q=veg&limit=0", "?q=veg&limit=51", "?sort=x"] {
+            let (status, _) = send_json(
+                &app,
+                "GET",
+                &format!("/api/v1/tags{query}"),
+                Some(&token_a),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}");
+        }
+        // The default limit is 10.
+        let id = create_test_recipe(&app, &token_b, "Many").await["id"]
+            .as_i64()
+            .unwrap();
+        let many: Vec<String> = (0..12).map(|i| format!("Zz{i:02}")).collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(save(&app, &token_b, id, &refs).await.0, StatusCode::OK);
+        assert_eq!(list(&app, &token_a, "?q=zz").await.len(), 10);
+        assert_eq!(list(&app, &token_a, "?q=zz&limit=50").await.len(), 12);
+    }
+
+    /// A8: another spelling of an existing tag maps to it on every save, the
+    /// existing spelling wins and no second tag appears (e.g. after offline).
+    #[tokio::test]
+    async fn other_spellings_merge_into_the_existing_tag() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token_a, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let (token_b, _) = register_test_user(&app, "B", "b@example.com", "password123").await;
+        let first = create_test_recipe(&app, &token_a, "R").await["id"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(
+            save(&app, &token_a, first, &["Vegan"]).await.0,
+            StatusCode::OK
+        );
+
+        // PUT by another user, POST and copy with a body.
+        let other = create_test_recipe(&app, &token_b, "S").await["id"]
+            .as_i64()
+            .unwrap();
+        let (status, json) = save(&app, &token_b, other, &["vegan"]).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["tags"], serde_json::json!(["Vegan"]));
+        let (status, json) = send_json(
+            &app,
+            "POST",
+            "/api/v1/recipes",
+            Some(&token_b),
+            Some(recipe_body("New", &[" Vegan "])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["tags"], serde_json::json!(["Vegan"]));
+        let (status, json) = send_json(
+            &app,
+            "POST",
+            &format!("/api/v1/recipes/{first}/copy"),
+            Some(&token_a),
+            Some(recipe_body("Copy", &["VEGAN", "#vegan"])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["tags"], serde_json::json!(["Vegan"]));
+
+        assert_eq!(tag_ids(&state).await, ["Vegan"]);
+        assert_eq!(
+            list(&app, &token_b, "?q=vegan").await,
+            [("Vegan".into(), 4, 2)]
         );
     }
 
@@ -8407,6 +8559,8 @@ mod free_tags {
             (&token_a, vec!["Mine", "Both"], false),
             (&token_b, vec!["Shared", "Both"], true),
             (&token_b, vec!["Shared"], true),
+            // Not shared with A: not in A's list, but in the counts of "Both" (#694).
+            (&token_b, vec!["Both", "Hidden"], false),
         ] {
             let id = create_test_recipe(&app, token, "R").await["id"]
                 .as_i64()
@@ -8420,7 +8574,7 @@ mod free_tags {
         assert_eq!(
             list(&app, &token_a, "?sort=usage").await,
             [
-                ("Both".into(), 2, 1),
+                ("Both".into(), 3, 1),
                 ("Mine".into(), 1, 1),
                 ("Shared".into(), 2, 0),
                 ("Aaa".into(), 0, 0),
