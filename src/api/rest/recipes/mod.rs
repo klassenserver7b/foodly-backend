@@ -12,7 +12,8 @@ pub use public_links::{PUBLIC_RATE_LIMIT_BURST, public_router};
 
 use crate::models::recipe::{
     CreateRecipe, ImageRef, Order, Recipe, RecipeAccessRights, RecipeFilters, RecipePreview,
-    RecipeRole, RecipeSearchQuery, RecipeShareState, SetRating, UserRating, rating_to_quarters,
+    RecipeRole, RecipeSearchQuery, RecipeShareState, RecipeSyncState, SetRating, UserRating,
+    rating_to_quarters,
 };
 use crate::{AppState, error::AppError};
 use axum::{
@@ -54,6 +55,7 @@ type RecipeRow = (
     Option<i64>,
     DateTime<Utc>,
     DateTime<Utc>,
+    i64,
 );
 
 /// Configures and returns the Axum router for recipe endpoints.
@@ -61,6 +63,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_recipes).post(create_recipe))
         .route("/search", post(search_recipes))
+        .route("/sync-state", get(sync_state))
         .route(
             "/{id}",
             get(get_recipe).put(update_recipe).delete(delete_recipe),
@@ -134,6 +137,7 @@ macro_rules! recipe_cols {
             recipes::main_image_id,
             recipes::created_at,
             recipes::updated_at,
+            recipes::sync_version,
         )
     };
 }
@@ -169,6 +173,7 @@ async fn get_recipe(
         main_image_id,
         created_at,
         updated_at,
+        sync_version,
     ) = rec;
 
     let editors: Vec<i64> = recipe_editors::table
@@ -239,10 +244,48 @@ async fn get_recipe(
         nutrition: helpers::nutrition_from_json(nutrition),
         created_at: Some(created_at.to_rfc3339()),
         updated_at: Some(updated_at.to_rfc3339()),
+        sync_version,
         my_access_since: Some(my_access_since.to_rfc3339()),
         my_role: RecipeRole::from_db(&my_role),
     };
     Ok(Json(recipe))
+}
+
+#[derive(Serialize)]
+struct SyncStateResponse {
+    data: Vec<RecipeSyncState>,
+}
+
+/// `GET /recipes/sync-state`: every recipe the caller can read (owner, direct
+/// and group shares, via `recipe_access`), ordered by id and not paginated, so
+/// a client can diff its whole cache in one request.
+async fn sync_state(
+    State(state): State<AppState>,
+    Extension(u_id): Extension<i64>,
+) -> Result<Json<SyncStateResponse>, AppError> {
+    let mut conn = state.pool.get().await?;
+    let rows: Vec<(i64, i64, String, DateTime<Utc>)> = recipe_access::table
+        .inner_join(recipes::table.on(recipes::id.eq(recipe_access::recipe_id)))
+        .filter(recipe_access::user_id.eq(u_id))
+        .order(recipes::id.asc())
+        .select((
+            recipes::id,
+            recipes::sync_version,
+            recipe_access::role,
+            recipe_access::since,
+        ))
+        .load(&mut conn)
+        .await?;
+    let data = rows
+        .into_iter()
+        .map(|(id, sync_version, role, since)| RecipeSyncState {
+            id,
+            sync_version,
+            my_role: RecipeRole::from_db(&role),
+            my_access_since: since.to_rfc3339(),
+        })
+        .collect();
+    Ok(Json(SyncStateResponse { data }))
 }
 
 /// Splits `(group_id, role)` rows into editor and viewer group ids.
@@ -975,6 +1018,7 @@ async fn fetch_recipes(
             main_image_id,
             created_at,
             updated_at,
+            sync_version,
         ) = rec;
 
         let rec_editors: Vec<i64> = editors
@@ -1028,6 +1072,7 @@ async fn fetch_recipes(
             main_image: main_image_id.and_then(|id| image_map.get(&id).cloned()),
             created_at: Some(created_at.to_rfc3339()),
             updated_at: Some(updated_at.to_rfc3339()),
+            sync_version,
             my_access_since,
             my_role,
         });

@@ -6,7 +6,7 @@ use crate::{AppState, error::AppError};
 use axum::{
     Json, Router,
     extract::{Extension, Path, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderValue, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -15,7 +15,6 @@ use diesel::result::OptionalExtension;
 use diesel::sql_types::{BigInt, Bool, Double, Nullable, Text};
 use diesel_async::RunQueryDsl;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 use crate::schema::{ingredient_aliases, tags};
@@ -23,14 +22,24 @@ use crate::schema::{ingredient_aliases, tags};
 /// Configures and returns the Axum router for tags.
 pub fn tags_router() -> Router<AppState> {
     Router::new()
-        .route("/", get(list_tags))
+        .route(
+            "/",
+            get(list_tags).layer(axum::middleware::from_fn(
+                crate::api::rest::etag::conditional_get,
+            )),
+        )
         // Icons are maintained with the `tag-icon` CLI, not over the API.
         .route("/{id}/icon", get(get_tag_icon))
 }
 
 /// Configures and returns the Axum router for ingredients.
 pub fn ingredients_router() -> Router<AppState> {
-    Router::new().route("/", get(list_ingredients))
+    Router::new().route(
+        "/",
+        get(list_ingredients).layer(axum::middleware::from_fn(
+            crate::api::rest::etag::conditional_get,
+        )),
+    )
 }
 
 #[derive(Deserialize)]
@@ -146,12 +155,12 @@ struct UnitWeightRow {
     grams: f64,
 }
 
-/// The whole catalog, unpaginated (a few hundred entries), with an `ETag` over
-/// the response body: a matching `If-None-Match` gets `304 Not Modified`.
+/// The whole catalog, unpaginated (a few hundred entries). The route's
+/// [`conditional_get`](crate::api::rest::etag::conditional_get) layer adds the
+/// `ETag` and answers `304 Not Modified`.
 async fn list_ingredients(
     State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Response, AppError> {
+) -> Result<Json<CatalogResponse<Ingredient>>, AppError> {
     let mut conn = state.pool.get().await?;
 
     let rows = diesel::sql_query(
@@ -223,44 +232,7 @@ async fn list_ingredients(
         })
         .collect();
 
-    let body =
-        serde_json::to_vec(&CatalogResponse { data }).map_err(|e| AppError::Internal(e.into()))?;
-    let etag = format!("\"{}\"", hex::encode(Sha256::digest(&body)));
-
-    let mut response = if if_none_match_hits(&headers, &etag) {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
-        let mut response = body.into_response();
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
-        response
-    };
-    let response_headers = response.headers_mut();
-    response_headers.insert(
-        header::ETAG,
-        HeaderValue::from_str(&etag).map_err(|e| AppError::Internal(e.into()))?,
-    );
-    // The browser may keep the catalog but must revalidate it on each use;
-    // `private` because the endpoint needs a login.
-    response_headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-cache"),
-    );
-    Ok(response)
-}
-
-/// Whether `If-None-Match` lists `etag` (weak comparison, as RFC 9110 asks for
-/// `If-None-Match`) or is `*`.
-fn if_none_match_hits(headers: &HeaderMap, etag: &str) -> bool {
-    headers
-        .get_all(header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+    Ok(Json(CatalogResponse { data }))
 }
 
 async fn get_tag_icon(

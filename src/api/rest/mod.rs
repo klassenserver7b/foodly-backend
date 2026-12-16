@@ -4,6 +4,7 @@ pub mod admin;
 pub mod auth;
 pub mod catalogs;
 pub mod categories;
+pub mod etag;
 pub mod groups;
 pub mod health;
 pub mod images;

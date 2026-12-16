@@ -65,6 +65,7 @@
 | `nutrition`      | `Nutrition \| null` | Per serving. Full responses only; `null` = none. Optional on write (see below). |
 | `createdAt`      | `timestamp`       | Recipe creation date.                                                           |
 | `updatedAt`      | `timestamp`       | Last **content** update (not sharing/permission changes).                       |
+| `syncVersion`    | `number`          | Grows with every change visible in the detail for any user (content, ratings, shares, owner). Compare for equality. |
 
 > **Nutrition.** `{ kcal, fat, carbs, protein, sugar?, saturatedFat?, fiber?, salt? }`, all numbers `>= 0` (grams, `kcal` in kcal),
 > stored as `recipes.nutrition JSONB`. On `PUT` a missing `nutrition` field keeps the stored value and `null` clears
@@ -279,6 +280,12 @@ A public read-only link to a recipe (Foodly-FE #515). Belongs to the recipe, not
 | `expiresAt` | `string \| null` | RFC 3339; `null` = never expires.                                  |
 
 Stored in `recipe_public_links` with `revoked_at`; only active links (not revoked, not expired) are returned.
+
+### RecipeSyncState (Response-only)
+
+One entry of `GET /recipes/sync-state` (Foodly-FE #624): `{ id, syncVersion, myRole, myAccessSince }` for every
+recipe the user can read. A cached recipe is stale when any of the three differs; `myRole`/`myAccessSince` are per
+user and can change without a new `syncVersion` (group membership).
 
 ### PublicRecipe (Response-only)
 

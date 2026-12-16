@@ -75,6 +75,18 @@ Standard status codes used: `400` (validation), `401` (unauthenticated), `403` (
 All timestamps are ISO 8601 UTC strings using the `+00:00` offset form
 (`"2026-01-15T14:30:00+00:00"`).
 
+### Conditional GET (ETag)
+
+The responses the frontend caches offline carry an `ETag` and `Cache-Control: private, no-cache`:
+`GET /users/me`, `GET /users/me/units`, `GET /tags`, `GET /ingredients` and `GET /categories` (Foodly-FE #624).
+The tag is the SHA-256 of the response body (strong, `"<hex>"`, as `/ingredients` has had since #530), i.e. of what **this** user receives for **this** URL (query string
+included); it changes exactly when that response changes. Sending it back as `If-None-Match` gets
+`304 Not Modified` with the same `ETag` and **no body** while nothing changed, otherwise `200` with the new
+tag. Comparison is weak (`W/` ignored), a list of tags and `*` are accepted. Only `200` responses get a tag.
+CORS allows the `If-None-Match` request header and exposes `ETag`.
+
+Recipes use `syncVersion` and `GET /recipes/sync-state` instead (see Recipes).
+
 ---
 
 ## Health
@@ -529,6 +541,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
       "mainImage": { "id": 1, "hash": "a3f8c2d1e5...", "name": null },
       "createdAt": "2026-01-10T12:00:00+00:00",
       "updatedAt": "2026-03-15T09:30:00+00:00",
+      "syncVersion": 7,
       "myAccessSince": "2026-02-01T08:15:00+00:00",
       "myRole": "owner"
     }
@@ -543,6 +556,8 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
 > **`myRole`:** the *requesting* user's effective role, `"owner"`, `"editor"` or `"viewer"`: the highest over ownership, the direct lists and every group the recipe is shared with that the user currently belongs to (as owner or member of the group). The frontend uses it instead of deriving the role itself.
 
 > **`myAccessSince`:** when the *requesting* user gained access to the recipe, the **earliest** over all their access paths: for the `owner` it equals `createdAt`; for a direct editor/viewer it is the share's `added_at`; through a group it is the later of the group share's `added_at` and the user joining the group (the group owner counts from the share). Use it for "recently shared with you" ordering; `sort.field = "accessSince"` orders by the same value.
+
+> **`syncVersion`** (preview and detail, Foodly-FE #624): a counter that grows with **every** change visible in `GET /recipes/:id` for any user: content (`PUT`, incl. tags, sections, ingredients, steps, nutrition, source, images and main image), ratings of any user (set and delete), editors and viewers (set, leave via `members/me`), group shares, ownership transfer, and the shared rows the detail shows by reference (catalog name of a linked ingredient, image name). It can grow by more than one per request; compare for equality only. It does **not** change for per-user data outside the detail (personal notes, comments, categories, public links) nor for `myRole`/`myAccessSince` (see `GET /recipes/sync-state`). `updatedAt` stays the content timestamp: ratings and shares do not move it, so the conflict check (`baseUpdatedAt`) is unaffected. Existing recipes start at 1.
 
 **Errors:**
 - `400 Bad Request` — malformed query string (`page` / `limit` not integers), or a request body that is not valid JSON syntax. Both are rejected by the axum extractors before the handler runs.
@@ -623,6 +638,7 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
   "nutrition": { "kcal": 650, "fat": 22, "carbs": 80, "protein": 30, "salt": 2.1 },
   "createdAt": "2026-01-10T12:00:00+00:00",
   "updatedAt": "2026-03-15T09:30:00+00:00",
+  "syncVersion": 7,
   "myAccessSince": "2026-01-10T12:00:00+00:00",
   "myRole": "owner"
 }
@@ -636,6 +652,25 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
 - `403 Forbidden` — user has no role on the recipe (directly or through a group).
 
 > `myAccessSince` and `myRole` follow the same semantics as in the previews. `editorGroups`/`viewerGroups` (detail and previews, sorted by id) are the groups the recipe is shared with; they can include groups the caller is not part of.
+
+---
+
+### `GET /api/v1/recipes/sync-state`
+
+Compact state of **every** recipe the user can read (owner, direct share, group share; the same access rule as
+everywhere else), ordered by `id`, **not paginated**. For the frontend's delta sync (Foodly-FE #624): it reloads
+`GET /recipes/:id` only for entries where any of the three values differs from its cache, and drops cached
+recipes that are missing here (deleted, or access revoked).
+
+**Response `200 OK`:**
+```json
+{ "data": [ { "id": 12, "syncVersion": 7, "myRole": "editor", "myAccessSince": "2026-12-01T10:00:00+00:00" } ] }
+```
+
+> `myRole` and `myAccessSince` are per user and can change without a new `syncVersion`, e.g. when the user joins
+> or leaves a group the recipe is shared with. Same semantics as in the previews. No further fields.
+
+**Errors:** `401 Unauthorized`.
 
 ---
 
@@ -814,7 +849,7 @@ An unknown recipe is `404` on every endpoint.
 
 Direct editors and viewers can remove **themselves** ([`DELETE /members/me`](#delete-apiv1recipesidmembersme)). The owner can hand the recipe to one of its editors ([`PUT /owner`](#put-apiv1recipesidowner)).
 
-The two user list endpoints (`PUT /editors`, `PUT /viewers`) replace **one** list and return **all** share lists, because the two lists exclude each other: a user put into one list is removed from the other. A user who switches roles keeps their access date (`added_at`, exposed as `myAccessSince`); a user who stays in a list keeps theirs; a newly added user gets the current time. Duplicate ids are collapsed. Sharing does **not** change the recipe's `updatedAt`.
+The two user list endpoints (`PUT /editors`, `PUT /viewers`) replace **one** list and return **all** share lists, because the two lists exclude each other: a user put into one list is removed from the other. A user who switches roles keeps their access date (`added_at`, exposed as `myAccessSince`); a user who stays in a list keeps theirs; a newly added user gets the current time. Duplicate ids are collapsed. Sharing does **not** change the recipe's `updatedAt` (it does raise `syncVersion`).
 
 ### `PUT /api/v1/recipes/:id/editors`
 
@@ -1507,9 +1542,7 @@ endpoints: the catalog is maintained through migrations. Field reference: [Ingre
 `null` always means "unknown", never 0. `nutritionPer100g` is `null` when every value is unknown; otherwise single
 unknown values are `null`. Entries are ordered by `id`, aliases in insertion order, unit weights by `unit`.
 
-**Caching:** the response carries an `ETag` (a hash of the body) and `Cache-Control: private, no-cache`. A request
-whose `If-None-Match` lists the current ETag (weak `W/` tags and `*` match too) gets **`304 Not Modified`** with an
-empty body.
+**Caching:** `ETag` and `304 Not Modified` as described under *Conditional GET (ETag)*.
 
 ---
 
@@ -1842,6 +1875,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `GET`    | `/api/v1/users?ids=2,3,5`             | yes  | Bulk user lookup (id → name/picture)             |
 | `GET`    | `/api/v1/recipes`                     | yes  | List recipes (preview, paginated)                |
 | `POST`   | `/api/v1/recipes/search`              | yes  | Search/filter/sort recipes (preview, paginated)  |
+| `GET`    | `/api/v1/recipes/sync-state`          | yes  | `syncVersion`, `myRole`, `myAccessSince` of all accessible recipes |
 | `GET`    | `/api/v1/recipes/:id`                 | yes  | Get full recipe                                  |
 | `POST`   | `/api/v1/recipes`                     | yes  | Create recipe                                    |
 | `PUT`    | `/api/v1/recipes/:id`                 | yes  | Update recipe                                    |

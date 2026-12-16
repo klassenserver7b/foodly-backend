@@ -9975,3 +9975,702 @@ mod admin {
         assert!(list["data"][0]["disabledAt"].is_null());
     }
 }
+
+// ─── Delta sync: syncVersion, sync-state, ETag (Foodly-FE #624) ─────────
+
+mod delta_sync {
+    use super::*;
+    use serde_json::json;
+
+    async fn user(app: &axum::Router, name: &str) -> (String, i64) {
+        let email = format!("{}624@example.com", name.to_lowercase());
+        let (token, _) = register_test_user(app, name, &email, "password123").await;
+        let id = me_id(app, &token).await;
+        (token, id)
+    }
+
+    async fn ok(
+        app: &axum::Router,
+        token: &str,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Value {
+        let (status, json) = send_json(app, method, uri, Some(token), body).await;
+        assert!(status.is_success(), "{method} {uri}: {status} {json}");
+        json
+    }
+
+    fn body(name: &str, tags: &[&str], images: &[i64], main: Option<i64>) -> Value {
+        json!({
+            "name": name, "tags": tags, "notes": [], "mainImage": main, "images": images,
+            "sections": [{ "name": null, "steps": ["Rühren"],
+                           "ingredients": [{ "text": "Butter", "amount": "10", "unit": "g" }] }]
+        })
+    }
+
+    async fn new_recipe(app: &axum::Router, token: &str, name: &str) -> i64 {
+        ok(
+            app,
+            token,
+            "POST",
+            "/api/v1/recipes",
+            Some(body(name, &[], &[], None)),
+        )
+        .await["id"]
+            .as_i64()
+            .unwrap()
+    }
+
+    /// `(syncVersion, updatedAt)` as `token` sees them.
+    async fn version(app: &axum::Router, token: &str, id: i64) -> (i64, Value) {
+        let recipe = get_recipe_json(app, token, id).await;
+        (
+            recipe["syncVersion"].as_i64().unwrap(),
+            recipe["updatedAt"].clone(),
+        )
+    }
+
+    /// Asserts that the change since `before` raised `syncVersion` and moved
+    /// `updatedAt` exactly when it was a content change; returns the new state.
+    async fn bumped(
+        app: &axum::Router,
+        token: &str,
+        id: i64,
+        before: &(i64, Value),
+        content: bool,
+        what: &str,
+    ) -> (i64, Value) {
+        let after = version(app, token, id).await;
+        assert!(
+            after.0 > before.0,
+            "{what}: syncVersion {} -> {}",
+            before.0,
+            after.0
+        );
+        assert_eq!(
+            after.1 != before.1,
+            content,
+            "{what}: updatedAt {} -> {}",
+            before.1,
+            after.1
+        );
+        after
+    }
+
+    async fn upload(app: &axum::Router, token: &str, payload: &[u8]) -> i64 {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/images")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .body(Body::from(test_png(payload)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice::<Value>(&bytes).unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn content_tags_and_images_bump() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let id = new_recipe(&app, &owner, "Suppe").await;
+        let uri = format!("/api/v1/recipes/{id}");
+
+        // A GET changes nothing, and the preview carries the same version.
+        let v = version(&app, &owner, id).await;
+        assert_eq!(version(&app, &owner, id).await, v);
+        let list = ok(&app, &owner, "GET", "/api/v1/recipes", None).await;
+        assert_eq!(list["data"][0]["syncVersion"], v.0);
+
+        let put = |b: Value| ok(&app, &owner, "PUT", &uri, Some(b));
+        put(body("Suppe neu", &[], &[], None)).await;
+        let v = bumped(&app, &owner, id, &v, true, "content").await;
+        put(body("Suppe neu", &["Suppe624"], &[], None)).await;
+        let v = bumped(&app, &owner, id, &v, true, "tags").await;
+
+        // Images are attached through the recipe body, so they are content.
+        let img = upload(&app, &owner, b"sync624").await;
+        put(body("Suppe neu", &["Suppe624"], &[img], None)).await;
+        let v = bumped(&app, &owner, id, &v, true, "image added").await;
+        put(body("Suppe neu", &["Suppe624"], &[img], Some(img))).await;
+        let v = bumped(&app, &owner, id, &v, true, "main image").await;
+        put(body("Suppe neu", &["Suppe624"], &[], None)).await;
+        bumped(&app, &owner, id, &v, true, "image removed").await;
+
+        // Shown by reference, edited by no route yet: image name and the
+        // catalog name of a linked ingredient. Writing the same name (the
+        // catalog migrations re-run on every start) counts nothing.
+        put(body("Suppe neu", &["Suppe624"], &[img], Some(img))).await;
+        let v = version(&app, &owner, id).await;
+        exec_sql(
+            &state,
+            &format!("UPDATE images SET name = 'Teller' WHERE id = {img}"),
+        )
+        .await;
+        let v = bumped(&app, &owner, id, &v, false, "image name").await;
+        exec_sql(
+            &state,
+            "UPDATE ingredients SET name = name WHERE name = 'Butter'",
+        )
+        .await;
+        assert_eq!(version(&app, &owner, id).await, v);
+        exec_sql(
+            &state,
+            "UPDATE ingredients SET name = 'Butter624' WHERE name = 'Butter'",
+        )
+        .await;
+        let v = bumped(&app, &owner, id, &v, false, "ingredient renamed").await;
+
+        // Deleting the main image's row (image cleanup) clears main_image_id.
+        exec_sql(
+            &state,
+            &format!("DELETE FROM recipe_images WHERE image_id = {img}; DELETE FROM images WHERE id = {img}"),
+        )
+        .await;
+        bumped(&app, &owner, id, &v, false, "image row deleted").await;
+    }
+
+    #[tokio::test]
+    async fn ratings_shares_groups_and_owner_bump_without_updated_at() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (bob, bob_id) = user(&app, "Bob").await;
+        let (_carol, carol_id) = user(&app, "Carol").await;
+        let id = new_recipe(&app, &owner, "Kuchen").await;
+        let r = |path: &str| format!("/api/v1/recipes/{id}{path}");
+
+        let v = version(&app, &owner, id).await;
+        ok(
+            &app,
+            &owner,
+            "PUT",
+            &r("/viewers"),
+            Some(json!({ "userIds": [bob_id] })),
+        )
+        .await;
+        let v = bumped(&app, &owner, id, &v, false, "viewer set").await;
+
+        // Another user's rating shows in the owner's detail.
+        ok(
+            &app,
+            &bob,
+            "PUT",
+            &r("/ratings/me"),
+            Some(json!({ "rating": 4 })),
+        )
+        .await;
+        let v = bumped(&app, &owner, id, &v, false, "rating set").await;
+        ok(&app, &bob, "DELETE", &r("/ratings/me"), None).await;
+        let v = bumped(&app, &owner, id, &v, false, "rating deleted").await;
+
+        ok(&app, &bob, "DELETE", &r("/members/me"), None).await;
+        let v = bumped(&app, &owner, id, &v, false, "share left").await;
+        ok(
+            &app,
+            &owner,
+            "PUT",
+            &r("/editors"),
+            Some(json!({ "userIds": [bob_id] })),
+        )
+        .await;
+        let v = bumped(&app, &owner, id, &v, false, "editor set").await;
+
+        let group = ok(
+            &app,
+            &owner,
+            "POST",
+            "/api/v1/groups",
+            Some(json!({ "name": "Familie", "members": [carol_id] })),
+        )
+        .await["id"]
+            .as_i64()
+            .unwrap();
+        ok(
+            &app,
+            &owner,
+            "PUT",
+            &r("/groups"),
+            Some(json!({ "editors": [group], "viewers": [] })),
+        )
+        .await;
+        let v = bumped(&app, &owner, id, &v, false, "group share set").await;
+        ok(
+            &app,
+            &owner,
+            "PUT",
+            &r("/groups"),
+            Some(json!({ "editors": [], "viewers": [] })),
+        )
+        .await;
+        let v = bumped(&app, &owner, id, &v, false, "group share removed").await;
+
+        // Bob is an editor, so the transfer may target him; he reads on.
+        ok(
+            &app,
+            &owner,
+            "PUT",
+            &r("/owner"),
+            Some(json!({ "userId": bob_id })),
+        )
+        .await;
+        bumped(&app, &bob, id, &v, false, "owner transfer").await;
+    }
+
+    #[tokio::test]
+    async fn copy_gets_its_own_version_and_leaves_the_original() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let id = new_recipe(&app, &owner, "Brot").await;
+        let before = version(&app, &owner, id).await;
+
+        let copy = ok(
+            &app,
+            &owner,
+            "POST",
+            &format!("/api/v1/recipes/{id}/copy"),
+            None,
+        )
+        .await;
+        let copy_id = copy["id"].as_i64().unwrap();
+        assert_ne!(copy_id, id);
+        assert!(copy["syncVersion"].as_i64().unwrap() >= 1);
+        assert_eq!(version(&app, &owner, id).await, before);
+
+        // Changing the copy leaves the original alone, and vice versa.
+        let copy_before = version(&app, &owner, copy_id).await;
+        ok(
+            &app,
+            &owner,
+            "PUT",
+            &format!("/api/v1/recipes/{copy_id}"),
+            Some(body("Brot 2", &[], &[], None)),
+        )
+        .await;
+        bumped(&app, &owner, copy_id, &copy_before, true, "copy edited").await;
+        assert_eq!(version(&app, &owner, id).await, before);
+    }
+
+    #[tokio::test]
+    async fn conflict_check_still_uses_updated_at() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (bob, bob_id) = user(&app, "Bob").await;
+        let id = new_recipe(&app, &owner, "Salat").await;
+        let uri = format!("/api/v1/recipes/{id}");
+        ok(
+            &app,
+            &owner,
+            "PUT",
+            &format!("{uri}/viewers"),
+            Some(json!({ "userIds": [bob_id] })),
+        )
+        .await;
+        let base = get_recipe_json(&app, &owner, id).await["updatedAt"].clone();
+
+        // A rating in between raises syncVersion but is no conflict.
+        ok(
+            &app,
+            &bob,
+            "PUT",
+            &format!("{uri}/ratings/me"),
+            Some(json!({ "rating": 5 })),
+        )
+        .await;
+        let mut edit = body("Salat neu", &[], &[], None);
+        edit["baseUpdatedAt"] = base.clone();
+        let (status, json) = send_json(&app, "PUT", &uri, Some(&owner), Some(edit.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        // The same base again is stale now: content did change.
+        let (status, _) = send_json(&app, "PUT", &uri, Some(&owner), Some(edit)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    async fn sync_state(app: &axum::Router, token: &str) -> Vec<Value> {
+        ok(app, token, "GET", "/api/v1/recipes/sync-state", None).await["data"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn entry(state: &[Value], id: i64) -> &Value {
+        state.iter().find(|e| e["id"] == id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn sync_state_lists_exactly_the_accessible_recipes() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, _) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+
+        let own = new_recipe(&app, &anna, "Eigenes").await;
+        let direct = new_recipe(&app, &ben, "Direkt").await;
+        let via_group = new_recipe(&app, &carl, "Gruppe").await;
+        let _hidden = new_recipe(&app, &carl, "Fremd").await;
+        ok(
+            &app,
+            &ben,
+            "PUT",
+            &format!("/api/v1/recipes/{direct}/viewers"),
+            Some(json!({ "userIds": [anna_id] })),
+        )
+        .await;
+
+        // Carl's group (without Anna yet) shares both recipes as editor.
+        let group = ok(
+            &app,
+            &carl,
+            "POST",
+            "/api/v1/groups",
+            Some(json!({ "name": "Kochen", "members": [] })),
+        )
+        .await["id"]
+            .as_i64()
+            .unwrap();
+        ok(
+            &app,
+            &carl,
+            "PUT",
+            &format!("/api/v1/recipes/{via_group}/groups"),
+            Some(json!({ "editors": [group], "viewers": [] })),
+        )
+        .await;
+
+        let before = sync_state(&app, &anna).await;
+        let ids: Vec<i64> = before.iter().map(|e| e["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, vec![own, direct]);
+        let detail = get_recipe_json(&app, &anna, direct).await;
+        assert_eq!(
+            before[1],
+            json!({
+                "id": direct,
+                "syncVersion": detail["syncVersion"],
+                "myRole": "viewer",
+                "myAccessSince": detail["myAccessSince"],
+            }),
+            "exactly these four fields"
+        );
+        assert_eq!(before[0]["myRole"], "owner");
+
+        // Anna joins the group: `via_group` appears with the group's role,
+        // the other entries stay as they were.
+        ok(
+            &app,
+            &carl,
+            "PUT",
+            &format!("/api/v1/groups/{group}"),
+            Some(json!({ "members": [anna_id] })),
+        )
+        .await;
+        let joined = sync_state(&app, &anna).await;
+        let ids: Vec<i64> = joined.iter().map(|e| e["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, vec![own, direct, via_group]);
+        assert_eq!(entry(&joined, via_group)["myRole"], "editor");
+        assert_eq!(
+            entry(&joined, via_group)["syncVersion"],
+            get_recipe_json(&app, &carl, via_group).await["syncVersion"]
+        );
+        assert_eq!(entry(&joined, direct), entry(&before, direct));
+
+        // Revoked access and a deleted recipe disappear.
+        ok(
+            &app,
+            &ben,
+            "PUT",
+            &format!("/api/v1/recipes/{direct}/viewers"),
+            Some(json!({ "userIds": [] })),
+        )
+        .await;
+        ok(
+            &app,
+            &anna,
+            "DELETE",
+            &format!("/api/v1/recipes/{own}"),
+            None,
+        )
+        .await;
+        let after = sync_state(&app, &anna).await;
+        let ids: Vec<i64> = after.iter().map(|e| e["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, vec![via_group]);
+    }
+
+    #[tokio::test]
+    async fn group_join_changes_role_and_since_but_not_version() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, _) = user(&app, "Ben").await;
+        let id = new_recipe(&app, &ben, "Geteilt").await;
+        let r = |path: &str| format!("/api/v1/recipes/{id}{path}");
+
+        // Anna joins Ben's group first, the group share comes later; then a
+        // second group with an editor share already in place.
+        let viewers = ok(
+            &app,
+            &ben,
+            "POST",
+            "/api/v1/groups",
+            Some(json!({ "name": "Lesen", "members": [anna_id] })),
+        )
+        .await["id"]
+            .as_i64()
+            .unwrap();
+        let editors = ok(
+            &app,
+            &ben,
+            "POST",
+            "/api/v1/groups",
+            Some(json!({ "name": "Schreiben", "members": [] })),
+        )
+        .await["id"]
+            .as_i64()
+            .unwrap();
+        ok(
+            &app,
+            &ben,
+            "PUT",
+            &r("/groups"),
+            Some(json!({ "editors": [editors], "viewers": [viewers] })),
+        )
+        .await;
+        let before = sync_state(&app, &anna).await;
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0]["myRole"], "viewer");
+
+        ok(
+            &app,
+            &ben,
+            "PUT",
+            &format!("/api/v1/groups/{editors}"),
+            Some(json!({ "members": [anna_id] })),
+        )
+        .await;
+        let after = sync_state(&app, &anna).await;
+        assert_eq!(after[0]["myRole"], "editor");
+        assert_eq!(after[0]["syncVersion"], before[0]["syncVersion"]);
+        assert_eq!(after[0]["myAccessSince"], before[0]["myAccessSince"]);
+
+        // Leaving the viewer group moves `myAccessSince` to the later join.
+        ok(
+            &app,
+            &anna,
+            "DELETE",
+            &format!("/api/v1/groups/{viewers}/members/me"),
+            None,
+        )
+        .await;
+        let left = sync_state(&app, &anna).await;
+        assert_eq!(left[0]["syncVersion"], before[0]["syncVersion"]);
+        assert_ne!(left[0]["myAccessSince"], before[0]["myAccessSince"]);
+    }
+
+    #[tokio::test]
+    async fn migration_keeps_existing_recipes_and_reruns_without_bumps() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (bob, bob_id) = user(&app, "Bob").await;
+        let id = new_recipe(&app, &owner, "Alt").await;
+        ok(
+            &app,
+            &owner,
+            "PUT",
+            &format!("/api/v1/recipes/{id}/viewers"),
+            Some(json!({ "userIds": [bob_id] })),
+        )
+        .await;
+
+        // A database from before 025: no column, no triggers.
+        exec_sql(
+            &state,
+            "ALTER TABLE recipes DROP COLUMN sync_version CASCADE;
+             DROP FUNCTION recipes_bump_sync_version() CASCADE;
+             DROP FUNCTION recipe_children_bump_sync_version() CASCADE;
+             DROP FUNCTION section_children_bump_sync_version() CASCADE;
+             DROP FUNCTION ingredients_bump_sync_version() CASCADE;
+             DROP FUNCTION images_bump_sync_version() CASCADE;",
+        )
+        .await;
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        let v = version(&app, &owner, id).await;
+        assert_eq!(v.0, 1, "existing recipes start at 1");
+
+        // Every start re-runs all migrations (catalog upserts included).
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(version(&app, &owner, id).await, v);
+
+        ok(
+            &app,
+            &bob,
+            "PUT",
+            &format!("/api/v1/recipes/{id}/ratings/me"),
+            Some(json!({ "rating": 3 })),
+        )
+        .await;
+        bumped(&app, &owner, id, &v, false, "rating after migration").await;
+    }
+
+    async fn get(
+        app: &axum::Router,
+        token: &str,
+        uri: &str,
+        if_none_match: Option<&str>,
+    ) -> (StatusCode, axum::http::HeaderMap, axum::body::Bytes) {
+        let mut req = Request::builder()
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(tag) = if_none_match {
+            req = req.header(header::IF_NONE_MATCH, tag);
+        }
+        let response = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, bytes)
+    }
+
+    /// Asserts 200 with an ETag and 304 with an empty body on revalidation;
+    /// returns the tag.
+    async fn etag_roundtrip(app: &axum::Router, token: &str, uri: &str) -> String {
+        let (status, headers, _) = get(app, token, uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        let tag = headers[header::ETAG].to_str().unwrap().to_string();
+        assert!(tag.starts_with('"') && tag.ends_with('"'), "{uri}: {tag}");
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache", "{uri}");
+
+        let (status, headers, bytes) = get(app, token, uri, Some(&tag)).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{uri}");
+        assert!(bytes.is_empty(), "{uri}: 304 without body");
+        assert_eq!(headers[header::ETAG].to_str().unwrap(), tag, "{uri}");
+        tag
+    }
+
+    #[tokio::test]
+    async fn catalogs_answer_304_until_they_change() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, _) = user(&app, "Ben").await;
+
+        let tags = etag_roundtrip(&app, &anna, "/api/v1/tags").await;
+        let categories = etag_roundtrip(&app, &anna, "/api/v1/categories").await;
+        let me = etag_roundtrip(&app, &anna, "/api/v1/users/me").await;
+        let units = etag_roundtrip(&app, &anna, "/api/v1/users/me/units").await;
+        etag_roundtrip(&app, &anna, "/api/v1/ingredients").await;
+
+        // A stale tag gets the full response.
+        let (status, _, bytes) = get(&app, &anna, "/api/v1/tags", Some("W/\"stale\"")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!bytes.is_empty());
+
+        ok(&app, &anna, "POST", "/api/v1/recipes", Some(json!({
+            "name": "Neu", "tags": ["Neu624"], "notes": [], "images": [],
+            "sections": [{ "name": null, "steps": [],
+                           "ingredients": [{ "text": "Mehl", "amount": "1", "unit": "Tasse624" }] }]
+        }))).await;
+        ok(
+            &app,
+            &anna,
+            "POST",
+            "/api/v1/categories",
+            Some(json!({ "name": "Neu", "color": "#fff" })),
+        )
+        .await;
+        ok(
+            &app,
+            &anna,
+            "PATCH",
+            "/api/v1/users/me",
+            Some(json!({ "name": "Anna B." })),
+        )
+        .await;
+        for (uri, old) in [
+            ("/api/v1/tags", &tags),
+            ("/api/v1/categories", &categories),
+            ("/api/v1/users/me", &me),
+            ("/api/v1/users/me/units", &units),
+        ] {
+            let (status, headers, _) = get(&app, &anna, uri, Some(old)).await;
+            assert_eq!(status, StatusCode::OK, "{uri} changed");
+            assert_ne!(headers[header::ETAG].to_str().unwrap(), old, "{uri}");
+        }
+
+        // Different answers, different tags.
+        let (_, headers, _) = get(&app, &ben, "/api/v1/users/me", None).await;
+        let ben_me = headers[header::ETAG].to_str().unwrap().to_string();
+        let (_, headers, _) = get(&app, &anna, "/api/v1/users/me", None).await;
+        assert_ne!(headers[header::ETAG].to_str().unwrap(), ben_me);
+        let (status, _, _) = get(&app, &anna, "/api/v1/users/me", Some(&ben_me)).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Errors carry no tag.
+        let (status, headers, _) = get(&app, &anna, "/api/v1/tags?sort=bogus", None).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(headers.get(header::ETAG).is_none());
+    }
+
+    #[tokio::test]
+    async fn cors_allows_if_none_match_and_exposes_etag() {
+        let app = app(test_state().await);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/api/v1/tags")
+                    .header(header::ORIGIN, "http://localhost:5173")
+                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                    .header(
+                        header::ACCESS_CONTROL_REQUEST_HEADERS,
+                        "authorization, if-none-match",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let allowed = response.headers()[header::ACCESS_CONTROL_ALLOW_HEADERS]
+            .to_str()
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(allowed.contains("if-none-match"), "{allowed}");
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/health")
+                    .header(header::ORIGIN, "http://localhost:5173")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let exposed = response.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS]
+            .to_str()
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(exposed.contains("etag"), "{exposed}");
+    }
+}

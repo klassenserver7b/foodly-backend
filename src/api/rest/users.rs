@@ -41,13 +41,23 @@ pub fn router_with_rate_limit(mode: RateLimitMode) -> Router<AppState> {
         mode,
     );
     Router::new()
-        .route("/me", get(get_me))
+        .route(
+            "/me",
+            get(get_me).layer(axum::middleware::from_fn(
+                crate::api::rest::etag::conditional_get,
+            )),
+        )
         .merge(with_profile_update_rate_limit(
             Router::new().route("/me", axum::routing::patch(patch_me).put(put_me)),
             mode,
         ))
         .merge(profile_picture)
-        .route("/me/units", get(my_units))
+        .route(
+            "/me/units",
+            get(my_units).layer(axum::middleware::from_fn(
+                crate::api::rest::etag::conditional_get,
+            )),
+        )
         .route("/", get(bulk_get_users))
         .route("/search", get(search_users))
 }

@@ -453,7 +453,10 @@ fn cors_layer() -> CorsLayer {
         .allow_headers([
             axum::http::header::AUTHORIZATION,
             axum::http::header::CONTENT_TYPE,
+            // Conditional GET on the cached catalogs (Foodly-FE #624).
+            axum::http::header::IF_NONE_MATCH,
         ])
+        .expose_headers([axum::http::header::ETAG])
 }
 
 #[cfg(test)]

@@ -35,7 +35,14 @@ struct ReorderedRow {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/", get(list_categories).post(create_category))
+        .route(
+            "/",
+            get(list_categories)
+                .layer(axum::middleware::from_fn(
+                    crate::api::rest::etag::conditional_get,
+                ))
+                .post(create_category),
+        )
         .route("/order", put(reorder_categories))
         .route("/{id}", put(update_category).delete(delete_category))
         .route("/{id}/recipes", put(update_category_recipes))

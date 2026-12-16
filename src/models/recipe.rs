@@ -204,6 +204,11 @@ pub struct Recipe {
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// Grows with every change visible in this response for any user
+    /// (content, images, ratings, shares, owner); `updated_at` only moves on
+    /// content changes. See migration 025.
+    #[serde(default)]
+    pub sync_version: i64,
     /// When the requesting user gained access: the earliest over all their
     /// access paths (`created_at` for the owner, the share's `added_at`,
     /// for a group share the later of share and joining the group).
@@ -212,6 +217,19 @@ pub struct Recipe {
     /// The requesting user's effective role.
     #[serde(default)]
     pub my_role: Option<RecipeRole>,
+}
+
+/// One entry of `GET /recipes/sync-state`: what a client compares to decide
+/// whether its cached copy of the recipe is stale. `my_role` and
+/// `my_access_since` are per user and change without a new `sync_version`
+/// (e.g. on joining a group).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeSyncState {
+    pub id: i64,
+    pub sync_version: i64,
+    pub my_role: Option<RecipeRole>,
+    pub my_access_since: String,
 }
 
 // For List endpoint
@@ -236,6 +254,7 @@ pub struct RecipePreview {
     pub main_image: Option<ImageRef>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
+    pub sync_version: i64,
     pub my_access_since: Option<String>,
     pub my_role: Option<RecipeRole>,
 }
@@ -261,6 +280,7 @@ impl From<Recipe> for RecipePreview {
             main_image: recipe.main_image,
             created_at: recipe.created_at,
             updated_at: recipe.updated_at,
+            sync_version: recipe.sync_version,
             my_access_since: recipe.my_access_since,
             my_role: recipe.my_role,
         }
