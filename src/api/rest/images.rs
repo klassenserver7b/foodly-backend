@@ -171,6 +171,12 @@ pub async fn put_image(
     storage::write_image(storage_dir, hash, bytes).await?;
 
     let (image, created) = if let Some(image) = existing {
+        // Restarts the orphan cleanup's grace period: the caller is about to
+        // reference these bytes again (see `services::image_cleanup`).
+        diesel::update(images::table.find(image.0))
+            .set(images::uploaded_at.eq(diesel::dsl::now))
+            .execute(conn)
+            .await?;
         (image, false)
     } else {
         let image = diesel::insert_into(images::table)

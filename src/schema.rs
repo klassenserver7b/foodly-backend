@@ -63,6 +63,7 @@ diesel::table! {
         name -> Nullable<Text>,
         owner_id -> Nullable<BigInt>,
         size_bytes -> BigInt,
+        uploaded_at -> Timestamptz,
     }
 }
 
@@ -244,6 +245,13 @@ diesel::table! {
 }
 
 diesel::table! {
+    image_releases (image_id, released_at) {
+        image_id -> BigInt,
+        released_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     image_uploaders (image_id, user_id) {
         image_id -> BigInt,
         user_id -> BigInt,
@@ -284,4 +292,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     group_members,
     invite_codes,
     image_uploaders,
+    image_releases,
 );

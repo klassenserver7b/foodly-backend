@@ -51,6 +51,8 @@ services:
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
       REGISTRATION_MODE: ${REGISTRATION_MODE:-invite}
       UPLOAD_QUOTA_MB: ${UPLOAD_QUOTA_MB:-200}
+      IMAGE_ORPHAN_GRACE_HOURS: ${IMAGE_ORPHAN_GRACE_HOURS:-24}
+      IMAGE_CLEANUP: ${IMAGE_CLEANUP:-on}
       RATE_LIMIT_MODE: proxy
       # Only Caddy (fixed address below) may set X-Forwarded-For.
       TRUSTED_PROXIES: 172.30.0.10

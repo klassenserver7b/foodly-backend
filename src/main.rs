@@ -32,6 +32,12 @@ async fn run(registration_mode: RegistrationMode) -> anyhow::Result<()> {
         std::env::var("IMAGE_STORAGE_PATH").unwrap_or_else(|_| "./storage/images".to_string());
     let image_storage_path = std::path::PathBuf::from(storage_path_str);
 
+    foodly_backend::services::image_cleanup::spawn(
+        pool.clone(),
+        image_storage_path.clone(),
+        foodly_backend::services::image_cleanup::CleanupConfig::from_env(),
+    );
+
     let state = AppState {
         pool,
         image_storage_path,
