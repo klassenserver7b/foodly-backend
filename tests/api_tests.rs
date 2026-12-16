@@ -4550,6 +4550,303 @@ mod sharing_groups {
         .await;
         assert_eq!(note["text"], "mehr Zucker");
     }
+
+    // ─── Transferring ownership to an editor (Foodly-FE #552) ─────────────
+
+    async fn transfer(
+        app: &axum::Router,
+        token: &str,
+        recipe: i64,
+        to: i64,
+    ) -> (StatusCode, Value) {
+        send(
+            app,
+            token,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}/owner"),
+            Some(serde_json::json!({ "userId": to })),
+        )
+        .await
+    }
+
+    /// Whether search with `accessRights: ["owner"]` finds `recipe` for `token`.
+    async fn owns(app: &axum::Router, token: &str, recipe: i64) -> bool {
+        let (_, data) = search(app, token, serde_json::json!({ "accessRights": ["owner"] })).await;
+        data.iter().any(|r| r["id"].as_i64() == Some(recipe))
+    }
+
+    /// Category ids of `token`'s categories that contain `recipe`.
+    async fn categories_with(app: &axum::Router, token: &str, recipe: i64) -> Vec<i64> {
+        let (_, json) = send(app, token, "GET", "/api/v1/categories", None).await;
+        json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| {
+                c["recipes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.as_i64() == Some(recipe))
+            })
+            .map(|c| c["id"].as_i64().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn owner_transfers_recipe_to_editor() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, owner_id) = user(&app, "Owner").await;
+        let (editor, editor_id) = user(&app, "Editor").await;
+        let (other, other_id) = user(&app, "Other").await;
+        let (viewer, viewer_id) = user(&app, "Viewer").await;
+        let recipe = create_test_recipe(&app, &owner, "Lasagne").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "editors", &[editor_id, other_id]).await;
+        share(&app, &owner, recipe, "viewers", &[viewer_id]).await;
+        let before = get_recipe_json(&app, &owner, recipe).await;
+        let other_since = get_recipe_json(&app, &other, recipe).await["myAccessSince"].clone();
+        let viewer_since = get_recipe_json(&app, &viewer, recipe).await["myAccessSince"].clone();
+
+        let (status, _) = send(
+            &app,
+            &viewer,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}/ratings/me"),
+            Some(serde_json::json!({ "rating": 4 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(
+            &app,
+            &viewer,
+            "POST",
+            &format!("/api/v1/recipes/{recipe}/comments"),
+            Some(serde_json::json!({ "text": "lecker" })),
+        )
+        .await;
+        assert!(status.is_success(), "{status}");
+        let (status, _) = send(
+            &app,
+            &editor,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}/notes/me"),
+            Some(serde_json::json!({ "text": "weniger Salz" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let category = create_test_category(&app, &owner, "Pasta").await["id"]
+            .as_i64()
+            .unwrap();
+        let (status, _) = send(
+            &app,
+            &owner,
+            "PUT",
+            &format!("/api/v1/categories/{category}/recipes"),
+            Some(serde_json::json!({ "recipeIds": [recipe] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _) = send(
+            &app,
+            &owner,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}/notes/me"),
+            Some(serde_json::json!({ "text": "Ofen vorheizen" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let started = chrono::Utc::now();
+        let (status, body) = transfer(&app, &owner, recipe, editor_id).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // The response is the recipe as the caller (now an editor) sees it,
+        // with a fresh editor access date.
+        assert_eq!(body["id"].as_i64(), Some(recipe));
+        assert_eq!(body["owner"].as_i64(), Some(editor_id));
+        let old_owner_since =
+            chrono::DateTime::parse_from_rfc3339(body["myAccessSince"].as_str().unwrap()).unwrap();
+        assert!(old_owner_since >= started, "{old_owner_since} < {started}");
+        // The other members keep their access dates.
+        assert_eq!(
+            get_recipe_json(&app, &other, recipe).await["myAccessSince"],
+            other_since
+        );
+        assert_eq!(
+            get_recipe_json(&app, &viewer, recipe).await["myAccessSince"],
+            viewer_since
+        );
+        assert!(
+            owns(&app, &editor, recipe).await,
+            "the new owner finds it as owner"
+        );
+        assert!(
+            !owns(&app, &owner, recipe).await,
+            "the old owner no longer does"
+        );
+
+        let r = get_recipe_json(&app, &editor, recipe).await;
+        assert_eq!(r["owner"].as_i64(), Some(editor_id));
+        let mut editors = ids(&r["editors"]);
+        editors.sort_unstable();
+        assert_eq!(editors, vec![owner_id, other_id]);
+        assert_eq!(ids(&r["viewers"]), vec![viewer_id]);
+        // Owner semantics for `myAccessSince`: the new owner gets `createdAt`.
+        assert_eq!(r["myAccessSince"], r["createdAt"]);
+        assert_eq!(r["updatedAt"], before["updatedAt"]);
+        assert_eq!(
+            r["rating"],
+            serde_json::json!([{ "user": viewer_id, "rating": 4.0 }])
+        );
+        let (_, comments) = send(
+            &app,
+            &editor,
+            "GET",
+            &format!("/api/v1/recipes/{recipe}/comments"),
+            None,
+        )
+        .await;
+        assert_eq!(comments["data"][0]["text"], "lecker");
+        let (_, note) = send(
+            &app,
+            &editor,
+            "GET",
+            &format!("/api/v1/recipes/{recipe}/notes/me"),
+            None,
+        )
+        .await;
+        assert_eq!(note["text"], "weniger Salz");
+        let (_, note) = send(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/recipes/{recipe}/notes/me"),
+            None,
+        )
+        .await;
+        assert_eq!(note["text"], "Ofen vorheizen");
+
+        // Categories are per user: the old owner keeps theirs, the new owner gets none.
+        assert_eq!(categories_with(&app, &owner, recipe).await, vec![category]);
+        assert!(categories_with(&app, &editor, recipe).await.is_empty());
+
+        // Rights follow the swap: the old owner may edit but no longer share,
+        // the new owner shares and can hand the recipe back.
+        let (status, _) = share(&app, &owner, recipe, "viewers", &[]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = transfer(&app, &owner, recipe, other_id).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = share(&app, &editor, recipe, "viewers", &[viewer_id]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = send(
+            &app,
+            &owner,
+            "DELETE",
+            &format!("/api/v1/recipes/{recipe}/members/me"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "the old owner can now leave"
+        );
+        let (status, _) = transfer(&app, &editor, recipe, owner_id).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn transfer_rejects_non_owner_and_invalid_targets() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, owner_id) = user(&app, "Owner").await;
+        let (editor, editor_id) = user(&app, "Editor").await;
+        let (viewer, viewer_id) = user(&app, "Viewer").await;
+        let (stranger, stranger_id) = user(&app, "Stranger").await;
+        let recipe = create_test_recipe(&app, &owner, "Risotto").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "editors", &[editor_id]).await;
+        share(&app, &owner, recipe, "viewers", &[viewer_id]).await;
+        let before = get_recipe_json(&app, &owner, recipe).await;
+
+        for (token, who) in [
+            (&editor, "editor"),
+            (&viewer, "viewer"),
+            (&stranger, "stranger"),
+        ] {
+            let (status, _) = transfer(&app, token, recipe, editor_id).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{who}");
+        }
+        let (status, _) = transfer(&app, &owner, 999_999, editor_id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // axum rejects the body with a plain-text 422, hence `send_json`.
+        let (status, _) = send_json(
+            &app,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}/owner"),
+            Some(&owner),
+            Some(serde_json::json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "missing userId");
+
+        for (target, who) in [
+            (viewer_id, "viewer"),
+            (stranger_id, "stranger"),
+            (owner_id, "owner"),
+            (999_999, "unknown user"),
+        ] {
+            let (status, _) = transfer(&app, &owner, recipe, target).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{who}");
+        }
+
+        let after = get_recipe_json(&app, &owner, recipe).await;
+        assert_eq!(after["owner"].as_i64(), Some(owner_id));
+        assert_eq!(after["editors"], before["editors"]);
+        assert_eq!(after["viewers"], before["viewers"]);
+    }
+
+    #[tokio::test]
+    async fn new_owner_saves_recipe_with_existing_images() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (editor, editor_id) = user(&app, "Editor").await;
+        let (helper, helper_id) = user(&app, "Helper").await;
+        let main = upload_image_id(&app, &owner, &test_png(b"552 owner main")).await;
+        let gallery = upload_image_id(&app, &owner, &test_png(b"552 owner gallery")).await;
+        let (status, body) =
+            send_recipe_with_images(&app, &owner, None, Some(main), &[gallery]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let recipe = body["id"].as_i64().unwrap();
+        share(&app, &owner, recipe, "editors", &[editor_id, helper_id]).await;
+        // A third person's upload attached to the recipe.
+        let foreign = upload_image_id(&app, &helper, &test_png(b"552 helper upload")).await;
+        let (status, body) =
+            send_recipe_with_images(&app, &helper, Some(recipe), Some(main), &[gallery, foreign])
+                .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = transfer(&app, &owner, recipe, editor_id).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) =
+            send_recipe_with_images(&app, &editor, Some(recipe), Some(main), &[gallery, foreign])
+                .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let image_ids: Vec<i64> = body["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(image_ids, vec![gallery, foreign]);
+        assert_eq!(body["mainImage"]["id"].as_i64(), Some(main));
+    }
 }
 
 // ─── Recipe image references (Foodly-FE #496) ──────────────────────────

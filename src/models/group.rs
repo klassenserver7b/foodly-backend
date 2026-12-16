@@ -37,6 +37,13 @@ pub struct SetRecipeMembers {
     pub user_ids: Vec<i64>,
 }
 
+/// Body of `PUT /recipes/{id}/owner`: the editor who becomes the new owner.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferOwnership {
+    pub user_id: i64,
+}
+
 /// Response of both share endpoints: the two lists after the change, since
 /// setting one list can also remove users from the other.
 #[derive(Debug, Serialize)]

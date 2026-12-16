@@ -2,6 +2,7 @@
 //! shares (decision F3 a). Editor and viewer exclude each other; a user moved
 //! between the lists keeps their `added_at` (`myAccessSince`).
 //! `DELETE /recipes/{id}/members/me`: an editor or viewer leaves the share.
+//! `PUT /recipes/{id}/owner`: the owner hands the recipe to one of its editors.
 use axum::{
     Extension, Json,
     extract::{Path, State},
@@ -13,7 +14,8 @@ use diesel::sql_types::{Array, BigInt};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
 use crate::api::rest::groups::normalize_user_ids;
-use crate::models::group::{RecipeMembers, SetRecipeMembers};
+use crate::models::group::{RecipeMembers, SetRecipeMembers, TransferOwnership};
+use crate::models::recipe::Recipe;
 use crate::schema::{recipe_editors, recipe_viewers, recipes};
 use crate::{AppState, error::AppError};
 
@@ -103,6 +105,73 @@ pub async fn leave_recipe(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Makes a direct editor the owner; the previous owner becomes an editor with
+/// `added_at = now()`. Everything attached to the recipe (other shares,
+/// ratings, comments, notes, images, per-user categories) stays as it is.
+/// Responds with the recipe as `GET /recipes/{id}` shows it to the caller,
+/// who is an editor afterwards.
+pub async fn transfer_ownership(
+    State(state): State<AppState>,
+    Extension(u_id): Extension<i64>,
+    Path(r_id): Path<i64>,
+    Json(payload): Json<TransferOwnership>,
+) -> Result<Json<Recipe>, AppError> {
+    let target = payload.user_id;
+    let mut conn = state.pool.get().await?;
+
+    conn.transaction::<_, AppError, _>(async move |conn| {
+        // Same row lock as `set_members`: a concurrent share or second
+        // transfer must not see the recipe half-way through the swap.
+        let owner_id: i64 = recipes::table
+            .filter(recipes::id.eq(r_id))
+            .select(recipes::owner_id)
+            .for_no_key_update()
+            .first(conn)
+            .await
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("Recipe not found".into()))?;
+        if owner_id != u_id {
+            return Err(AppError::Forbidden);
+        }
+        if target == owner_id {
+            return Err(AppError::Unprocessable(
+                "userId: the owner cannot transfer the recipe to themselves".into(),
+            ));
+        }
+
+        // Taking the target out of the editors doubles as the editor check.
+        let removed = diesel::delete(
+            recipe_editors::table
+                .filter(recipe_editors::recipe_id.eq(r_id))
+                .filter(recipe_editors::user_id.eq(target)),
+        )
+        .execute(conn)
+        .await?;
+        if removed == 0 {
+            return Err(AppError::Unprocessable(
+                "userId: only an editor of the recipe can become its owner".into(),
+            ));
+        }
+
+        diesel::update(recipes::table.filter(recipes::id.eq(r_id)))
+            .set(recipes::owner_id.eq(target))
+            .execute(conn)
+            .await?;
+        diesel::insert_into(recipe_editors::table)
+            .values((
+                recipe_editors::recipe_id.eq(r_id),
+                recipe_editors::user_id.eq(owner_id),
+            ))
+            .execute(conn)
+            .await?;
+        Ok(())
+    })
+    .await?;
+    drop(conn);
+
+    super::get_recipe(State(state), Extension(u_id), Path(r_id)).await
 }
 
 async fn set_members(

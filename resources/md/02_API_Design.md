@@ -691,9 +691,9 @@ Create a personal copy of a recipe. The authenticated user becomes the owner of 
 
 ## Recipe Sharing
 
-Managing who can view/edit a recipe. Only the `owner` may change permissions (editors cannot share). Editors and viewers can only remove **themselves** ([`DELETE /members/me`](#delete-apiv1recipesidmembersme)).
+Managing who can view/edit a recipe. Only the `owner` may change permissions (editors cannot share). Editors and viewers can only remove **themselves** ([`DELETE /members/me`](#delete-apiv1recipesidmembersme)). The owner can hand the recipe to one of its editors ([`PUT /owner`](#put-apiv1recipesidowner)).
 
-Both endpoints replace **one** list and return **both** lists, because the two lists exclude each other: a user put into one list is removed from the other. A user who switches roles keeps their access date (`added_at`, exposed as `myAccessSince`); a user who stays in a list keeps theirs; a newly added user gets the current time. Duplicate ids are collapsed. Sharing does **not** change the recipe's `updatedAt`.
+The two list endpoints (`PUT /editors`, `PUT /viewers`) replace **one** list and return **both** lists, because the two lists exclude each other: a user put into one list is removed from the other. A user who switches roles keeps their access date (`added_at`, exposed as `myAccessSince`); a user who stays in a list keeps theirs; a newly added user gets the current time. Duplicate ids are collapsed. Sharing does **not** change the recipe's `updatedAt`.
 
 ### `PUT /api/v1/recipes/:id/editors`
 
@@ -751,6 +751,33 @@ An editor or viewer removes themselves from the recipe's share (they were not as
 **Errors:**
 - `404 Not Found` — recipe does not exist, or the user is neither editor nor viewer (also when calling it a second time). Unlike other recipe routes, a recipe that exists but is not shared with the user also answers `404`, not `403`.
 - `409 Conflict` — user is the owner (an owner can only delete the recipe).
+
+---
+
+### `PUT /api/v1/recipes/:id/owner`
+
+The owner transfers the recipe to one of its **direct editors** (only editors from `editors`; group roles do not exist yet). In one transaction:
+
+- `owner` becomes the target user, who is removed from `editors`.
+- The previous owner becomes an editor with a new access date (`added_at` = now, exposed to them as `myAccessSince`).
+
+Everything else stays as it is: the other editors and viewers (with their access dates), ratings, comments, personal notes, the main image and gallery images (including images uploaded by others; the new owner can save the recipe with them unchanged). Categories are per user: the previous owner keeps their category assignments, the new owner gets none. Does not change the recipe's `updatedAt`.
+
+For the new owner `myAccessSince` follows the owner rule (equals `createdAt`), so their former editor access date is not kept.
+
+**Request:**
+```json
+{
+  "userId": 2
+}
+```
+
+**Response `200 OK`:** the updated recipe, exactly as [`GET /recipes/:id`](#get-apiv1recipesid) returns it to the caller, who is now an editor.
+
+**Errors:**
+- `403 Forbidden` — user is not the owner (also for editors and viewers of the recipe).
+- `404 Not Found` — recipe does not exist.
+- `422 Unprocessable` — `userId` is the owner themselves, or not a direct editor of the recipe (a viewer, a user without access, or an unknown id).
 
 ---
 
@@ -1494,6 +1521,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/recipes/:id/editors`         | yes  | Set editor list                                  |
 | `PUT`    | `/api/v1/recipes/:id/viewers`         | yes  | Set viewer list                                  |
 | `DELETE` | `/api/v1/recipes/:id/members/me`      | yes  | Leave a recipe share (editor/viewer)             |
+| `PUT`    | `/api/v1/recipes/:id/owner`           | yes  | Transfer ownership to an editor                  |
 | `PUT`    | `/api/v1/recipes/:id/ratings/me`      | yes  | Set own rating                                   |
 | `DELETE` | `/api/v1/recipes/:id/ratings/me`      | yes  | Remove own rating                                |
 | `GET`    | `/api/v1/recipes/:id/notes/me`        | yes  | Own private note                                 |
