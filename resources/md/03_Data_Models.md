@@ -268,6 +268,28 @@ members can read a group; only the owner can modify or delete it.
 
 ---
 
+### MealPlanEntry
+
+A planned recipe or free text for one calendar day and meal (Foodly-FE #658).
+
+| Field       | Type                                     | Notes                                                        |
+|-------------|------------------------------------------|--------------------------------------------------------------|
+| `id`        | `int`                                    | Server-assigned.                                             |
+| `groupId`   | `GroupId \| null`                        | `null` = personal plan of the user.                           |
+| `date`      | `string` (`YYYY-MM-DD`)                  | Local calendar day, no time zone.                            |
+| `meal`      | `"breakfast" \| "lunch" \| "dinner"`      |                                                              |
+| `position`  | `int`                                    | Order within plan, day and meal; ties by `id`.               |
+| `servings`  | `number \| null`                         | Recipe entries only; two decimals like `sizeNumber`.          |
+| `text`      | `string \| null`                         | Free-text entries only, 1–120 characters.                     |
+| `createdBy` | `UserId \| null`                         | `null` after the author was deleted.                          |
+| `recipe`    | `{ id, name, mainImage } \| null`        | `name`/`mainImage` are `null` without access (any more).      |
+
+Constraints: exactly one plan (user or group) and exactly one of recipe and text. Personal plans are read and written
+by their user, group plans by every person of the group. Recipes may only be planned where they are visible: to the
+user, or to every current person of the group. The entry goes with its group, its recipe and (personal) its user.
+
+---
+
 ### PublicLink
 
 A public read-only link to a recipe (Foodly-FE #515). Belongs to the recipe, not to its creator.

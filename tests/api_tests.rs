@@ -10903,3 +10903,672 @@ mod delta_sync {
         assert!(exposed.contains("etag"), "{exposed}");
     }
 }
+
+// ─── Meal planner (Foodly-FE #658) ──────────────────────────────────────
+
+mod meal_plan {
+    use super::*;
+    use serde_json::json;
+
+    async fn user(app: &axum::Router, name: &str) -> (String, i64) {
+        let email = format!("{}658@example.com", name.to_lowercase());
+        let (token, _) = register_test_user(app, name, &email, "password123").await;
+        let id = me_id(app, &token).await;
+        (token, id)
+    }
+
+    async fn call(
+        app: &axum::Router,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        send_json(app, method, &format!("/api/v1{path}"), Some(token), body).await
+    }
+
+    async fn recipe(app: &axum::Router, token: &str, name: &str, main_image: Option<i64>) -> i64 {
+        let (status, body) = call(
+            app,
+            token,
+            "POST",
+            "/recipes",
+            Some(json!({
+                "name": name, "notes": [], "images": [], "sections": [], "mainImage": main_image
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["id"].as_i64().unwrap()
+    }
+
+    async fn group(app: &axum::Router, owner: &str, members: &[i64]) -> i64 {
+        let (status, body) = call(
+            app,
+            owner,
+            "POST",
+            "/groups",
+            Some(json!({ "name": "WG", "members": members })),
+        )
+        .await;
+        assert!(status.is_success(), "{body}");
+        body["id"].as_i64().unwrap()
+    }
+
+    async fn add(app: &axum::Router, token: &str, body: Value) -> (StatusCode, Value) {
+        call(app, token, "POST", "/meal-plan/entries", Some(body)).await
+    }
+
+    async fn list(app: &axum::Router, token: &str, query: &str) -> (StatusCode, Value) {
+        call(app, token, "GET", &format!("/meal-plan?{query}"), None).await
+    }
+
+    fn ids(list: &Value) -> Vec<i64> {
+        list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_i64().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn entries_list_filter_and_order() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+        let wg = group(&app, &ben, &[anna_id]).await;
+        let image = upload_image_id(&app, &anna, &test_png(b"658 main")).await;
+        let soup = recipe(&app, &anna, "Suppe", Some(image)).await;
+
+        // Several entries per meal, each appended; order by date, meal of the day, position.
+        let (status, dinner) = add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-21", "meal": "dinner", "recipeId": soup, "servings": 2.5 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{dinner}");
+        assert_eq!(dinner["position"], 0);
+        assert_eq!(dinner["servings"], 2.5);
+        assert!(dinner["groupId"].is_null());
+        assert_eq!(dinner["createdBy"], anna_id);
+        assert_eq!(dinner["recipe"]["name"], "Suppe");
+        assert_eq!(dinner["recipe"]["mainImage"]["id"], image);
+        assert!(dinner["recipe"]["mainImage"]["hash"].is_string());
+        let (_, second) = add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-21", "meal": "dinner", "text": "  Salat  " }),
+        )
+        .await;
+        assert_eq!(second["position"], 1);
+        assert_eq!(second["text"], "Salat");
+        assert!(second["recipe"].is_null());
+        assert!(second["servings"].is_null());
+        let (_, breakfast) = add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-21", "meal": "breakfast", "text": "Müsli" }),
+        )
+        .await;
+        // Added after dinner, listed before it: lunch comes first in the day, not by name.
+        let (_, lunch) = add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-21", "meal": "lunch", "text": "Brot" }),
+        )
+        .await;
+        let (status, group_entry) = add(
+            &app,
+            &ben,
+            json!({ "groupId": wg, "date": "2026-12-20", "meal": "lunch", "text": "Pizza" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{group_entry}");
+        assert_eq!(group_entry["groupId"], wg);
+        assert_eq!(group_entry["position"], 0);
+        let (_, outside) = add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-28", "meal": "lunch", "text": "Später" }),
+        )
+        .await;
+
+        let (status, all) = list(&app, &anna, "from=2026-12-20&to=2026-12-27").await;
+        assert_eq!(status, StatusCode::OK, "{all}");
+        let expected = vec![
+            group_entry["id"].as_i64().unwrap(),
+            breakfast["id"].as_i64().unwrap(),
+            lunch["id"].as_i64().unwrap(),
+            dinner["id"].as_i64().unwrap(),
+            second["id"].as_i64().unwrap(),
+        ];
+        assert_eq!(ids(&all), expected);
+        assert!(!ids(&all).contains(&outside["id"].as_i64().unwrap()));
+
+        let (_, personal) = list(&app, &anna, "from=2026-12-20&to=2026-12-27&personal=true").await;
+        assert_eq!(ids(&personal), expected[1..].to_vec());
+        let (_, only_group) = list(
+            &app,
+            &anna,
+            &format!("from=2026-12-20&to=2026-12-27&groupId={wg}"),
+        )
+        .await;
+        assert_eq!(ids(&only_group), vec![expected[0]]);
+
+        // Ben sees the group's plan, not Anna's personal one; Carl sees nothing of it.
+        let (_, bens) = list(&app, &ben, "from=2026-12-20&to=2026-12-27").await;
+        assert_eq!(ids(&bens), vec![expected[0]]);
+        let (_, carls) = list(&app, &carl, "from=2026-12-20&to=2026-12-27").await;
+        assert!(ids(&carls).is_empty());
+        let (status, _) = list(
+            &app,
+            &carl,
+            &format!("from=2026-12-20&to=2026-12-27&groupId={wg}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = add(
+            &app,
+            &carl,
+            json!({ "groupId": wg, "date": "2026-12-20", "meal": "lunch", "text": "X" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Range limits: 62 days are fine, 63 are not; backwards and both filters are 422.
+        let (status, _) = list(&app, &anna, "from=2026-12-01&to=2027-01-31").await;
+        assert_eq!(status, StatusCode::OK);
+        for query in [
+            "from=2026-12-01&to=2027-02-01",
+            "from=2026-12-02&to=2026-12-01",
+            &format!("from=2026-12-01&to=2026-12-02&personal=true&groupId={wg}"),
+        ] {
+            let (status, _) = list(&app, &anna, query).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}");
+        }
+        let _ = ben_id;
+    }
+
+    #[tokio::test]
+    async fn create_validation() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let soup = recipe(&app, &anna, "Suppe", None).await;
+        let day = |extra: Value| {
+            let mut body = json!({ "date": "2026-12-21", "meal": "lunch" });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            body
+        };
+        for bad in [
+            json!({}),
+            json!({ "recipeId": soup, "text": "Beides" }),
+            json!({ "text": "   " }),
+            json!({ "text": "x".repeat(121) }),
+            json!({ "text": "Salat", "servings": 2 }),
+            json!({ "recipeId": soup, "servings": 0 }),
+            json!({ "recipeId": soup, "servings": -1 }),
+        ] {
+            let (status, body) = add(&app, &anna, day(bad.clone())).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {body}");
+        }
+        for (date, meal) in [("2026-12-21", "brunch"), ("-5000-01-01", "lunch")] {
+            let (status, _) = add(
+                &app,
+                &anna,
+                json!({ "date": date, "meal": meal, "text": "X" }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{date} {meal}");
+        }
+        let (status, body) = add(&app, &anna, day(json!({ "text": "x".repeat(120) }))).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let (status, body) = add(
+            &app,
+            &anna,
+            day(json!({ "recipeId": soup, "servings": 2.555 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["servings"], 2.56);
+    }
+
+    #[tokio::test]
+    async fn recipe_visibility_rule() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, carl_id) = user(&app, "Carl").await;
+        let wg = group(&app, &anna, &[ben_id]).await;
+        let mine = recipe(&app, &anna, "Nur meins", None).await;
+        let shared = recipe(&app, &anna, "Für die WG", None).await;
+        let carls = recipe(&app, &carl, "Carls", None).await;
+        let (status, _) = call(
+            &app,
+            &anna,
+            "PUT",
+            &format!("/recipes/{shared}/groups"),
+            Some(json!({ "editors": [], "viewers": [wg] })),
+        )
+        .await;
+        assert!(status.is_success());
+
+        // Ben cannot see "Nur meins": not plannable in the group, and not shared on the way.
+        let (status, body) = add(
+            &app,
+            &anna,
+            json!({ "groupId": wg, "date": "2026-12-21", "meal": "dinner", "recipeId": mine }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "RECIPE_NOT_VISIBLE_TO_GROUP");
+        let (status, _) = call(&app, &ben, "GET", &format!("/recipes/{mine}"), None).await;
+        assert_ne!(status, StatusCode::OK);
+        let (status, body) = add(
+            &app,
+            &ben,
+            json!({ "groupId": wg, "date": "2026-12-21", "meal": "dinner", "recipeId": shared }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let shared_entry = body["id"].as_i64().unwrap();
+
+        // Personal plan: only recipes the caller sees; an unknown id gets the same answer.
+        for recipe_id in [carls, 999_999] {
+            let (status, body) = add(
+                &app,
+                &anna,
+                json!({ "date": "2026-12-21", "meal": "dinner", "recipeId": recipe_id }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(body["error"]["code"], "RECIPE_NOT_VISIBLE");
+        }
+
+        // Losing access later keeps the entry; the reader sees only the id.
+        let (status, _) = add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-22", "meal": "dinner", "recipeId": shared }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, _) = call(
+            &app,
+            &anna,
+            "PUT",
+            &format!("/recipes/{shared}/groups"),
+            Some(json!({ "editors": [], "viewers": [] })),
+        )
+        .await;
+        assert!(status.is_success());
+        let (_, bens) = list(&app, &ben, "from=2026-12-21&to=2026-12-21").await;
+        let entry = &bens["data"][0];
+        assert_eq!(entry["id"], shared_entry);
+        assert_eq!(
+            entry["recipe"],
+            json!({ "id": shared, "name": null, "mainImage": null })
+        );
+        let (_, annas) = list(&app, &anna, "from=2026-12-21&to=2026-12-21").await;
+        assert_eq!(annas["data"][0]["recipe"]["name"], "Für die WG");
+        let _ = (anna_id, carl_id);
+    }
+
+    #[tokio::test]
+    async fn update_move_and_delete() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, _) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+        let wg = group(&app, &ben, &[anna_id]).await;
+        let soup = recipe(&app, &anna, "Suppe", None).await;
+
+        let (_, recipe_entry) = add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-21", "meal": "lunch", "recipeId": soup, "servings": 4 }),
+        )
+        .await;
+        let recipe_entry = recipe_entry["id"].as_i64().unwrap();
+        for text in ["A", "B"] {
+            add(
+                &app,
+                &anna,
+                json!({ "date": "2026-12-22", "meal": "dinner", "text": text }),
+            )
+            .await;
+        }
+        let path = format!("/meal-plan/entries/{recipe_entry}");
+
+        // Moving changes day and meal and appends at the end of the target meal.
+        let (status, moved) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &path,
+            Some(json!({ "date": "2026-12-22", "meal": "dinner" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{moved}");
+        assert_eq!(moved["date"], "2026-12-22");
+        assert_eq!(moved["meal"], "dinner");
+        assert_eq!(moved["position"], 2);
+        assert_eq!(moved["servings"], 4);
+        let (_, day) = list(&app, &anna, "from=2026-12-22&to=2026-12-22").await;
+        assert_eq!(*ids(&day).last().unwrap(), recipe_entry);
+
+        // Servings change and clear; text is only for free-text entries.
+        let (_, changed) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &path,
+            Some(json!({ "servings": 1.5 })),
+        )
+        .await;
+        assert_eq!(changed["servings"], 1.5);
+        assert_eq!(changed["position"], 2, "unchanged slot keeps its place");
+        let (_, cleared) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &path,
+            Some(json!({ "servings": null })),
+        )
+        .await;
+        assert!(cleared["servings"].is_null());
+        let (status, _) = call(&app, &anna, "PATCH", &path, Some(json!({ "text": "Nein" }))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Plan, recipe and kind cannot change.
+        for body in [
+            json!({ "groupId": wg }),
+            json!({ "groupId": null }),
+            json!({ "personal": true }),
+            json!({ "recipeId": soup }),
+        ] {
+            let (status, _) = call(&app, &anna, "PATCH", &path, Some(body.clone())).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        }
+
+        // A group entry: every person of the group may change it, a stranger gets 404.
+        let (_, group_entry) = add(
+            &app,
+            &ben,
+            json!({ "groupId": wg, "date": "2026-12-23", "meal": "lunch", "text": "Pizza" }),
+        )
+        .await;
+        let group_path = format!("/meal-plan/entries/{}", group_entry["id"]);
+        let (status, renamed) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &group_path,
+            Some(json!({ "text": "Pizza Margherita" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(renamed["text"], "Pizza Margherita");
+        let (status, _) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &group_path,
+            Some(json!({ "servings": 2 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        for (method, body) in [("PATCH", Some(json!({ "text": "X" }))), ("DELETE", None)] {
+            let (status, _) = call(&app, &carl, method, &group_path, body.clone()).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+            let (status, _) = call(&app, &ben, method, &path, body).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{method} personal of another"
+            );
+        }
+
+        let (status, _) = call(&app, &ben, "DELETE", &group_path, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call(&app, &ben, "DELETE", &group_path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn copy_week() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let wg = group(&app, &anna, &[ben_id]).await;
+        let shared = recipe(&app, &anna, "Geteilt", None).await;
+        let later_private = recipe(&app, &anna, "Später privat", None).await;
+        for r in [shared, later_private] {
+            call(
+                &app,
+                &anna,
+                "PUT",
+                &format!("/recipes/{r}/groups"),
+                Some(json!({ "editors": [], "viewers": [wg] })),
+            )
+            .await;
+        }
+        let entry = |date: &str, meal: &str, content: Value| {
+            let mut body = json!({ "groupId": wg, "date": date, "meal": meal });
+            body.as_object_mut()
+                .unwrap()
+                .extend(content.as_object().unwrap().clone());
+            body
+        };
+        // Week 21.–27.12., with entries on both edges, one before and one after.
+        for body in [
+            entry("2026-12-20", "lunch", json!({ "text": "Davor" })),
+            entry(
+                "2026-12-21",
+                "dinner",
+                json!({ "recipeId": shared, "servings": 3 }),
+            ),
+            entry("2026-12-21", "breakfast", json!({ "text": "Montag früh" })),
+            entry("2026-12-24", "dinner", json!({ "recipeId": later_private })),
+            entry("2026-12-27", "lunch", json!({ "text": "Sonntag" })),
+            entry("2026-12-28", "lunch", json!({ "text": "Danach" })),
+            // Already in the target week: copies go after it.
+            entry("2026-12-28", "breakfast", json!({ "text": "Schon da" })),
+        ] {
+            let (status, body) = add(&app, &anna, body).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+        }
+        // Ben loses access to one recipe: the group may no longer plan it.
+        call(
+            &app,
+            &anna,
+            "PUT",
+            &format!("/recipes/{later_private}/groups"),
+            Some(json!({ "editors": [], "viewers": [] })),
+        )
+        .await;
+        let (_, before) = list(&app, &anna, "from=2026-12-21&to=2026-12-27").await;
+
+        let (status, copied) = call(
+            &app,
+            &ben,
+            "POST",
+            "/meal-plan/copy",
+            Some(json!({ "groupId": wg, "from": "2026-12-21", "to": "2026-12-27", "targetFrom": "2026-12-28" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{copied}");
+        assert_eq!(copied["skipped"], 1);
+        let summary: Vec<(String, String, Value, i64)> = copied["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["date"].as_str().unwrap().to_owned(),
+                    e["meal"].as_str().unwrap().to_owned(),
+                    e["text"].clone(),
+                    e["position"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        let expected: Vec<(String, String, Value, i64)> = vec![
+            (
+                "2026-12-28".into(),
+                "breakfast".into(),
+                json!("Montag früh"),
+                1,
+            ),
+            ("2026-12-28".into(), "dinner".into(), Value::Null, 0),
+            ("2027-01-03".into(), "lunch".into(), json!("Sonntag"), 0),
+        ];
+        assert_eq!(summary, expected);
+        let dinner = &copied["data"][1];
+        assert_eq!(dinner["recipe"]["id"], shared);
+        assert_eq!(dinner["servings"], 3);
+        assert_eq!(dinner["createdBy"], ben_id);
+        assert!(
+            copied["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["groupId"] == wg)
+        );
+
+        // The original week is unchanged.
+        let (_, after) = list(&app, &anna, "from=2026-12-21&to=2026-12-27").await;
+        assert_eq!(before, after);
+
+        // Exactly 31 days are fine; more, dates Postgres cannot hold and a stranger's group are not.
+        let (status, body) = call(
+            &app,
+            &anna,
+            "POST",
+            "/meal-plan/copy",
+            Some(json!({ "from": "2026-12-01", "to": "2026-12-31", "targetFrom": "2027-03-01" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = call(
+            &app,
+            &anna,
+            "POST",
+            "/meal-plan/copy",
+            Some(json!({ "from": "2026-12-01", "to": "2026-12-07", "targetFrom": "9999-12-30" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = call(
+            &app,
+            &anna,
+            "POST",
+            "/meal-plan/copy",
+            Some(json!({ "from": "2026-12-01", "to": "2027-01-01", "targetFrom": "2027-02-01" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (carl, _) = user(&app, "Carl").await;
+        let (status, _) = call(
+            &app,
+            &carl,
+            "POST",
+            "/meal-plan/copy",
+            Some(json!({ "groupId": wg, "from": "2026-12-21", "to": "2026-12-27", "targetFrom": "2026-12-28" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn entries_go_with_group_and_recipe() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (_, ben_id) = user(&app, "Ben").await;
+        let wg = group(&app, &anna, &[ben_id]).await;
+        let soup = recipe(&app, &anna, "Suppe", None).await;
+        let keep = recipe(&app, &anna, "Bleibt", None).await;
+        add(
+            &app,
+            &anna,
+            json!({ "groupId": wg, "date": "2026-12-21", "meal": "lunch", "text": "WG" }),
+        )
+        .await;
+        add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-21", "meal": "lunch", "recipeId": soup }),
+        )
+        .await;
+        add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-21", "meal": "lunch", "recipeId": keep }),
+        )
+        .await;
+
+        let (status, _) = call(&app, &anna, "DELETE", &format!("/groups/{wg}"), None).await;
+        assert!(status.is_success());
+        let (status, _) = call(&app, &anna, "DELETE", &format!("/recipes/{soup}"), None).await;
+        assert!(status.is_success());
+        let (_, left) = list(&app, &anna, "from=2026-12-21&to=2026-12-21").await;
+        let data = left["data"].as_array().unwrap();
+        assert_eq!(data.len(), 1, "{left}");
+        assert_eq!(data[0]["recipe"]["id"], keep);
+    }
+
+    #[tokio::test]
+    async fn migration_constraints_and_rerun() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let soup = recipe(&app, &anna, "Suppe", None).await;
+        let (status, _) = add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-21", "meal": "lunch", "recipeId": soup, "servings": 2 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // Existing data survives a re-run of all migrations.
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        let (_, left) = list(&app, &anna, "from=2026-12-21&to=2026-12-21").await;
+        assert_eq!(left["data"][0]["servings"], 2);
+
+        let mut conn = state.pool.get().await.unwrap();
+        let base = "INSERT INTO meal_plan_entries \
+                    (user_id, group_id, date, meal, position, recipe_id, text) VALUES";
+        for values in [
+            "(NULL, NULL, '2026-12-21', 'lunch', 0, NULL, 'x')".to_string(),
+            format!("({anna_id}, NULL, '2026-12-21', 'lunch', 0, {soup}, 'x')"),
+            format!("({anna_id}, NULL, '2026-12-21', 'lunch', 0, NULL, NULL)"),
+            format!("({anna_id}, NULL, '2026-12-21', 'snack', 0, NULL, 'x')"),
+            format!("({anna_id}, NULL, '2026-12-21', 'lunch', 0, NULL, '')"),
+            format!(
+                "({anna_id}, NULL, '2026-12-21', 'lunch', 0, NULL, '{}')",
+                "x".repeat(121)
+            ),
+        ] {
+            let result = conn.batch_execute(&format!("{base} {values}")).await;
+            assert!(result.is_err(), "accepted {values}");
+        }
+        conn.batch_execute(&format!(
+            "{base} ({anna_id}, NULL, '2026-12-21', 'lunch', 5, NULL, '{}')",
+            "x".repeat(120)
+        ))
+        .await
+        .unwrap();
+    }
+}

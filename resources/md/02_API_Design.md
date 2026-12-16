@@ -1423,6 +1423,102 @@ A member leaves the group (they were not asked when added). Afterwards the group
 
 ---
 
+## Meal Plan
+
+The planner (Foodly-FE #658): entries per **local calendar day** (`date` as `YYYY-MM-DD`, no time zone, years 1–9999,
+otherwise `422`) and meal
+(`breakfast`, `lunch`, `dinner`). Each entry is a recipe or a free text. Every user has a personal plan, every group
+has one plan.
+
+| Plan     | Who reads and writes it                  | Recipes that may be planned                                    |
+|----------|------------------------------------------|----------------------------------------------------------------|
+| Personal | only the user                            | recipes the user can see                                       |
+| Group    | every person of the group (owner, members) | recipes **every current person** of the group can see (`recipe_access`) |
+
+Anyone else gets `404` for the plan's entries and group id. Planning never shares a recipe. Whoever loses access to a
+planned recipe later keeps the entry, but reads it as `recipe: { id, name: null, mainImage: null }` („Kein Zugriff“).
+Entries of a group go with the group, entries of a recipe go with the recipe, personal entries go with their user.
+
+**Entry** (`MealPlanEntry`):
+```json
+{
+  "id": 12,
+  "groupId": 4,
+  "date": "2026-12-21",
+  "meal": "dinner",
+  "position": 0,
+  "servings": 2.5,
+  "text": null,
+  "createdBy": 2,
+  "recipe": { "id": 7, "name": "Linsensuppe", "mainImage": { "id": 3, "hash": "ab12…", "name": null } }
+}
+```
+`groupId: null` = personal plan. A free-text entry has `text` and `recipe: null`; a recipe entry `recipe` and
+`text: null`. `servings` (recipe entries only, optional) follows the rules of `sizeNumber`: up to two decimals,
+rounded half away from zero, between 0.01 and 9999.99, whole values as JSON integers. `position` orders the entries
+of one plan, day and meal; new and moved entries go to the end, ties (two people adding at the same moment) fall back
+to the id. `createdBy` becomes `null` when that user is deleted.
+
+### `GET /api/v1/meal-plan?from=2026-12-21&to=2026-12-27[&groupId=4 | &personal=true]`
+
+All entries from `from` to `to` (both included) of the personal plan and the plans of all the caller's groups,
+or only one group's plan (`groupId`) or only the personal plan (`personal=true`). Sorted by `date`, `meal` (breakfast,
+lunch, dinner), `position`. Not paginated.
+
+**Response `200 OK`:** `{ "data": [MealPlanEntry, …] }`
+
+**Errors:** `422` — more than 62 days, `to` before `from`, or `groupId` together with `personal=true`; `400` — a date
+that is not `YYYY-MM-DD`; `404` — `groupId` of a group the caller is not in.
+
+### `POST /api/v1/meal-plan/entries`
+
+```json
+{ "groupId": 4, "date": "2026-12-21", "meal": "dinner", "recipeId": 7, "servings": 2.5 }
+```
+Exactly one of `recipeId` and `text` (trimmed, 1–120 characters). `groupId` omitted or `null` = personal plan.
+Appended at the end of the meal.
+
+**Response `201 Created`:** the `MealPlanEntry`.
+
+**Errors:**
+- `422` — both or neither of `recipeId`/`text`, a text outside 1–120 characters, `servings` on a free-text entry or
+  outside the limits, an unknown `meal`.
+- `422` with `code: "RECIPE_NOT_VISIBLE"` — personal plan: the caller cannot see the recipe (or it does not exist).
+- `422` with `code: "RECIPE_NOT_VISIBLE_TO_GROUP"` — group plan: not every current person of the group can see it.
+- `404` — a group the caller is not in.
+
+### `PATCH /api/v1/meal-plan/entries/:id`
+
+```json
+{ "date": "2026-12-22", "meal": "lunch", "servings": null, "text": "Reste" }
+```
+Every field optional; `servings: null` clears. A changed `date` or `meal` moves the entry to the end of the target
+meal; otherwise it keeps its place. `text` only for free-text entries, `servings` only for recipe entries (`422`).
+Plan, recipe and kind cannot change: `groupId`, `personal` or `recipeId` in the body is `422` (delete the entry and
+create a new one).
+
+**Response `200 OK`:** the `MealPlanEntry`. **Errors:** `422` as above; `404` — not an entry of the caller's plans.
+
+### `DELETE /api/v1/meal-plan/entries/:id`
+
+**Response `204 No Content`.** `404` — not an entry of the caller's plans.
+
+### `POST /api/v1/meal-plan/copy`
+
+```json
+{ "groupId": 4, "from": "2026-12-21", "to": "2026-12-27", "targetFrom": "2026-12-28" }
+```
+Copies the entries from `from` to `to` (both included, at most 31 days) of **one** plan (`groupId` or personal) so
+that `from` lands on `targetFrom`, keeping meal, order, text and servings. The copies are appended after entries
+already in the target days; the original stays as it is. Recipe entries that may no longer be planned in that plan
+(see the table above) are skipped. `createdBy` of the copies is the caller.
+
+**Response `200 OK`:** `{ "data": [new MealPlanEntry, …], "skipped": 1 }`
+
+**Errors:** `422` — more than 31 days or `to` before `from`; `404` — a group the caller is not in.
+
+---
+
 ## Admin
 
 Admin API for the owners (Foodly-FE #602): see and fix users, groups and invite codes without database access.
@@ -1921,6 +2017,11 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/groups/:id`                  | yes  | Update group                                     |
 | `DELETE` | `/api/v1/groups/:id`                  | yes  | Delete group                                     |
 | `DELETE` | `/api/v1/groups/:id/members/me`       | yes  | Leave a group (member)                           |
+| `GET`    | `/api/v1/meal-plan`                   | yes  | Plan entries of a date range                     |
+| `POST`   | `/api/v1/meal-plan/entries`           | yes  | Plan a recipe or a free text                     |
+| `PATCH`  | `/api/v1/meal-plan/entries/:id`       | yes  | Move or change an entry                          |
+| `DELETE` | `/api/v1/meal-plan/entries/:id`       | yes  | Delete an entry                                  |
+| `POST`   | `/api/v1/meal-plan/copy`              | yes  | Copy a date range within one plan                |
 | `GET`    | `/api/v1/admin/users`                 | admin | List/search users                               |
 | `PATCH`  | `/api/v1/admin/users/:id`             | admin | Edit name/email                                 |
 | `POST`   | `/api/v1/admin/users/:id/reset-password` | admin | Temporary password, end sessions             |

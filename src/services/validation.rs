@@ -34,6 +34,21 @@ pub fn check_opt_max_chars(field: &str, value: Option<&str>, max: usize) -> Resu
     value.map_or(Ok(()), |v| check_max_chars(field, v, max))
 }
 
+/// Rejects a value for a NUMERIC(6,2) column with `> 0` check (recipe `sizeNumber`, plan
+/// `servings`) unless what will be stored lies between 0.01 and 9999.99. The column rounds
+/// half away from zero, so below 0.005 it would become 0 and from 9999.995 on it overflows.
+/// Postgres reads a float8 with 15 significant digits, so this compares that reading
+/// (9999.994999999996 becomes 9999.995 there). JSON has no NaN/inf; the check is a guard.
+pub fn check_two_decimals(field: &str, value: f64) -> Result<(), AppError> {
+    let as_postgres_reads_it: f64 = format!("{value:.14e}").parse().unwrap_or(f64::NAN);
+    if !(value.is_finite() && (0.005..9999.995).contains(&as_postgres_reads_it)) {
+        return Err(AppError::Unprocessable(format!(
+            "{field} must be greater than 0 and at most 9999.99 (two decimals)"
+        )));
+    }
+    Ok(())
+}
+
 /// Canonical spelling of a user-entered tag: whitespace trimmed and collapsed
 /// to single spaces, one leading `#` removed (`" #Meal   Prep "` → `"Meal Prep"`).
 /// May return an empty string; case is kept, identity is case-insensitive.

@@ -556,6 +556,40 @@ CREATE INDEX idx_recipe_public_links_recipe ON recipe_public_links(recipe_id);
 
 ---
 
+### `meal_plan_entries`
+
+The planner (Foodly-FE #658, migration 027). `date` is the user's calendar day, hence `DATE` without time zone.
+`position` is not unique: concurrent appends may share a value and are ordered by `id`. `servings` is read as
+`float8` like `recipes.size_number`.
+
+```sql
+CREATE TABLE meal_plan_entries (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id     BIGINT REFERENCES users(id) ON DELETE CASCADE,     -- personal plan
+    group_id    BIGINT REFERENCES groups(id) ON DELETE CASCADE,    -- group plan
+    date        DATE        NOT NULL,
+    meal        TEXT        NOT NULL,                              -- breakfast | lunch | dinner
+    position    INT         NOT NULL,
+    recipe_id   BIGINT REFERENCES recipes(id) ON DELETE CASCADE,
+    text        TEXT,                                              -- free text, 1–120 characters
+    servings    NUMERIC(6,2),
+    created_by  BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (num_nonnulls(user_id, group_id) = 1),
+    CHECK (num_nonnulls(recipe_id, text) = 1),
+    CHECK (meal IN ('breakfast', 'lunch', 'dinner')),
+    CHECK (text IS NULL OR char_length(text) BETWEEN 1 AND 120),
+    CHECK (servings > 0)
+);
+
+CREATE INDEX idx_meal_plan_entries_user_date  ON meal_plan_entries(user_id, date)  WHERE user_id IS NOT NULL;
+CREATE INDEX idx_meal_plan_entries_group_date ON meal_plan_entries(group_id, date) WHERE group_id IS NOT NULL;
+CREATE INDEX idx_meal_plan_entries_recipe     ON meal_plan_entries(recipe_id);  -- cascade on recipe delete
+```
+
+---
+
 ### View `recipe_access`
 
 The single source of a user's effective role on a recipe: one row per `(recipe_id, user_id)` with
@@ -706,6 +740,9 @@ erDiagram
     users ||--o{ user_categories : "has"
     users ||--o{ groups : "owns"
     users }o--o{ groups : "member of (group_members)"
+    users |o--o{ meal_plan_entries : "personal plan"
+    groups |o--o{ meal_plan_entries : "group plan"
+    recipes |o--o{ meal_plan_entries : "planned"
 
     recipes ||--o{ sections : "contains"
     recipes }o--o{ tags : "tagged (recipe_tags)"
@@ -801,7 +838,8 @@ src/db/migrations/
 ├── 023_recipe_ingredient_display_name.sql -- recipe_ingredients.display_name + check, index on ingredient_id, clearing triggers
 ├── 024_ingredient_saturated_fat.sql -- generated: ingredients.saturated_fat_100g + check, one-off fill from ingredients.json
 ├── 025_recipe_sync_version.sql   -- recipes.sync_version + bump triggers on recipes, its child tables, ingredients.name, images.name
-└── 026_recipe_size_decimal.sql    -- recipes.size_number INT → NUMERIC(6,2) + check > 0 (once), recipes.size_note
+├── 026_recipe_size_decimal.sql    -- recipes.size_number INT → NUMERIC(6,2) + check > 0 (once), recipes.size_note
+└── 027_meal_plan.sql             -- meal_plan_entries (personal and group plans) + checks and indexes
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every

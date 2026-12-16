@@ -4,6 +4,7 @@ pub mod category;
 pub mod comment;
 pub mod group;
 pub mod image;
+pub mod meal_plan;
 pub mod note;
 pub mod public_link;
 pub mod recipe;

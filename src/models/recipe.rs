@@ -109,7 +109,7 @@ impl Nutrition {
 /// Deserializes a present field (value or `null`) into `Some(..)`, so that
 /// together with `#[serde(default)]` an absent field stays `None`: lets a
 /// `PUT` tell "keep the old value" (absent) from "clear it" (`null`).
-fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

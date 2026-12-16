@@ -9,6 +9,7 @@ pub mod groups;
 pub mod health;
 pub mod images;
 pub mod import;
+pub mod meal_plan;
 pub mod recipes;
 pub mod users;
 
@@ -21,5 +22,6 @@ pub fn router() -> Router<crate::AppState> {
         .nest("/users", users::router())
         .nest("/import", import::router())
         .nest("/groups", groups::router())
+        .nest("/meal-plan", meal_plan::router())
         .nest("/admin", admin::router())
 }

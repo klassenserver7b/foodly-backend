@@ -225,6 +225,23 @@ diesel::table! {
 }
 
 diesel::table! {
+    meal_plan_entries (id) {
+        id -> BigInt,
+        user_id -> Nullable<BigInt>,
+        group_id -> Nullable<BigInt>,
+        date -> Date,
+        meal -> Text,
+        position -> Integer,
+        recipe_id -> Nullable<BigInt>,
+        text -> Nullable<Text>,
+        servings -> Nullable<Numeric>,
+        created_by -> Nullable<BigInt>,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     groups (id) {
         id -> BigInt,
         name -> Text,

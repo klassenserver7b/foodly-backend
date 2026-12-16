@@ -25,6 +25,7 @@ pub(super) fn validate_recipe_limits(payload: &CreateRecipe) -> Result<(), AppEr
     use crate::services::validation::{
         MAX_RECIPE_INGREDIENTS, MAX_RECIPE_NOTES, MAX_RECIPE_SECTIONS, MAX_RECIPE_STEPS,
         MAX_RECIPE_TAGS, MAX_TEXT_CHARS, MAX_TITLE_CHARS, check_max_chars, check_opt_max_chars,
+        check_two_decimals,
     };
 
     for (field, count, max) in [
@@ -48,17 +49,7 @@ pub(super) fn validate_recipe_limits(payload: &CreateRecipe) -> Result<(), AppEr
     check_opt_max_chars("sizeText", payload.size_text.as_deref(), MAX_TEXT_CHARS)?;
     check_opt_max_chars("sizeNote", payload.size_note.as_deref(), MAX_TEXT_CHARS)?;
     if let Some(size) = payload.size_number {
-        // The column is NUMERIC(6,2) and rounds half away from zero, so check what will be
-        // stored: below 0.005 it would become 0 (violating `size_number > 0`), from
-        // 9999.995 on it overflows. Postgres reads the float8 with 15 significant digits,
-        // so compare that reading (9999.994999999996 becomes 9999.995 there).
-        // JSON has no NaN/inf, the finiteness check is a guard.
-        let as_postgres_reads_it: f64 = format!("{size:.14e}").parse().unwrap_or(f64::NAN);
-        if !(size.is_finite() && (0.005..9999.995).contains(&as_postgres_reads_it)) {
-            return Err(AppError::Unprocessable(
-                "sizeNumber must be greater than 0 and at most 9999.99 (two decimals)".into(),
-            ));
-        }
+        check_two_decimals("sizeNumber", size)?;
     }
     for note in &payload.notes {
         check_max_chars("notes", note, MAX_TEXT_CHARS)?;
