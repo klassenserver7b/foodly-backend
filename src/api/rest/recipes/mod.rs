@@ -5,7 +5,10 @@
 mod comments;
 mod helpers;
 mod notes;
+mod public_links;
 mod sharing;
+
+pub use public_links::{PUBLIC_RATE_LIMIT_BURST, public_router};
 
 use crate::models::recipe::{
     CreateRecipe, ImageRef, Order, Recipe, RecipeAccessRights, RecipeFilters, RecipePreview,
@@ -27,8 +30,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::schema::{
-    images, recipe_access, recipe_editors, recipe_groups, recipe_images, recipe_tags,
-    recipe_viewers, recipes, user_category_recipes, user_ratings,
+    images, recipe_access, recipe_editors, recipe_groups, recipe_tags, recipe_viewers, recipes,
+    user_category_recipes, user_ratings,
 };
 
 /// Dynamically composed WHERE condition over `recipes` for the search query.
@@ -84,6 +87,14 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/groups", put(sharing::set_groups))
         .route("/{id}/members/me", delete(sharing::leave_recipe))
         .route("/{id}/owner", put(sharing::transfer_ownership))
+        .route(
+            "/{id}/public-links",
+            get(public_links::list_links).post(public_links::create_link),
+        )
+        .route(
+            "/{id}/public-links/{link_id}",
+            delete(public_links::revoke_link),
+        )
 }
 
 /// Hard ceiling for the `page` query parameter. `offset = (page - 1) * limit`
@@ -189,34 +200,9 @@ async fn get_recipe(
         .await?;
     let (editor_groups, viewer_groups) = split_group_roles(groups);
 
-    let tags: Vec<String> = recipe_tags::table
-        .filter(recipe_tags::recipe_id.eq(r_id))
-        .order(recipe_tags::position.asc())
-        .select(recipe_tags::tag_id)
-        .load(&mut conn)
-        .await?;
-
-    let main_image: Option<ImageRef> = match main_image_id {
-        Some(image_id) => images::table
-            .filter(images::id.eq(image_id))
-            .select((images::id, images::hash, images::name))
-            .first::<(i64, String, Option<String>)>(&mut conn)
-            .await
-            .optional()?
-            .map(|(id, hash, name)| ImageRef { id, hash, name }),
-        None => None,
-    };
-
-    let gallery_images: Vec<ImageRef> = recipe_images::table
-        .inner_join(images::table)
-        .filter(recipe_images::recipe_id.eq(r_id))
-        .order(recipe_images::position.asc())
-        .select((images::id, images::hash, images::name))
-        .load(&mut conn)
-        .await?
-        .into_iter()
-        .map(|(id, hash, name)| ImageRef { id, hash, name })
-        .collect();
+    let tags = helpers::fetch_tags(r_id, &mut conn).await?;
+    let (main_image, gallery_images) =
+        helpers::fetch_images(r_id, main_image_id, &mut conn).await?;
 
     let sections = helpers::fetch_sections(r_id, &mut conn).await?;
 

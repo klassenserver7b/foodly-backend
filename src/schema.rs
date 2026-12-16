@@ -244,6 +244,18 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    recipe_public_links (id) {
+        id -> BigInt,
+        recipe_id -> BigInt,
+        token -> Text,
+        created_by -> Nullable<BigInt>,
+        created_at -> Timestamptz,
+        expires_at -> Nullable<Timestamptz>,
+        revoked_at -> Nullable<Timestamptz>,
+    }
+}
+
 // View from migration 019, not emitted by `diesel print-schema`: the
 // effective role (`owner`, `editor`, `viewer`) of a user on a recipe.
 diesel::table! {
@@ -313,6 +325,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     group_members,
     recipe_groups,
     recipe_access,
+    recipe_public_links,
     invite_codes,
     image_uploaders,
     image_releases,

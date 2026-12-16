@@ -896,6 +896,93 @@ For the new owner `myAccessSince` follows the owner rule (equals `createdAt`), s
 
 ---
 
+## Public Recipe Links
+
+A recipe can get **public links** (Foodly-FE #515): anyone with the link reads the recipe without an account, read-only, always in its **current** state (no snapshot). The token (32 random bytes, base64url without padding, 43 characters) is stored in clear so an active link can be copied again; it only reads this one recipe and is secured by expiry and revocation.
+
+Owner and editors (effective role `myRole`, also through a group) list, create and revoke links; viewers and users without access get `403`, an unknown recipe `404`. Links belong to the **recipe**, not to the person who created them: a link stays valid when its creator loses access, until someone revokes it or it expires. Everyone allowed sees every active link with its creator and may revoke any of them. Deleting the recipe deletes its links.
+
+`PublicLink`:
+```json
+{
+  "id": 7,
+  "token": "q5Yv0cVbJ7m6mZ3xg9K0Q3n7bQ1tR8uW2yA4cE6gI8k",
+  "createdAt": "2026-12-16T10:00:00+00:00",
+  "createdBy": 2,
+  "expiresAt": "2026-12-23T10:00:00+00:00"
+}
+```
+`expiresAt` is `null` for a link that never expires; `createdBy` is `null` once the creator's account no longer exists.
+
+### `GET /api/v1/recipes/:id/public-links`
+
+The recipe's **active** links (not revoked, not expired), newest first.
+
+**Response `200 OK`:** `{ "data": PublicLink[], "cursor": null }`
+
+**Errors:** `403` (viewer or no access), `404` (recipe does not exist).
+
+### `POST /api/v1/recipes/:id/public-links`
+
+Creates a link. A recipe has at most **20** active links.
+
+**Request:** `{ "expiresAt": "2026-12-23T10:00:00Z" }`. `expiresAt` absent or `null` means the link never expires; otherwise it must be an RFC 3339 timestamp in the future.
+
+**Response `201 Created`:** the new `PublicLink`.
+
+**Errors:**
+- `400 Bad Request` — `expiresAt` is not an RFC 3339 timestamp string, or not in the future.
+- `403 Forbidden` — viewer or no access.
+- `404 Not Found` — recipe does not exist.
+- `409 Conflict` — the recipe already has 20 active links (revoked and expired ones do not count).
+
+### `DELETE /api/v1/recipes/:id/public-links/:linkId`
+
+Revokes a link (sets its `revoked_at`); from then on it answers `410`. Revoking a revoked or expired link again is `204` as well.
+
+**Response `204 No Content`.**
+
+**Errors:** `403` (viewer or no access), `404` (recipe does not exist, or no link with this id on this recipe).
+
+### `GET /api/v1/public/recipes/:token`
+
+**No authentication.** The recipe behind the link as `PublicRecipe`: the recipe content only.
+
+```json
+{
+  "name": "Ofengemüse",
+  "author": { "displayName": "Anna" },
+  "tags": ["vegan"],
+  "source": "https://example.com/ofengemuese",
+  "time": null,
+  "workMinutes": 15,
+  "overallMinutes": 45,
+  "sizeNumber": 2,
+  "sizeText": "Portionen",
+  "notes": ["Schmeckt auch kalt"],
+  "mainImage": { "id": 3, "hash": "ab12…", "name": null },
+  "images": [],
+  "sections": [ { "id": 1, "name": "Gemüse", "ingredients": [ … ], "steps": ["Schneiden", "Backen"] } ],
+  "nutrition": null,
+  "updatedAt": "2026-12-16T10:00:00+00:00"
+}
+```
+
+`notes` are the recipe's own notes (shown under the title, part of the content). **Not included:** the recipe id, owner and any other user id, editors, viewers, groups, ratings, comments, personal notes (`/notes/me`), `myRole`, `myAccessSince`.
+
+Every response of `/api/v1/public/*` (also errors and `429`) carries `X-Robots-Tag: noindex` and `Cache-Control: no-store`. Rate limited per client IP (same key as the auth limits, see `RATE_LIMIT_MODE`): a burst of 30 requests, then one per second (60 per minute sustained); beyond that `429`.
+
+**Errors:**
+- `404 Not Found` — unknown token (also after the recipe was deleted).
+- `410 Gone` — code `LINK_GONE`: the link was revoked or has expired.
+- `429 Too Many Requests` — rate limit.
+
+Images: the public view loads `mainImage`/`images` through [`GET /images/:hash`](#get-apiv1imageshash), which needs no authentication today. If images move behind Bearer auth or signed URLs (Foodly-FE #504), the public view needs an extra `GET /public/recipes/:token/images/:hash` (not built yet).
+
+Reachability: CORS allows `GET` from the configured `CORS_ALLOWED_ORIGINS` (the frontend that renders the public view), and Caddy proxies every path to the backend, so `/api/v1/public/*` needs no extra configuration.
+
+---
+
 ## Ratings
 
 Ratings are embedded inside the recipe object on read (`rating[]` in preview and detail). These endpoints manage the current user's own rating on a recipe. Rating does not change the recipe's `updatedAt`.
@@ -1647,6 +1734,10 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/recipes/:id/groups`          | yes  | Set editor and viewer groups                     |
 | `DELETE` | `/api/v1/recipes/:id/members/me`      | yes  | Leave a recipe share (editor/viewer)             |
 | `PUT`    | `/api/v1/recipes/:id/owner`           | yes  | Transfer ownership to an editor                  |
+| `GET`    | `/api/v1/recipes/:id/public-links`    | yes  | List active public links (owner/editor)          |
+| `POST`   | `/api/v1/recipes/:id/public-links`    | yes  | Create public link (owner/editor)                |
+| `DELETE` | `/api/v1/recipes/:id/public-links/:lid` | yes | Revoke public link (owner/editor)               |
+| `GET`    | `/api/v1/public/recipes/:token`       | no   | Read recipe via public link (rate limited)       |
 | `PUT`    | `/api/v1/recipes/:id/ratings/me`      | yes  | Set own rating                                   |
 | `DELETE` | `/api/v1/recipes/:id/ratings/me`      | yes  | Remove own rating                                |
 | `GET`    | `/api/v1/recipes/:id/notes/me`        | yes  | Own private note                                 |

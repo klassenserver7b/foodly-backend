@@ -261,6 +261,26 @@ members can read a group; only the owner can modify or delete it.
 
 ---
 
+### PublicLink
+
+A public read-only link to a recipe (Foodly-FE #515). Belongs to the recipe, not to its creator.
+
+| Field       | Type             | Description                                                        |
+|-------------|------------------|--------------------------------------------------------------------|
+| `id`        | `number`         | Link id (for revoking).                                            |
+| `token`     | `string`         | 43 characters, base64url of 32 random bytes; the path segment of the public URL. |
+| `createdAt` | `string`         | RFC 3339.                                                          |
+| `createdBy` | `UserId \| null` | Who created it; `null` once that account no longer exists.         |
+| `expiresAt` | `string \| null` | RFC 3339; `null` = never expires.                                  |
+
+Stored in `recipe_public_links` with `revoked_at`; only active links (not revoked, not expired) are returned.
+
+### PublicRecipe (Response-only)
+
+What `GET /public/recipes/:token` returns: the recipe content (`name`, `tags`, `source`, `time`, `workMinutes`,
+`overallMinutes`, `sizeNumber`, `sizeText`, `notes`, `mainImage`, `images`, `sections`, `nutrition`, `updatedAt`) plus
+`author: { displayName }`. No recipe id, no user ids, no shares, ratings, comments or personal notes.
+
 ## Permissions Matrix
 
 | Action                 | Owner | Editor | Viewer | Other |
@@ -268,7 +288,8 @@ members can read a group; only the owner can modify or delete it.
 | View recipe            | ✅     | ✅      | ✅      | ❌     |
 | Edit recipe content    | ✅     | ✅      | ❌      | ❌     |
 | Delete recipe          | ✅     | ❌      | ❌      | ❌     |
-| Manage editors/viewers | ✅     | ❌      | ❌      | ❌     |
+| Manage editors/viewers | ✅     | ✅      | add viewers only | ❌     |
+| Manage public links    | ✅     | ✅      | ❌      | ❌     |
 | Rate recipe            | ✅     | ✅      | ✅      | ❌     |
 | Copy recipe            | ✅     | ✅      | ✅      | ❌     |
 | Own private note       | ✅     | ✅      | ✅      | ❌     |

@@ -7942,3 +7942,515 @@ async fn test_create_and_copy_ignore_base_updated_at() {
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+// ─── Public recipe links (Foodly-FE #515) ───────────────────────────────
+
+mod public_links {
+    use super::*;
+
+    async fn user(app: &axum::Router, name: &str) -> (String, i64) {
+        let email = format!("{}@example.com", name.to_lowercase());
+        let (token, _) = register_test_user(app, name, &email, "password123").await;
+        let id = me_id(app, &token).await;
+        (token, id)
+    }
+
+    fn links_uri(recipe: i64) -> String {
+        format!("/api/v1/recipes/{recipe}/public-links")
+    }
+
+    async fn create_link(
+        app: &axum::Router,
+        token: &str,
+        recipe: i64,
+        expires_at: Value,
+    ) -> (StatusCode, Value) {
+        send_json(
+            app,
+            "POST",
+            &links_uri(recipe),
+            Some(token),
+            Some(serde_json::json!({ "expiresAt": expires_at })),
+        )
+        .await
+    }
+
+    async fn list_links(app: &axum::Router, token: &str, recipe: i64) -> (StatusCode, Value) {
+        send_json(app, "GET", &links_uri(recipe), Some(token), None).await
+    }
+
+    async fn revoke(app: &axum::Router, token: &str, recipe: i64, link: i64) -> StatusCode {
+        send_json(
+            app,
+            "DELETE",
+            &format!("{}/{link}", links_uri(recipe)),
+            Some(token),
+            None,
+        )
+        .await
+        .0
+    }
+
+    /// Unauthenticated public read: status, headers and JSON body.
+    async fn public_get(
+        app: &axum::Router,
+        link_token: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
+        let req = Request::builder()
+            .uri(format!("/api/v1/public/recipes/{link_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            headers,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    fn future(hours: i64) -> Value {
+        Value::String((chrono::Utc::now() + chrono::Duration::hours(hours)).to_rfc3339())
+    }
+
+    #[tokio::test]
+    async fn owner_creates_lists_and_revokes_links() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, owner_id) = user(&app, "Owner").await;
+        let recipe = create_test_recipe(&app, &owner, "Linsensuppe").await["id"]
+            .as_i64()
+            .unwrap();
+
+        let (status, first) = create_link(&app, &owner, recipe, Value::Null).await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        let token = first["token"].as_str().unwrap();
+        assert_eq!(token.len(), 43);
+        assert!(
+            token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        );
+        assert_eq!(first["createdBy"].as_i64(), Some(owner_id));
+        assert!(first["expiresAt"].is_null());
+        assert!(first["createdAt"].is_string());
+
+        let expires = future(24);
+        let (status, second) = create_link(&app, &owner, recipe, expires).await;
+        assert_eq!(status, StatusCode::CREATED, "{second}");
+        assert!(second["expiresAt"].is_string());
+        assert_ne!(second["token"], first["token"]);
+
+        // An absent expiresAt means never, like null.
+        let (status, third) = send_json(
+            &app,
+            "POST",
+            &links_uri(recipe),
+            Some(&owner),
+            Some(serde_json::json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{third}");
+
+        // Newest first.
+        let (status, list) = list_links(&app, &owner, recipe).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let ids: Vec<i64> = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                third["id"].as_i64().unwrap(),
+                second["id"].as_i64().unwrap(),
+                first["id"].as_i64().unwrap()
+            ]
+        );
+
+        // Revoke: gone from the list, idempotent, 404 for unknown or foreign ids.
+        let first_id = first["id"].as_i64().unwrap();
+        assert_eq!(
+            revoke(&app, &owner, recipe, first_id).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            revoke(&app, &owner, recipe, first_id).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            revoke(&app, &owner, recipe, 999_999).await,
+            StatusCode::NOT_FOUND
+        );
+        let other = create_test_recipe(&app, &owner, "Andere").await["id"]
+            .as_i64()
+            .unwrap();
+        let second_id = second["id"].as_i64().unwrap();
+        assert_eq!(
+            revoke(&app, &owner, other, second_id).await,
+            StatusCode::NOT_FOUND
+        );
+        let (_, list) = list_links(&app, &owner, recipe).await;
+        assert_eq!(list["data"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn create_validates_expiry_and_caps_active_links() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let recipe = create_test_recipe(&app, &owner, "Brot").await["id"]
+            .as_i64()
+            .unwrap();
+
+        for bad in [
+            Value::String((chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()),
+            Value::String("morgen".into()),
+            Value::String("2030-01-01".into()),
+            serde_json::json!(1_900_000_000),
+        ] {
+            let (status, body) = create_link(&app, &owner, recipe, bad.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+        }
+
+        let mut ids = Vec::new();
+        for _ in 0..20 {
+            let (status, link) = create_link(&app, &owner, recipe, Value::Null).await;
+            assert_eq!(status, StatusCode::CREATED, "{link}");
+            ids.push(link["id"].as_i64().unwrap());
+        }
+        let (status, _) = create_link(&app, &owner, recipe, Value::Null).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Revoked and expired links do not count.
+        revoke(&app, &owner, recipe, ids[0]).await;
+        exec_sql(
+            &state,
+            &format!(
+                "UPDATE recipe_public_links SET expires_at = now() - interval '1 minute' WHERE id = {}",
+                ids[1]
+            ),
+        )
+        .await;
+        for _ in 0..2 {
+            let (status, link) = create_link(&app, &owner, recipe, Value::Null).await;
+            assert_eq!(status, StatusCode::CREATED, "{link}");
+        }
+        let (status, _) = create_link(&app, &owner, recipe, Value::Null).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    /// Owner and editors (also through a group) manage links; viewers and
+    /// strangers get 403, an unknown recipe 404. Links belong to the recipe:
+    /// they stay valid when their creator loses access.
+    #[tokio::test]
+    async fn editors_manage_links_viewers_do_not() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (editor, editor_id) = user(&app, "Editor").await;
+        let (group_editor, group_editor_id) = user(&app, "GroupEditor").await;
+        let (viewer, viewer_id) = user(&app, "Viewer").await;
+        let (stranger, _) = user(&app, "Stranger").await;
+        let recipe = create_test_recipe(&app, &owner, "Kuchen").await["id"]
+            .as_i64()
+            .unwrap();
+        let uri = format!("/api/v1/recipes/{recipe}");
+        send_json(
+            &app,
+            "PUT",
+            &format!("{uri}/editors"),
+            Some(&owner),
+            Some(serde_json::json!({ "userIds": [editor_id] })),
+        )
+        .await;
+        send_json(
+            &app,
+            "PUT",
+            &format!("{uri}/viewers"),
+            Some(&owner),
+            Some(serde_json::json!({ "userIds": [viewer_id] })),
+        )
+        .await;
+        let (_, group) = send_json(
+            &app,
+            "POST",
+            "/api/v1/groups",
+            Some(&owner),
+            Some(serde_json::json!({ "name": "Team", "members": [group_editor_id] })),
+        )
+        .await;
+        let (status, _) = send_json(
+            &app,
+            "PUT",
+            &format!("{uri}/groups"),
+            Some(&owner),
+            Some(serde_json::json!({ "editors": [group["id"]], "viewers": [] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, by_owner) = create_link(&app, &owner, recipe, Value::Null).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let mut editor_link = Value::Null;
+        for (token, who) in [(&editor, "editor"), (&group_editor, "group editor")] {
+            let (status, link) = create_link(&app, token, recipe, Value::Null).await;
+            assert_eq!(status, StatusCode::CREATED, "{who}: {link}");
+            let (status, list) = list_links(&app, token, recipe).await;
+            assert_eq!(status, StatusCode::OK, "{who}");
+            // Everyone allowed sees every active link with its creator.
+            assert!(
+                list["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|l| l["id"] == by_owner["id"] && l["createdBy"] == by_owner["createdBy"]),
+                "{who}: {list}"
+            );
+            if who == "editor" {
+                editor_link = link;
+            }
+        }
+        // An editor revokes the owner's link.
+        let (status, _) = send_json(
+            &app,
+            "DELETE",
+            &format!("{uri}/public-links/{}", by_owner["id"]),
+            Some(&group_editor),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        for (token, who) in [(&viewer, "viewer"), (&stranger, "stranger")] {
+            let (status, _) = create_link(&app, token, recipe, Value::Null).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{who}");
+            let (status, _) = list_links(&app, token, recipe).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{who}");
+            let link_id = editor_link["id"].as_i64().unwrap();
+            assert_eq!(
+                revoke(&app, token, recipe, link_id).await,
+                StatusCode::FORBIDDEN,
+                "{who}"
+            );
+        }
+        let (status, _) = create_link(&app, &owner, 999_999, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // The editor loses access; their link keeps working.
+        let (status, _) = send_json(
+            &app,
+            "PUT",
+            &format!("{uri}/editors"),
+            Some(&owner),
+            Some(serde_json::json!({ "userIds": [] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send_json(&app, "GET", &uri, Some(&editor), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) = public_get(&app, editor_link["token"].as_str().unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn public_read_shows_content_only_and_ends_with_the_link() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (viewer, viewer_id) = user(&app, "Viewer").await;
+        let body = serde_json::json!({
+            "name": "Ofengemüse",
+            "tags": ["vegan"],
+            "source": "https://example.com/ofengemuese",
+            "time": null,
+            "workMinutes": 15,
+            "overallMinutes": 45,
+            "sizeNumber": 2,
+            "sizeText": "Portionen",
+            "notes": ["Schmeckt auch kalt"],
+            "mainImage": null,
+            "images": [],
+            "sections": [{
+                "name": "Gemüse",
+                "ingredients": [{ "text": "Karotten", "amount": "3", "unit": null }],
+                "steps": ["Schneiden", "Backen"]
+            }]
+        });
+        let (status, recipe) =
+            send_json(&app, "POST", "/api/v1/recipes", Some(&owner), Some(body)).await;
+        assert!(status.is_success(), "{recipe}");
+        let recipe = recipe["id"].as_i64().unwrap();
+        let uri = format!("/api/v1/recipes/{recipe}");
+        send_json(
+            &app,
+            "PUT",
+            &format!("{uri}/viewers"),
+            Some(&owner),
+            Some(serde_json::json!({ "userIds": [viewer_id] })),
+        )
+        .await;
+        for (path, payload) in [
+            ("notes/me", serde_json::json!({ "text": "Geheime Notiz" })),
+            ("ratings/me", serde_json::json!({ "rating": 4.5 })),
+        ] {
+            let (status, body) = send_json(
+                &app,
+                "PUT",
+                &format!("{uri}/{path}"),
+                Some(&viewer),
+                Some(payload),
+            )
+            .await;
+            assert!(status.is_success(), "{path}: {body}");
+        }
+        let (status, body) = send_json(
+            &app,
+            "POST",
+            &format!("{uri}/comments"),
+            Some(&viewer),
+            Some(serde_json::json!({ "text": "Geheimer Kommentar" })),
+        )
+        .await;
+        assert!(status.is_success(), "{body}");
+
+        let (_, link) = create_link(&app, &owner, recipe, future(1)).await;
+        let token = link["token"].as_str().unwrap().to_string();
+
+        let (status, headers, public) = public_get(&app, &token).await;
+        assert_eq!(status, StatusCode::OK, "{public}");
+        assert_eq!(headers["x-robots-tag"], "noindex");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(public["name"], "Ofengemüse");
+        assert_eq!(
+            public["author"],
+            serde_json::json!({ "displayName": "Owner" })
+        );
+        assert_eq!(public["tags"], serde_json::json!(["vegan"]));
+        assert_eq!(public["notes"], serde_json::json!(["Schmeckt auch kalt"]));
+        assert_eq!(public["sizeNumber"], 2);
+        assert_eq!(public["sections"][0]["steps"][1], "Backen");
+        assert_eq!(public["sections"][0]["ingredients"][0]["text"], "Karotten");
+        for hidden in [
+            "id",
+            "owner",
+            "editors",
+            "viewers",
+            "editorGroups",
+            "viewerGroups",
+            "rating",
+            "comments",
+            "myRole",
+            "myAccessSince",
+        ] {
+            assert!(public.get(hidden).is_none(), "{hidden} must not be public");
+        }
+        let text = public.to_string();
+        assert!(!text.contains("Geheim"), "{text}");
+
+        // Always the current state, not a snapshot.
+        let (status, _) = send_json(
+            &app,
+            "PUT",
+            &uri,
+            Some(&owner),
+            Some(serde_json::json!({
+                "name": "Ofengemüse neu", "tags": [], "notes": [], "images": [], "sections": []
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, public) = public_get(&app, &token).await;
+        assert_eq!(public["name"], "Ofengemüse neu");
+
+        // Unknown 404 (with the same headers), expired 410, revoked 410.
+        let (status, headers, _) = public_get(&app, "unbekannt").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers["x-robots-tag"], "noindex");
+        for path in ["/api/v1/public/recipes/", "/api/v1/public/unbekannt"] {
+            let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(response.headers()["x-robots-tag"], "noindex", "{path}");
+        }
+        exec_sql(
+            &state,
+            &format!(
+                "UPDATE recipe_public_links SET expires_at = now() - interval '1 second' WHERE id = {}",
+                link["id"]
+            ),
+        )
+        .await;
+        let (status, _, body) = public_get(&app, &token).await;
+        assert_eq!(status, StatusCode::GONE, "{body}");
+        assert_eq!(body["error"]["code"], "LINK_GONE");
+        let (_, revoked) = create_link(&app, &owner, recipe, Value::Null).await;
+        revoke(&app, &owner, recipe, revoked["id"].as_i64().unwrap()).await;
+        let (status, _, _) = public_get(&app, revoked["token"].as_str().unwrap()).await;
+        assert_eq!(status, StatusCode::GONE);
+
+        // Deleting the recipe deletes its links: 404.
+        let (_, live) = create_link(&app, &owner, recipe, Value::Null).await;
+        let (status, _) = send_json(&app, "DELETE", &uri, Some(&owner), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _, _) = public_get(&app, live["token"].as_str().unwrap()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn public_read_is_rate_limited_per_ip() {
+        let state = test_state().await;
+        // The full app runs with rate limiting disabled in tests (oneshot has
+        // no ConnectInfo), so mount the public router directly.
+        let router = foodly_backend::api::rest::recipes::public_router(
+            foodly_backend::RateLimitMode::Direct,
+        )
+        .with_state(state);
+        let request = |ip: [u8; 4]| {
+            let mut req = Request::builder()
+                .uri("/recipes/unbekannt")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut()
+                .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    ip, 4000,
+                ))));
+            req
+        };
+        let burst = foodly_backend::api::rest::recipes::PUBLIC_RATE_LIMIT_BURST as usize;
+        // A few extra requests, so one refilled slot on a slow runner does
+        // not make the test flaky.
+        let mut statuses = Vec::new();
+        for _ in 0..burst + 5 {
+            statuses.push(
+                router
+                    .clone()
+                    .oneshot(request([10, 0, 0, 1]))
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert!(
+            statuses[..burst]
+                .iter()
+                .all(|r| r.status() == StatusCode::NOT_FOUND)
+        );
+        let limited = statuses[burst..]
+            .iter()
+            .find(|r| r.status() == StatusCode::TOO_MANY_REQUESTS)
+            .expect("rate limit must apply after the burst");
+        assert_eq!(limited.headers()["x-robots-tag"], "noindex");
+        assert_eq!(limited.headers()["cache-control"], "no-store");
+        // Another client is not affected.
+        let other = router
+            .clone()
+            .oneshot(request([10, 0, 0, 2]))
+            .await
+            .unwrap();
+        assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    }
+}

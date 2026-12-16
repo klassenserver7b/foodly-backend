@@ -367,6 +367,7 @@ pub fn app(state: AppState) -> Router {
         .nest("/api/v1", api::rest::health::router())
         .nest("/api/v1/auth", public.merge(protected_auth))
         .nest("/api/v1/images", images)
+        .nest("/api/v1/public", api::rest::recipes::public_router(mode))
         .nest("/api/v1", rest)
         .layer(cors_layer())
         .with_state(state)

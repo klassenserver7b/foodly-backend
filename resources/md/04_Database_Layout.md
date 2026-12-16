@@ -505,6 +505,28 @@ CREATE INDEX idx_recipe_groups_group ON recipe_groups(group_id);
 
 ---
 
+### `recipe_public_links`
+
+Public read-only links to a recipe (Foodly-FE #515, migration 020). The token is stored in clear so active links can
+be copied again. A link is active while `revoked_at` is null and `expires_at` is null or in the future.
+`created_by` becomes null when that user is deleted; the link stays.
+
+```sql
+CREATE TABLE recipe_public_links (
+    id         BIGSERIAL   PRIMARY KEY,
+    recipe_id  BIGINT      NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+    token      TEXT        NOT NULL UNIQUE,
+    created_by BIGINT      REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ,
+    revoked_at TIMESTAMPTZ
+);
+
+CREATE INDEX idx_recipe_public_links_recipe ON recipe_public_links(recipe_id);
+```
+
+---
+
 ### View `recipe_access`
 
 The single source of a user's effective role on a recipe: one row per `(recipe_id, user_id)` with

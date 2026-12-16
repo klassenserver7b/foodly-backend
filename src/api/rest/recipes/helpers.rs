@@ -1,7 +1,7 @@
 use crate::error::AppError;
 use crate::models::recipe::{
-    CreateRecipe, CreateSection, IngredientRef, Nutrition, Recipe, RecipeIngredient, RecipeRole,
-    Section,
+    CreateRecipe, CreateSection, ImageRef, IngredientRef, Nutrition, Recipe, RecipeIngredient,
+    RecipeRole, Section,
 };
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
@@ -502,6 +502,48 @@ pub(super) async fn replace_recipe_sections(
         insert_section(sec, r_id, s_pos, conn).await?;
     }
     Ok(())
+}
+
+/// The recipe's tag names in their stored order.
+pub(super) async fn fetch_tags(
+    r_id: i64,
+    conn: &mut AsyncPgConnection,
+) -> Result<Vec<String>, AppError> {
+    Ok(recipe_tags::table
+        .filter(recipe_tags::recipe_id.eq(r_id))
+        .order(recipe_tags::position.asc())
+        .select(recipe_tags::tag_id)
+        .load(conn)
+        .await?)
+}
+
+/// The recipe's main image and its gallery in order.
+pub(super) async fn fetch_images(
+    r_id: i64,
+    main_image_id: Option<i64>,
+    conn: &mut AsyncPgConnection,
+) -> Result<(Option<ImageRef>, Vec<ImageRef>), AppError> {
+    let main_image = match main_image_id {
+        Some(image_id) => images::table
+            .filter(images::id.eq(image_id))
+            .select((images::id, images::hash, images::name))
+            .first::<(i64, String, Option<String>)>(conn)
+            .await
+            .optional()?
+            .map(|(id, hash, name)| ImageRef { id, hash, name }),
+        None => None,
+    };
+    let gallery = recipe_images::table
+        .inner_join(images::table)
+        .filter(recipe_images::recipe_id.eq(r_id))
+        .order(recipe_images::position.asc())
+        .select((images::id, images::hash, images::name))
+        .load::<(i64, String, Option<String>)>(conn)
+        .await?
+        .into_iter()
+        .map(|(id, hash, name)| ImageRef { id, hash, name })
+        .collect();
+    Ok((main_image, gallery))
 }
 
 /// The recipe's owner and the user's effective role on it (view

@@ -1,0 +1,362 @@
+//! Public read-only recipe links (Foodly-FE #515).
+//!
+//! `GET/POST /recipes/{id}/public-links` and `DELETE
+//! /recipes/{id}/public-links/{linkId}`: owner and editors (effective role,
+//! also through a group) list, create and revoke them; viewers get 403.
+//! Links belong to the recipe, not to their creator.
+//! `GET /public/recipes/{token}` (no auth): the current recipe content.
+use std::sync::Arc;
+
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, State},
+    http::{HeaderValue, StatusCode, header},
+    response::Response,
+    routing::get,
+};
+use chrono::{DateTime, Utc};
+use diesel::prelude::*;
+use diesel::result::OptionalExtension;
+use diesel_async::{AsyncConnection, RunQueryDsl};
+use rand::rngs::SysRng;
+use rand::{RngExt, TryRng, rng};
+use tower_governor::GovernorLayer;
+use tower_governor::governor::GovernorConfigBuilder;
+
+use super::{PaginatedResponse, helpers};
+use crate::models::public_link::{CreatePublicLink, PublicAuthor, PublicLink, PublicRecipe};
+use crate::schema::{recipe_public_links, recipes, users};
+use crate::{
+    AppState, RateLimitMode, SecureClientIpKeyExtractor, error::AppError, governor_error_response,
+};
+
+/// Most active (not revoked, not expired) links a recipe may have.
+pub const MAX_ACTIVE_LINKS: i64 = 20;
+
+/// Public reads per client IP: a burst of this many, then one per second
+/// (60 per minute sustained).
+pub const PUBLIC_RATE_LIMIT_BURST: u32 = 30;
+
+type LinkRow = (
+    i64,
+    String,
+    DateTime<Utc>,
+    Option<i64>,
+    Option<DateTime<Utc>>,
+);
+
+fn to_link((id, token, created_at, created_by, expires_at): LinkRow) -> PublicLink {
+    PublicLink {
+        id,
+        token,
+        created_at: created_at.to_rfc3339(),
+        created_by,
+        expires_at: expires_at.map(|t| t.to_rfc3339()),
+    }
+}
+
+/// 32 random bytes, base64url without padding (43 characters).
+fn generate_token() -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut bytes = [0u8; 32];
+    if SysRng.try_fill_bytes(&mut bytes).is_err() {
+        rng().fill(&mut bytes);
+    }
+    let mut out = String::with_capacity(43);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..=chunk.len() {
+            out.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]));
+        }
+    }
+    out
+}
+
+/// `expiresAt`: absent or `null` = never; otherwise an RFC 3339 timestamp in
+/// the future, else 400.
+fn parse_expires_at(raw: Option<&serde_json::Value>) -> Result<Option<DateTime<Utc>>, AppError> {
+    let bad = |msg: String| AppError::Coded(StatusCode::BAD_REQUEST, "BAD_REQUEST", msg);
+    let Some(raw) = raw.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let ts = raw
+        .as_str()
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|ts| ts.with_timezone(&Utc))
+        .ok_or_else(|| {
+            bad(format!(
+                "expiresAt is not an RFC 3339 timestamp (got {raw})"
+            ))
+        })?;
+    if ts <= Utc::now() {
+        return Err(bad("expiresAt must be in the future".into()));
+    }
+    Ok(Some(ts))
+}
+
+pub(super) async fn list_links(
+    State(state): State<AppState>,
+    Extension(u_id): Extension<i64>,
+    Path(r_id): Path<i64>,
+) -> Result<Json<PaginatedResponse<PublicLink>>, AppError> {
+    let mut conn = state.pool.get().await?;
+    helpers::check_can_edit(r_id, u_id, &mut conn).await?;
+
+    let now = Utc::now();
+    let data = recipe_public_links::table
+        .filter(recipe_public_links::recipe_id.eq(r_id))
+        .filter(recipe_public_links::revoked_at.is_null())
+        .filter(
+            recipe_public_links::expires_at
+                .is_null()
+                .or(recipe_public_links::expires_at.gt(now)),
+        )
+        .order((
+            recipe_public_links::created_at.desc(),
+            recipe_public_links::id.desc(),
+        ))
+        .select((
+            recipe_public_links::id,
+            recipe_public_links::token,
+            recipe_public_links::created_at,
+            recipe_public_links::created_by,
+            recipe_public_links::expires_at,
+        ))
+        .load::<LinkRow>(&mut conn)
+        .await?
+        .into_iter()
+        .map(to_link)
+        .collect();
+    Ok(Json(PaginatedResponse {
+        data,
+        cursor: None,
+        total: None,
+    }))
+}
+
+pub(super) async fn create_link(
+    State(state): State<AppState>,
+    Extension(u_id): Extension<i64>,
+    Path(r_id): Path<i64>,
+    Json(payload): Json<CreatePublicLink>,
+) -> Result<(StatusCode, Json<PublicLink>), AppError> {
+    let mut conn = state.pool.get().await?;
+
+    let link = conn
+        .transaction::<_, AppError, _>(async move |conn| {
+            helpers::check_can_edit(r_id, u_id, conn).await?;
+            let expires_at = parse_expires_at(payload.expires_at.as_ref())?;
+
+            // Serializes concurrent creates on this recipe, so the cap holds.
+            recipes::table
+                .filter(recipes::id.eq(r_id))
+                .select(recipes::id)
+                .for_no_key_update()
+                .first::<i64>(conn)
+                .await?;
+            let now = Utc::now();
+            let active: i64 = recipe_public_links::table
+                .filter(recipe_public_links::recipe_id.eq(r_id))
+                .filter(recipe_public_links::revoked_at.is_null())
+                .filter(
+                    recipe_public_links::expires_at
+                        .is_null()
+                        .or(recipe_public_links::expires_at.gt(now)),
+                )
+                .count()
+                .get_result(conn)
+                .await?;
+            if active >= MAX_ACTIVE_LINKS {
+                return Err(AppError::Conflict(format!(
+                    "a recipe has at most {MAX_ACTIVE_LINKS} active public links"
+                )));
+            }
+
+            let row: LinkRow = diesel::insert_into(recipe_public_links::table)
+                .values((
+                    recipe_public_links::recipe_id.eq(r_id),
+                    recipe_public_links::token.eq(generate_token()),
+                    recipe_public_links::created_by.eq(u_id),
+                    recipe_public_links::expires_at.eq(expires_at),
+                ))
+                .returning((
+                    recipe_public_links::id,
+                    recipe_public_links::token,
+                    recipe_public_links::created_at,
+                    recipe_public_links::created_by,
+                    recipe_public_links::expires_at,
+                ))
+                .get_result(conn)
+                .await?;
+            Ok(to_link(row))
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(link)))
+}
+
+/// Revokes a link of the recipe. Revoking it again (or an expired link)
+/// answers 204 too; a link of another recipe or an unknown id is 404.
+pub(super) async fn revoke_link(
+    State(state): State<AppState>,
+    Extension(u_id): Extension<i64>,
+    Path((r_id, link_id)): Path<(i64, i64)>,
+) -> Result<StatusCode, AppError> {
+    let mut conn = state.pool.get().await?;
+    helpers::check_can_edit(r_id, u_id, &mut conn).await?;
+
+    let found = diesel::update(
+        recipe_public_links::table
+            .filter(recipe_public_links::id.eq(link_id))
+            .filter(recipe_public_links::recipe_id.eq(r_id)),
+    )
+    .set(recipe_public_links::revoked_at.eq(diesel::dsl::sql::<
+        diesel::sql_types::Nullable<diesel::sql_types::Timestamptz>,
+    >("COALESCE(revoked_at, now())")))
+    .execute(&mut conn)
+    .await?;
+    if found == 0 {
+        return Err(AppError::NotFound("Public link not found".into()));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The recipe behind `token`: 404 for an unknown token (also after the recipe
+/// was deleted, which deletes its links), 410 for a revoked or expired one.
+async fn get_public_recipe(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Json<PublicRecipe>, AppError> {
+    let mut conn = state.pool.get().await?;
+
+    let (r_id, expires_at, revoked_at): (i64, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+        recipe_public_links::table
+            .filter(recipe_public_links::token.eq(&token))
+            .select((
+                recipe_public_links::recipe_id,
+                recipe_public_links::expires_at,
+                recipe_public_links::revoked_at,
+            ))
+            .first(&mut conn)
+            .await
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("Public link not found".into()))?;
+    if revoked_at.is_some() || expires_at.is_some_and(|t| t <= Utc::now()) {
+        return Err(AppError::Coded(
+            StatusCode::GONE,
+            "LINK_GONE",
+            "This public link was revoked or has expired".into(),
+        ));
+    }
+
+    #[allow(clippy::type_complexity)]
+    let (
+        (
+            name,
+            source,
+            time,
+            work_minutes,
+            overall_minutes,
+            size_number,
+            size_text,
+            notes,
+            main_image_id,
+            updated_at,
+            nutrition,
+        ),
+        author,
+    ): (
+        (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<i32>,
+            Option<i32>,
+            Option<i32>,
+            Option<String>,
+            Vec<Option<String>>,
+            Option<i64>,
+            DateTime<Utc>,
+            Option<serde_json::Value>,
+        ),
+        String,
+    ) = recipes::table
+        .inner_join(users::table.on(users::id.eq(recipes::owner_id)))
+        .filter(recipes::id.eq(r_id))
+        .select((
+            (
+                recipes::name,
+                recipes::source,
+                recipes::time_display,
+                recipes::work_minutes,
+                recipes::overall_minutes,
+                recipes::size_number,
+                recipes::size_text,
+                recipes::notes,
+                recipes::main_image_id,
+                recipes::updated_at,
+                recipes::nutrition,
+            ),
+            users::name,
+        ))
+        .first(&mut conn)
+        .await?;
+
+    let tags = helpers::fetch_tags(r_id, &mut conn).await?;
+    let (main_image, images) = helpers::fetch_images(r_id, main_image_id, &mut conn).await?;
+    let sections = helpers::fetch_sections(r_id, &mut conn).await?;
+
+    Ok(Json(PublicRecipe {
+        name,
+        author: PublicAuthor {
+            display_name: author,
+        },
+        tags,
+        source,
+        time,
+        work_minutes,
+        overall_minutes,
+        size_number,
+        size_text,
+        notes: notes.into_iter().flatten().collect(),
+        main_image,
+        images,
+        sections,
+        nutrition: helpers::nutrition_from_json(nutrition),
+        updated_at: updated_at.to_rfc3339(),
+    }))
+}
+
+/// Every public response (also errors and 429) must not be indexed or cached:
+/// a revoked link has to stop working at once.
+async fn public_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Routes under `/api/v1/public` (no auth), rate limited per client IP
+/// unless `mode` is `Disabled`.
+pub fn public_router(mode: RateLimitMode) -> Router<AppState> {
+    let router = Router::new().route("/recipes/{token}", get(get_public_recipe));
+    let router = if mode == RateLimitMode::Disabled {
+        router
+    } else {
+        let governor_conf = Arc::new(
+            GovernorConfigBuilder::default()
+                .per_second(1)
+                .burst_size(PUBLIC_RATE_LIMIT_BURST)
+                .key_extractor(SecureClientIpKeyExtractor { mode })
+                .finish()
+                .expect("constant positive limits"),
+        );
+        router.route_layer(GovernorLayer::new(governor_conf).error_handler(governor_error_response))
+    };
+    // Unmatched public paths answer here, so they carry the headers too.
+    router
+        .fallback(|| async { AppError::NotFound("Not found".into()) })
+        .layer(axum::middleware::map_response(public_headers))
+}
