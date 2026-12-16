@@ -97,6 +97,8 @@ pub struct InviteStatus {
     pub used_at: Option<chrono::DateTime<chrono::Utc>>,
     /// `(name, email)` of the user who redeemed it, if still present.
     pub used_by: Option<(String, String)>,
+    /// Id of the user who redeemed it, if still present.
+    pub used_by_id: Option<i64>,
 }
 
 /// All codes, oldest first, with the redeeming user.
@@ -112,6 +114,7 @@ pub async fn list_codes(conn: &mut AsyncPgConnection) -> anyhow::Result<Vec<Invi
         Option<chrono::DateTime<chrono::Utc>>,
         Option<String>,
         Option<String>,
+        Option<i64>,
     );
     let rows: Vec<Row> = invite_codes::table
         .left_join(users::table)
@@ -122,6 +125,7 @@ pub async fn list_codes(conn: &mut AsyncPgConnection) -> anyhow::Result<Vec<Invi
             invite_codes::used_at,
             users::name.nullable(),
             users::email.nullable(),
+            invite_codes::used_by,
         ))
         .order((invite_codes::created_at.asc(), invite_codes::code.asc()))
         .load(conn)
@@ -130,12 +134,13 @@ pub async fn list_codes(conn: &mut AsyncPgConnection) -> anyhow::Result<Vec<Invi
     Ok(rows
         .into_iter()
         .map(
-            |(code, created_at, note, used_at, name, email)| InviteStatus {
+            |(code, created_at, note, used_at, name, email, used_by_id)| InviteStatus {
                 code,
                 created_at,
                 note,
                 used_at,
                 used_by: name.zip(email),
+                used_by_id,
             },
         )
         .collect())

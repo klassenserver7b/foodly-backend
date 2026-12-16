@@ -236,7 +236,14 @@ pub struct AppState {
     pub fetch_policy: services::fetch::FetchPolicy,
     /// Bytes a user may store in images they own (`UPLOAD_QUOTA_MB`).
     pub upload_quota_bytes: u64,
+    /// Lowercased `ADMIN_EMAILS` (Foodly-FE #602), see [`services::admin`].
+    pub admin_emails: std::sync::Arc<[String]>,
 }
+
+/// Request extension set by [`auth_middleware`]: whether the caller is an
+/// admin (current email in `ADMIN_EMAILS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsAdmin(pub bool);
 
 /// The rate limiter's errors in the standard envelope (`429
 /// TOO_MANY_REQUESTS` with the wait time), shared by every governor layer.
@@ -286,28 +293,59 @@ impl KeyExtractor for UserKeyExtractor {
     }
 }
 
-/// Validates the JWT from the Authorization header and inserts the
-/// user id into request extensions. Returns 401 with the standard
-/// error envelope on any failure.
-pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
+/// Validates the JWT from the Authorization header, then reads the user once
+/// from the database (Foodly-FE #602): a deleted or disabled account is
+/// rejected with 401 even with a still valid token (`ACCOUNT_DISABLED` for a
+/// disabled one). Inserts the user id (`i64`) and [`IsAdmin`] into the
+/// request extensions.
+pub async fn auth_middleware(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let auth_header = req.headers().get(axum::http::header::AUTHORIZATION);
 
-    if let Some(auth_value) = auth_header
-        && let Ok(auth_str) = auth_value.to_str()
-        && auth_str.starts_with("Bearer ")
-    {
-        let token = &auth_str[7..];
-        let secret = services::auth::jwt_secret();
-        return match services::auth::verify_access_token(token, secret) {
-            Ok(user_id) => {
-                req.extensions_mut().insert(user_id);
-                next.run(req).await
-            }
-            Err(_) => unauthorized_envelope(),
-        };
-    }
+    let Some(user_id) = auth_header
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .and_then(|token| {
+            services::auth::verify_access_token(token, services::auth::jwt_secret()).ok()
+        })
+    else {
+        return unauthorized_envelope();
+    };
 
-    unauthorized_envelope()
+    let account = match account_status(&state, user_id).await {
+        Ok(account) => account,
+        Err(e) => return e.into_response(),
+    };
+    match account {
+        None => unauthorized_envelope(),
+        Some((_, Some(_))) => error::AppError::account_disabled().into_response(),
+        Some((email, None)) => {
+            let is_admin = services::admin::is_admin_email(&state.admin_emails, &email);
+            req.extensions_mut().insert(user_id);
+            req.extensions_mut().insert(IsAdmin(is_admin));
+            next.run(req).await
+        }
+    }
+}
+
+/// `(email, disabled_at)` of a user, `None` when the user does not exist.
+async fn account_status(
+    state: &AppState,
+    user_id: i64,
+) -> Result<Option<(String, Option<chrono::DateTime<chrono::Utc>>)>, error::AppError> {
+    use diesel::prelude::*;
+    use diesel::result::OptionalExtension;
+    use diesel_async::RunQueryDsl;
+    let mut conn = state.pool.get().await?;
+    Ok(schema::users::table
+        .filter(schema::users::id.eq(user_id))
+        .select((schema::users::email, schema::users::disabled_at))
+        .first(&mut conn)
+        .await
+        .optional()?)
 }
 
 /// Builds the standard 401 error envelope response (matching the
@@ -353,14 +391,21 @@ pub fn app(state: AppState) -> Router {
         api::rest::auth::public_router()
     };
     // Protected auth routes — with auth middleware
-    let protected_auth = api::rest::auth::protected_router_with_rate_limit(mode)
-        .route_layer(middleware::from_fn(auth_middleware));
+    let protected_auth = api::rest::auth::protected_router_with_rate_limit(mode).route_layer(
+        middleware::from_fn_with_state(state.clone(), auth_middleware),
+    );
     // Rest of the API — with auth middleware
-    let rest = api::rest::router().route_layer(middleware::from_fn(auth_middleware));
+    let rest = api::rest::router().route_layer(middleware::from_fn_with_state(
+        state.clone(),
+        auth_middleware,
+    ));
 
     // Images: public GET (no auth), protected POST/DELETE (auth + owner check)
     let images = api::rest::images::public_router().merge(
-        api::rest::images::protected_router().route_layer(middleware::from_fn(auth_middleware)),
+        api::rest::images::protected_router().route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        )),
     );
 
     Router::new()

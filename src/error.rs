@@ -66,6 +66,18 @@ impl IntoResponse for AppError {
     }
 }
 
+impl AppError {
+    /// 401 `ACCOUNT_DISABLED`: an admin disabled the account (Foodly-FE #602).
+    #[must_use]
+    pub fn account_disabled() -> Self {
+        Self::Coded(
+            StatusCode::UNAUTHORIZED,
+            "ACCOUNT_DISABLED",
+            "This account is disabled".into(),
+        )
+    }
+}
+
 impl From<anyhow::Error> for AppError {
     fn from(err: anyhow::Error) -> Self {
         Self::Internal(err)

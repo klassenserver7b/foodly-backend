@@ -9,6 +9,15 @@ pub struct User {
     pub profile_picture: Option<String>,
 }
 
+/// `GET /users/me`: the user plus whether they are an admin (Foodly-FE #602).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Me {
+    #[serde(flatten)]
+    pub user: User,
+    pub is_admin: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserUpdatePayload {

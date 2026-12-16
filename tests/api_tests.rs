@@ -107,6 +107,7 @@ async fn test_state_with_mode(registration_mode: RegistrationMode) -> AppState {
         registration_mode,
         fetch_policy: foodly_backend::services::fetch::FetchPolicy::default(),
         upload_quota_bytes: 200 * 1024 * 1024,
+        admin_emails: foodly_backend::services::admin::parse_admin_emails(""),
     }
 }
 
@@ -158,6 +159,7 @@ async fn test_health_503_without_database() {
         registration_mode: RegistrationMode::Open,
         fetch_policy: foodly_backend::services::fetch::FetchPolicy::default(),
         upload_quota_bytes: 200 * 1024 * 1024,
+        admin_emails: foodly_backend::services::admin::parse_admin_emails(""),
     });
 
     let response = app
@@ -8452,5 +8454,729 @@ mod public_links {
             .await
             .unwrap();
         assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+// ─── Admin API (Foodly-FE #602) ─────────────────────────────────────────
+
+mod admin {
+    use super::*;
+
+    const ADMIN_EMAIL: &str = "admin@example.com";
+
+    /// App whose `ADMIN_EMAILS` holds [`ADMIN_EMAIL`] (in another case, to
+    /// show matching ignores it).
+    async fn admin_app() -> (AppState, axum::Router) {
+        let state = AppState {
+            admin_emails: foodly_backend::services::admin::parse_admin_emails(
+                " ADMIN@Example.com , other-admin@example.com",
+            ),
+            ..test_state().await
+        };
+        let app = app(state.clone());
+        (state, app)
+    }
+
+    /// `(access, refresh, id)` of the admin. Admin addresses cannot be
+    /// registered (`EMAIL_RESERVED`), so it gets its address afterwards.
+    async fn admin_user(state: &AppState, app: &axum::Router) -> (String, String, i64) {
+        let (access, refresh, id) = user(app, "Admin", "admin-to-be@example.com").await;
+        exec_sql(
+            state,
+            &format!("UPDATE users SET email = '{ADMIN_EMAIL}' WHERE id = {id}"),
+        )
+        .await;
+        (access, refresh, id)
+    }
+
+    /// `(access, refresh, id)` of a new user.
+    async fn user(app: &axum::Router, name: &str, email: &str) -> (String, String, i64) {
+        let (access, refresh) = register_test_user(app, name, email, "password123").await;
+        let id = me_id(app, &access).await;
+        (access, refresh, id)
+    }
+
+    async fn call(
+        app: &axum::Router,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        send_json(
+            app,
+            method,
+            &format!("/api/v1/admin{path}"),
+            Some(token),
+            body,
+        )
+        .await
+    }
+
+    fn all_routes(user: i64, group: i64) -> Vec<(&'static str, String, Option<Value>)> {
+        vec![
+            ("GET", "/users".into(), None),
+            (
+                "PATCH",
+                format!("/users/{user}"),
+                Some(serde_json::json!({ "name": "X" })),
+            ),
+            ("POST", format!("/users/{user}/reset-password"), None),
+            ("POST", format!("/users/{user}/disable"), None),
+            ("POST", format!("/users/{user}/enable"), None),
+            ("GET", "/groups".into(), None),
+            (
+                "PUT",
+                format!("/groups/{group}"),
+                Some(serde_json::json!({ "name": "X" })),
+            ),
+            ("DELETE", format!("/groups/{group}"), None),
+            (
+                "PUT",
+                format!("/groups/{group}/members"),
+                Some(serde_json::json!({ "userIds": [] })),
+            ),
+            (
+                "PUT",
+                format!("/groups/{group}/owner"),
+                Some(serde_json::json!({ "userId": user })),
+            ),
+            ("GET", "/invites".into(), None),
+            (
+                "POST",
+                "/invites".into(),
+                Some(serde_json::json!({ "count": 1 })),
+            ),
+            ("DELETE", "/invites/ABCDEFGHJK".into(), None),
+        ]
+    }
+
+    #[tokio::test]
+    async fn only_admins_reach_admin_routes_and_is_admin_is_reported() {
+        let (state, app) = admin_app().await;
+        let (admin, _, _) = admin_user(&state, &app).await;
+        let (plain, _, plain_id) = user(&app, "Plain", "plain@example.com").await;
+        let (_, group) = send_json(
+            &app,
+            "POST",
+            "/api/v1/groups",
+            Some(&plain),
+            Some(serde_json::json!({ "name": "G", "members": [] })),
+        )
+        .await;
+        let group = group["id"].as_i64().unwrap();
+
+        for (method, path, body) in all_routes(plain_id, group) {
+            let (status, json) = call(&app, &plain, method, &path, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+            assert_eq!(json["error"]["code"], "ADMIN_ONLY", "{method} {path}");
+        }
+        // Without a token: 401 as everywhere.
+        let (status, _) = send_json(&app, "GET", "/api/v1/admin/users", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (_, me) = send_json(&app, "GET", "/api/v1/users/me", Some(&admin), None).await;
+        assert_eq!(me["isAdmin"], true);
+        assert_eq!(me["email"], ADMIN_EMAIL);
+        let (_, me) = send_json(&app, "GET", "/api/v1/users/me", Some(&plain), None).await;
+        assert_eq!(me["isAdmin"], false);
+        let (status, _) = call(&app, &admin, "GET", "/users", None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Nobody claims an admin address themselves (register or own change)...
+        for email in ["other-admin@example.com", "OTHER-ADMIN@example.com "] {
+            let (status, json) = send_json(
+                &app,
+                "PATCH",
+                "/api/v1/users/me",
+                Some(&plain),
+                Some(serde_json::json!({ "email": email, "currentPassword": "password123" })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{email}");
+            assert_eq!(json["error"]["code"], "EMAIL_RESERVED");
+        }
+        let (status, json) = send_json(
+            &app,
+            "POST",
+            "/api/v1/auth/register",
+            None,
+            Some(serde_json::json!({
+                "name": "Fake", "email": "Other-Admin@example.com", "password": "password123"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(json["error"]["code"], "EMAIL_RESERVED");
+        // ...but an admin can assign it, and the role follows the email at once.
+        let (status, _) = call(
+            &app,
+            &admin,
+            "PATCH",
+            &format!("/users/{plain_id}"),
+            Some(serde_json::json!({ "email": "other-admin@example.com" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(&app, &plain, "GET", "/groups", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            &app,
+            &admin,
+            "PATCH",
+            &format!("/users/{plain_id}"),
+            Some(serde_json::json!({ "email": "plain@example.com" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(&app, &plain, "GET", "/groups", None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn empty_admin_emails_means_no_admin() {
+        // `test_state` has an empty list.
+        let app = app(test_state().await);
+        let (token, _, _) = user(&app, "Admin", ADMIN_EMAIL).await;
+        let (_, me) = send_json(&app, "GET", "/api/v1/users/me", Some(&token), None).await;
+        assert_eq!(me["isAdmin"], false);
+        let (status, _) = call(&app, &token, "GET", "/users", None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn admin_lists_searches_and_edits_users() {
+        let (state, app) = admin_app().await;
+        let (admin, _, admin_id) = admin_user(&state, &app).await;
+        let (anna, anna_refresh, anna_id) = user(&app, "Anna Beispiel", "anna@example.com").await;
+        let (_, _, _bert_id) = user(&app, "Bert", "bert_x@example.com").await;
+        create_test_recipe(&app, &anna, "Annas Suppe").await;
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/groups",
+            Some(&anna),
+            Some(serde_json::json!({ "name": "Annas", "members": [admin_id] })),
+        )
+        .await;
+
+        let (status, list) = call(&app, &admin, "GET", "/users?q=anna&limit=10", None).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let data = list["data"].as_array().unwrap();
+        assert_eq!(data.len(), 1);
+        let a = &data[0];
+        assert_eq!(a["id"].as_i64(), Some(anna_id));
+        assert_eq!(a["email"], "anna@example.com");
+        assert_eq!(a["recipeCount"], 1);
+        assert_eq!(a["groupCount"], 1);
+        assert_eq!(a["isAdmin"], false);
+        assert!(a["disabledAt"].is_null());
+        assert!(a["createdAt"].is_string());
+        // Search covers the email; `_` is literal, not a wildcard.
+        let (_, list) = call(&app, &admin, "GET", "/users?q=bert_x", None).await;
+        assert_eq!(list["data"].as_array().unwrap().len(), 1);
+        let (_, list) = call(&app, &admin, "GET", "/users?q=t_x%40", None).await;
+        assert_eq!(list["data"].as_array().unwrap().len(), 1);
+        let (_, list) = call(&app, &admin, "GET", "/users?q=a_n", None).await;
+        assert!(list["data"].as_array().unwrap().is_empty());
+        // Paging.
+        let (_, page1) = call(&app, &admin, "GET", "/users?limit=2", None).await;
+        assert_eq!(page1["data"].as_array().unwrap().len(), 2);
+        assert_eq!(page1["cursor"], "2");
+        let (_, page2) = call(&app, &admin, "GET", "/users?limit=2&page=2", None).await;
+        assert_eq!(page2["data"].as_array().unwrap().len(), 1);
+        assert!(page2["cursor"].is_null());
+        let (_, me_row) = call(&app, &admin, "GET", "/users?q=admin@", None).await;
+        assert_eq!(me_row["data"][0]["isAdmin"], true);
+
+        // Edit: validation as PATCH /users/me, taken email 409, sessions stay.
+        let uri = format!("/users/{anna_id}");
+        let (status, body) = call(
+            &app,
+            &admin,
+            "PATCH",
+            &uri,
+            Some(serde_json::json!({ "name": "  Anna B.  ", "email": "anna.b@example.com" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["name"], "Anna B.");
+        assert_eq!(body["email"], "anna.b@example.com");
+        assert_eq!(refresh_status(&app, &anna_refresh).await, StatusCode::OK);
+        for bad in [
+            serde_json::json!({ "name": "   " }),
+            serde_json::json!({ "email": "kein-mail" }),
+        ] {
+            let (status, _) = call(&app, &admin, "PATCH", &uri, Some(bad.clone())).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        }
+        let (status, _) = call(
+            &app,
+            &admin,
+            "PATCH",
+            &uri,
+            Some(serde_json::json!({ "email": "BERT_X@example.com" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = call(
+            &app,
+            &admin,
+            "PATCH",
+            "/users/999999",
+            Some(serde_json::json!({ "name": "X" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            login_status(&app, "anna.b@example.com", "password123").await,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_password_replaces_it_and_ends_sessions() {
+        let (state, app) = admin_app().await;
+        let (admin, _, _) = admin_user(&state, &app).await;
+        let (_, refresh, id) = user(&app, "Anna", "anna@example.com").await;
+
+        let (status, body) = call(
+            &app,
+            &admin,
+            "POST",
+            &format!("/users/{id}/reset-password"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let temporary = body["temporaryPassword"].as_str().unwrap();
+        assert!(temporary.len() >= 16);
+
+        assert_eq!(
+            login_status(&app, "anna@example.com", "password123").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            login_status(&app, "anna@example.com", temporary).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            refresh_status(&app, &refresh).await,
+            StatusCode::UNAUTHORIZED
+        );
+        let (status, _) = call(&app, &admin, "POST", "/users/999999/reset-password", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn disabled_users_are_locked_out_until_enabled() {
+        let (state, app) = admin_app().await;
+        let (admin, _, admin_id) = admin_user(&state, &app).await;
+        let (anna, refresh, id) = user(&app, "Anna", "anna@example.com").await;
+        let recipe = create_test_recipe(&app, &anna, "Bleibt").await["id"]
+            .as_i64()
+            .unwrap();
+
+        let (status, body) =
+            call(&app, &admin, "POST", &format!("/users/{id}/disable"), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let disabled_at = body["disabledAt"].clone();
+        assert!(disabled_at.is_string());
+        // Disabling again keeps the first date.
+        let (_, body) = call(&app, &admin, "POST", &format!("/users/{id}/disable"), None).await;
+        assert_eq!(body["disabledAt"], disabled_at);
+
+        // Running access token rejected, refresh fails, login 401 ACCOUNT_DISABLED.
+        let (status, body) = send_json(&app, "GET", "/api/v1/users/me", Some(&anna), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "ACCOUNT_DISABLED");
+        assert_eq!(
+            refresh_status(&app, &refresh).await,
+            StatusCode::UNAUTHORIZED
+        );
+        let (status, body) = send_json(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(serde_json::json!({ "email": "anna@example.com", "password": "password123" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "ACCOUNT_DISABLED");
+        // A wrong password does not reveal that the account is disabled.
+        let (_, body) = send_json(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(serde_json::json!({ "email": "anna@example.com", "password": "falsch123" })),
+        )
+        .await;
+        assert_ne!(body["error"]["code"], "ACCOUNT_DISABLED");
+
+        // Other route groups reject the old token too.
+        for (method, uri) in [
+            ("POST", "/api/v1/auth/logout"),
+            ("GET", "/api/v1/recipes"),
+            ("GET", "/api/v1/groups"),
+        ] {
+            let (status, body) = send_json(
+                &app,
+                method,
+                uri,
+                Some(&anna),
+                Some(serde_json::json!({ "refreshToken": "x" })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+            assert_eq!(body["error"]["code"], "ACCOUNT_DISABLED", "{uri}");
+        }
+
+        // Self-disable 422, unknown user 404.
+        let (status, _) = call(
+            &app,
+            &admin,
+            "POST",
+            &format!("/users/{admin_id}/disable"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = call(&app, &admin, "POST", "/users/999999/disable", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Enable: login works again and the data is still there.
+        let (status, body) = call(&app, &admin, "POST", &format!("/users/{id}/enable"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["disabledAt"].is_null());
+        let (status, login) = send_json(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(serde_json::json!({ "email": "anna@example.com", "password": "password123" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let token = login["accessToken"].as_str().unwrap();
+        assert_eq!(get_recipe_json(&app, token, recipe).await["name"], "Bleibt");
+    }
+
+    #[tokio::test]
+    async fn admin_manages_groups() {
+        let (state, app) = admin_app().await;
+        let (admin, _, _) = admin_user(&state, &app).await;
+        let (owner, _, owner_id) = user(&app, "Owner", "owner@example.com").await;
+        let (_, _, bob_id) = user(&app, "Bob", "bob@example.com").await;
+        let (_, _, carol_id) = user(&app, "Carol", "carol@example.com").await;
+        let (_, group) = send_json(
+            &app,
+            "POST",
+            "/api/v1/groups",
+            Some(&owner),
+            Some(serde_json::json!({ "name": "Kochclub", "members": [bob_id] })),
+        )
+        .await;
+        let g = group["id"].as_i64().unwrap();
+        let recipe = create_test_recipe(&app, &owner, "Geteilt").await["id"]
+            .as_i64()
+            .unwrap();
+        let (status, _) = send_json(
+            &app,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}/groups"),
+            Some(&owner),
+            Some(serde_json::json!({ "editors": [], "viewers": [g] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, list) = call(&app, &admin, "GET", "/groups?q=koch", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            list["data"],
+            serde_json::json!([{
+                "id": g, "name": "Kochclub", "ownerId": owner_id,
+                "memberIds": [bob_id], "recipeCount": 1
+            }])
+        );
+
+        let path = format!("/groups/{g}");
+        let (status, body) = call(
+            &app,
+            &admin,
+            "PUT",
+            &path,
+            Some(serde_json::json!({ "name": "  Kochrunde " })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["name"], "Kochrunde");
+        let (status, _) = call(
+            &app,
+            &admin,
+            "PUT",
+            &path,
+            Some(serde_json::json!({ "name": "" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Members: replaced; the owner, unknown users or too many: 422.
+        let members = format!("{path}/members");
+        let (status, body) = call(
+            &app,
+            &admin,
+            "PUT",
+            &members,
+            Some(serde_json::json!({ "userIds": [carol_id] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["memberIds"], serde_json::json!([carol_id]));
+        for bad in [
+            serde_json::json!([owner_id]),
+            serde_json::json!([999_999]),
+            serde_json::json!((1_000..1_051).collect::<Vec<i64>>()),
+        ] {
+            let (status, _) = call(
+                &app,
+                &admin,
+                "PUT",
+                &members,
+                Some(serde_json::json!({ "userIds": bad })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        }
+
+        // A recipe of someone else shared with the group a day ago: the
+        // group owner's access date on it is the share's.
+        let other_recipe = create_test_recipe(&app, &admin, "Fremd").await["id"]
+            .as_i64()
+            .unwrap();
+        exec_sql(
+            &state,
+            &format!(
+                "INSERT INTO recipe_groups (recipe_id, group_id, role, added_at) \
+                 VALUES ({other_recipe}, {g}, 'viewer', now() - interval '1 day')"
+            ),
+        )
+        .await;
+        let owner_since =
+            get_recipe_json(&app, &owner, other_recipe).await["myAccessSince"].clone();
+
+        // Owner: only a member; the old owner becomes a member.
+        let owner_path = format!("{path}/owner");
+        let (status, _) = call(
+            &app,
+            &admin,
+            "PUT",
+            &owner_path,
+            Some(serde_json::json!({ "userId": bob_id })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, body) = call(
+            &app,
+            &admin,
+            "PUT",
+            &owner_path,
+            Some(serde_json::json!({ "userId": carol_id })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ownerId"].as_i64(), Some(carol_id));
+        assert_eq!(body["memberIds"], serde_json::json!([owner_id]));
+        // The old owner keeps their access date on the shared recipe.
+        let since = get_recipe_json(&app, &owner, other_recipe).await["myAccessSince"].clone();
+        assert_eq!(since, owner_since);
+        let (status, _) = call(
+            &app,
+            &admin,
+            "PUT",
+            &owner_path,
+            Some(serde_json::json!({ "userId": carol_id })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "already the owner"
+        );
+        for (method, path, body) in [
+            (
+                "PUT",
+                "/groups/999999",
+                Some(serde_json::json!({ "name": "X" })),
+            ),
+            (
+                "PUT",
+                "/groups/999999/owner",
+                Some(serde_json::json!({ "userId": bob_id })),
+            ),
+        ] {
+            let (status, _) = call(&app, &admin, method, path, body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        }
+
+        // Delete: the recipe share goes with it.
+        let (status, _) = call(&app, &admin, "DELETE", &path, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let r = get_recipe_json(&app, &owner, recipe).await;
+        assert!(r["viewerGroups"].as_array().unwrap().is_empty());
+        let (status, _) = call(&app, &admin, "DELETE", &path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(
+            &app,
+            &admin,
+            "PUT",
+            "/groups/999999/members",
+            Some(serde_json::json!({ "userIds": [] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn admin_manages_invites() {
+        let (state, app) = admin_app().await;
+        let (admin, _, _) = admin_user(&state, &app).await;
+
+        for count in [0, 21, -1] {
+            let (status, _) = call(
+                &app,
+                &admin,
+                "POST",
+                "/invites",
+                Some(serde_json::json!({ "count": count })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "count {count}");
+        }
+        let (status, created) = call(
+            &app,
+            &admin,
+            "POST",
+            "/invites",
+            Some(serde_json::json!({ "count": 3, "note": "Familie" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let codes: Vec<String> = created["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["code"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(codes.len(), 3);
+        assert_eq!(created["data"][0]["note"], "Familie");
+
+        // Redeem one by registering with it (invite mode).
+        let invite_app = foodly_backend::app(AppState {
+            registration_mode: RegistrationMode::Invite,
+            ..state.clone()
+        });
+        let (status, _) = send_json(
+            &invite_app,
+            "POST",
+            "/api/v1/auth/register",
+            None,
+            Some(serde_json::json!({
+                "name": "Neu", "email": "neu@example.com", "password": "password123",
+                "inviteCode": codes[0]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let (status, list) = call(&app, &admin, "GET", "/invites", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let used = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["code"] == codes[0].as_str())
+            .unwrap()
+            .clone();
+        assert!(used["usedBy"].is_i64());
+        assert!(used["usedAt"].is_string());
+
+        let (status, _) = call(
+            &app,
+            &admin,
+            "DELETE",
+            &format!("/invites/{}", codes[0]),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let lower = codes[1].to_lowercase();
+        let (status, _) = call(&app, &admin, "DELETE", &format!("/invites/{lower}"), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call(
+            &app,
+            &admin,
+            "DELETE",
+            &format!("/invites/{}", codes[1]),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (_, list) = call(&app, &admin, "GET", "/invites", None).await;
+        assert_eq!(list["data"].as_array().unwrap().len(), 2);
+    }
+
+    /// Refresh checks the account itself, not only the revocation: a token
+    /// that survived (e.g. issued by a login racing the disable) is refused.
+    #[tokio::test]
+    async fn refresh_is_refused_while_disabled_and_deleted_users_get_401() {
+        let (state, app) = admin_app().await;
+        let (anna, refresh, id) = user(&app, "Anna", "anna@example.com").await;
+        exec_sql(
+            &state,
+            &format!("UPDATE users SET disabled_at = now() WHERE id = {id}"),
+        )
+        .await;
+        assert_eq!(
+            refresh_status(&app, &refresh).await,
+            StatusCode::UNAUTHORIZED
+        );
+        exec_sql(
+            &state,
+            &format!("UPDATE users SET disabled_at = NULL WHERE id = {id}"),
+        )
+        .await;
+        // Rejected without being consumed, so it still works once enabled.
+        assert_eq!(refresh_status(&app, &refresh).await, StatusCode::OK);
+
+        // A token of a deleted account is no longer accepted.
+        exec_sql(&state, &format!("DELETE FROM users WHERE id = {id}")).await;
+        let (status, body) = send_json(&app, "GET", "/api/v1/users/me", Some(&anna), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "UNAUTHORIZED");
+    }
+
+    /// Migration 021 on a database with users: everyone stays active, and
+    /// re-running it is harmless.
+    #[tokio::test]
+    async fn migration_021_keeps_existing_users_active() {
+        let (state, app) = admin_app().await;
+        let (_, _, _) = user(&app, "Anna", "anna@example.com").await;
+        exec_sql(&state, "ALTER TABLE users DROP COLUMN disabled_at").await;
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            login_status(&app, "anna@example.com", "password123").await,
+            StatusCode::OK
+        );
+        let (admin, _, _) = admin_user(&state, &app).await;
+        let (_, list) = call(&app, &admin, "GET", "/users?q=anna", None).await;
+        assert!(list["data"][0]["disabledAt"].is_null());
     }
 }

@@ -4,9 +4,12 @@ The API is a versioned REST API (`/api/v1/...`). WebSockets will be integrated i
 a future phase for real-time live editing.
 
 All endpoints require a valid JWT in the `Authorization: Bearer <token>` header,
-except the public ones (`/health`, `/auth/register`, `/auth/login`, `/auth/refresh`, and
-`GET /images/:hash`). Responses use standard HTTP status codes and a consistent
+except the public ones (`/health`, `/auth/register`, `/auth/login`, `/auth/refresh`,
+`GET /images/:hash` and `GET /public/recipes/:token`). Responses use standard HTTP status codes and a consistent
 JSON error envelope.
+
+Every authenticated request also checks the account in the database: a token of a deleted account gets `401`,
+a token of an account an admin disabled gets `401` with code `ACCOUNT_DISABLED` (see [Admin](#admin)).
 
 ---
 
@@ -136,6 +139,7 @@ the same transaction. It can be renamed or deleted like any other category and i
 **Errors:**
 - `403 Forbidden` with `code: "INVITE_INVALID"` — `invite` mode and the code is missing, unknown or already used.
 - `403 Forbidden` with `code: "REGISTRATION_CLOSED"` — `closed` mode.
+- `403 Forbidden` with `code: "EMAIL_RESERVED"` — the email is in `ADMIN_EMAILS` (see [Admin](#admin)).
 - `409 Conflict` — email already registered.
 - `422 Unprocessable` — validation failure (missing fields, weak password, name longer than 60 characters,
   invalid email or longer than 254 characters, etc.).
@@ -169,7 +173,7 @@ Authenticate with credentials and receive a JWT token pair.
 ```
 
 **Errors:**
-- `401 Unauthorized` — invalid email or password.
+- `401 Unauthorized` — invalid email or password; code `ACCOUNT_DISABLED` when the password is right but an admin disabled the account.
 
 ---
 
@@ -276,9 +280,13 @@ Return the authenticated user's own profile. Used by the frontend `CatalogProvid
   "id": 1,
   "name": "Kolja",
   "email": "kolja@example.com",
-  "profilePicture": "a3f8c2..."
+  "profilePicture": "a3f8c2...",
+  "isAdmin": false
 }
 ```
+
+`isAdmin` is `true` when the user's current email is in `ADMIN_EMAILS` (see [Admin](#admin)). Only this endpoint
+carries it; login and profile updates return the user without it.
 
 ---
 
@@ -311,6 +319,7 @@ email stays the same.
 
 **Errors:**
 - `403 PASSWORD_REQUIRED` — email changes but `currentPassword` is missing.
+- `403 EMAIL_RESERVED` — the new email is in `ADMIN_EMAILS`; only an admin can assign it (see [Admin](#admin)).
 - `403 PASSWORD_INVALID` — `currentPassword` is wrong.
 - `422 Unprocessable` — name empty or longer than 60 characters, email invalid or too long.
 
@@ -1337,6 +1346,84 @@ A member leaves the group (they were not asked when added). Afterwards the group
 
 ---
 
+## Admin
+
+Admin API for the owners (Foodly-FE #602): see and fix users, groups and invite codes without database access.
+
+**Who is admin:** every user whose **current** email is in `ADMIN_EMAILS` (comma-separated, case-insensitive,
+default empty = nobody). The list is read at startup; the check runs on every request against the stored email
+(no JWT claim), so removing an address takes effect after a restart and changing a user's email moves the role at
+once. There is no endpoint to grant the role. `GET /users/me` reports it as `isAdmin`.
+
+Admin addresses are **reserved**: emails are not verified, so whoever holds a listed address is admin. Nobody can
+register with one or change their own email to one (`403 EMAIL_RESERVED`, case-insensitive); only an admin can give
+an account such an address (`PATCH /admin/users/:id`), or it is set in the database. To make an existing account an
+admin, add its current email to `ADMIN_EMAILS` and restart. For a fresh install: register first, then add the
+address.
+
+All routes are under `/api/v1/admin` and need authentication; every other user gets `403` with code `ADMIN_ONLY`.
+Lists use the usual paging (`page`, `limit`, `cursor`) and take `q`, a case-insensitive substring (`%` and `_` are
+literal). Not included: deleting users for good, managing recipes or their ownership.
+
+### Users
+
+`AdminUser`:
+```json
+{
+  "id": 2,
+  "name": "Anna",
+  "email": "anna@example.com",
+  "createdAt": "2026-12-01T10:00:00+00:00",
+  "disabledAt": null,
+  "recipeCount": 12,
+  "groupCount": 1,
+  "isAdmin": false
+}
+```
+`recipeCount` counts the recipes the user owns, `groupCount` the groups they own or belong to.
+
+- **`GET /admin/users?q=&page=&limit=`** — users by id; `q` matches name or email. Response `{ data: AdminUser[], cursor }`.
+- **`PATCH /admin/users/:id`** with `{ "name"?, "email"? }` — same validation as `PATCH /users/me` (`422`), but no
+  password, admin addresses allowed, and the user's sessions stay (use `reset-password` to end them). Email used by
+  someone else: `409`. Response: `AdminUser`.
+- **`POST /admin/users/:id/reset-password`** — sets a random 20-character password and ends all sessions of the
+  user (every refresh token revoked). Response `{ "temporaryPassword": "…" }`; it is shown only here.
+- **`POST /admin/users/:id/disable`** — sets `disabledAt` (a second call keeps the first date) and ends all sessions.
+  From then on login answers `401 ACCOUNT_DISABLED` (only after a correct password), refresh fails (`401`) and running
+  access tokens are rejected on every authenticated route (`401 ACCOUNT_DISABLED`). The user's data stays. An admin
+  cannot disable themselves (`422`). Response: `AdminUser`.
+- **`POST /admin/users/:id/enable`** — clears `disabledAt`; the user can log in again. Response: `AdminUser`.
+
+Unknown user id: `404`.
+
+### Groups
+
+`AdminGroup`: `{ "id": 4, "name": "WG", "ownerId": 2, "memberIds": [3, 5], "recipeCount": 7 }` (`memberIds` without
+the owner, `recipeCount` = recipes shared with the group).
+
+- **`GET /admin/groups?q=&page=&limit=`** — groups by name (case-insensitive) and id; `q` matches the name.
+- **`PUT /admin/groups/:id`** with `{ "name" }` — renames; same rules as `PUT /groups/:id` (1–60 characters, `422`).
+- **`PUT /admin/groups/:id/members`** with `{ "userIds" }` — replaces the members with the rules of `PUT /groups/:id`
+  (at most 50, known users, not the owner; otherwise `422`). The owner stays owner.
+- **`PUT /admin/groups/:id/owner`** with `{ "userId" }` — makes a member the owner; the previous owner becomes a
+  member whose access dates through the group's recipe shares stay as they were. Not a member (or already the
+  owner): `422`.
+- **`DELETE /admin/groups/:id`** — deletes the group; its recipe shares go with it. `204`.
+
+Each change returns the `AdminGroup`; unknown group id: `404`.
+
+### Invites
+
+`AdminInvite`: `{ "code": "K7M2QX9PLA", "note": "Familie", "createdAt": "…", "usedBy": 5, "usedAt": "…" }` (`usedBy`,
+`usedAt` are `null` while unused; `usedBy` is also `null` after that user was deleted).
+
+- **`GET /admin/invites`** — all codes, oldest first. Response `{ data: AdminInvite[] }`.
+- **`POST /admin/invites`** with `{ "count": 1–20, "note"? }` — creates codes with the same function as
+  `invite create`. `count` outside 1–20 or a note over 200 characters: `422`. Response `201 { data: AdminInvite[] }`.
+- **`DELETE /admin/invites/:code`** — deletes an **unused** code (any case). Used: `409`, unknown: `404`.
+
+---
+
 ## Taxonomy & Metadata (Catalogs)
 
 Global, read-only catalogs. The frontend loads these once at startup (`CatalogProvider`). They are not paginated (bounded in size).
@@ -1619,6 +1706,7 @@ server → client (event):    { type: string, payload?: unknown }   // no id
 | `JWT_EXPIRY_MINUTES`    | `15`                        | Access-token lifetime in minutes. Refresh tokens rotate on use.             |
 | `REFRESH_TOKEN_EXPIRY_DAYS` | `30`                    | Refresh-token lifetime in days.                                            |
 | `REGISTRATION_MODE`     | `invite`                    | `invite` \| `open` \| `closed` — see `POST /auth/register`. Unknown value aborts startup. |
+| `ADMIN_EMAILS`          | *(empty = no admin)*        | Comma-separated admin emails, case-insensitive — see [Admin](#admin). Read at startup. |
 | `RATE_LIMIT_MODE`       | `direct`                    | `direct` \| `proxy` \| `disabled` — see below.                              |
 | `RATE_LIMIT_PER_SECOND` | `12`                        | Replenish interval in seconds per rate-limit slot (u32).                     |
 | `RATE_LIMIT_BURST_SIZE` | `5`                         | Maximum burst of requests before throttling (u32).                           |
@@ -1757,6 +1845,19 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/groups/:id`                  | yes  | Update group                                     |
 | `DELETE` | `/api/v1/groups/:id`                  | yes  | Delete group                                     |
 | `DELETE` | `/api/v1/groups/:id/members/me`       | yes  | Leave a group (member)                           |
+| `GET`    | `/api/v1/admin/users`                 | admin | List/search users                               |
+| `PATCH`  | `/api/v1/admin/users/:id`             | admin | Edit name/email                                 |
+| `POST`   | `/api/v1/admin/users/:id/reset-password` | admin | Temporary password, end sessions             |
+| `POST`   | `/api/v1/admin/users/:id/disable`     | admin | Disable account                                  |
+| `POST`   | `/api/v1/admin/users/:id/enable`      | admin | Enable account                                   |
+| `GET`    | `/api/v1/admin/groups`                | admin | List/search groups                               |
+| `PUT`    | `/api/v1/admin/groups/:id`            | admin | Rename group                                     |
+| `DELETE` | `/api/v1/admin/groups/:id`            | admin | Delete group                                     |
+| `PUT`    | `/api/v1/admin/groups/:id/members`    | admin | Replace members                                  |
+| `PUT`    | `/api/v1/admin/groups/:id/owner`      | admin | Make a member the owner                          |
+| `GET`    | `/api/v1/admin/invites`               | admin | List invite codes                                |
+| `POST`   | `/api/v1/admin/invites`               | admin | Create invite codes                              |
+| `DELETE` | `/api/v1/admin/invites/:code`         | admin | Delete unused invite code                        |
 | `GET`    | `/api/v1/tags`                        | yes  | List visible tags with usage counts              |
 | `GET`    | `/api/v1/tags/:id/icon`               | yes  | Get tag SVG icon                                 |
 | `GET`    | `/api/v1/ingredients`                 | yes  | List ingredient catalog                          |

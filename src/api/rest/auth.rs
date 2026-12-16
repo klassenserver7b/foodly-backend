@@ -118,6 +118,7 @@ async fn register(
     validate_user_name(&payload.name)?;
     validate_email(&payload.email)?;
     validate_password(&payload.password)?;
+    crate::services::admin::check_not_reserved(&state.admin_emails, &payload.email)?;
 
     let hashed = hash_password_async(payload.password.clone())
         .await
@@ -228,7 +229,15 @@ async fn login(
 ) -> Result<Json<UserWithTokens>, AppError> {
     let mut conn = state.pool.get().await?;
 
-    let user: Option<(i64, String, String, Option<String>, String)> = users::table
+    type LoginRow = (
+        i64,
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+    );
+    let user: Option<LoginRow> = users::table
         .filter(users::columns::email.eq(payload.email.trim()))
         .select((
             users::id,
@@ -236,35 +245,65 @@ async fn login(
             users::email,
             users::profile_picture,
             users::password_hash,
+            users::disabled_at,
         ))
-        .first::<(i64, String, String, Option<String>, String)>(&mut conn)
+        .first::<LoginRow>(&mut conn)
         .await
         .optional()?;
 
-    let Some((id, name, email, profile_picture, password_hash)) = user else {
+    let Some((id, name, email, profile_picture, password_hash, disabled_at)) = user else {
         // User not found — verify against dummy hash for timing equalization
         let _ = verify_password_async(payload.password, DUMMY_HASH.to_string()).await;
         return Err(AppError::Unauthorized("invalid credentials".into()));
     };
 
-    if !verify_password_async(payload.password, password_hash)
+    if !verify_password_async(payload.password, password_hash.clone())
         .await
         .unwrap_or(false)
     {
         return Err(AppError::Unauthorized("invalid credentials".into()));
     }
+    // Only after the password check, so the code does not reveal to anyone
+    // without the password that the account exists and is disabled.
+    if disabled_at.is_some() {
+        return Err(AppError::account_disabled());
+    }
 
     let secret = jwt_secret();
     let access = create_access_token(id, secret, jwt_expiry_minutes())?;
 
-    // Housekeeping: used tokens are kept until their family expires (see
-    // `refresh`); a login is a cheap moment to drop this user's dead families.
-    diesel::delete(refresh_tokens::table)
-        .filter(refresh_tokens::user_id.eq(id))
-        .filter(refresh_tokens::family_expires_at.lt(chrono::Utc::now()))
-        .execute(&mut conn)
+    let refresh = conn
+        .transaction::<_, AppError, _>(async move |conn| {
+            // The password was checked without a lock (argon2 is slow). An
+            // admin reset or disable (or a password change) committed in the
+            // meantime must win: re-check under a share lock, which waits for
+            // those (they lock the row FOR NO KEY UPDATE) and keeps them from
+            // running until this session's token exists, so their revocation
+            // catches it.
+            let (current_hash, disabled_at): (String, Option<chrono::DateTime<chrono::Utc>>) =
+                users::table
+                    .filter(users::id.eq(id))
+                    .select((users::password_hash, users::disabled_at))
+                    .for_share()
+                    .first(conn)
+                    .await?;
+            if current_hash != password_hash {
+                return Err(AppError::Unauthorized("invalid credentials".into()));
+            }
+            if disabled_at.is_some() {
+                return Err(AppError::account_disabled());
+            }
+            // Housekeeping: used tokens are kept until their family expires
+            // (see `refresh`); a login is a cheap moment to drop this user's
+            // dead families.
+            diesel::delete(refresh_tokens::table)
+                .filter(refresh_tokens::user_id.eq(id))
+                .filter(refresh_tokens::family_expires_at.lt(chrono::Utc::now()))
+                .execute(conn)
+                .await?;
+            issue_refresh_token(conn, id, None).await
+        })
         .await?;
-    let refresh = issue_refresh_token(&mut conn, id, None).await?;
 
     let user_model = crate::models::user::User {
         id,
@@ -402,6 +441,19 @@ async fn refresh(
             if expires_at < now || family_expires_at < now {
                 return Ok(Rotation::Rejected);
             }
+            // A disabled account gets no new tokens. No row lock here (it
+            // would deadlock with a password change, which holds the user row
+            // and waits for this family's lock): a disable committing after
+            // this read revokes all families and waits for this lock, so it
+            // deletes the successor issued below.
+            let disabled: bool = users::table
+                .filter(users::id.eq(user_id))
+                .select(users::disabled_at.is_not_null())
+                .first(conn)
+                .await?;
+            if disabled {
+                return Ok(Rotation::Rejected);
+            }
 
             diesel::update(
                 refresh_tokens::table.filter(refresh_tokens::token_hash.eq(&token_hash)),
@@ -480,6 +532,33 @@ fn password_invalid() -> AppError {
     AppError::ForbiddenWithCode("PASSWORD_INVALID", "currentPassword is wrong".into())
 }
 
+/// Deletes every refresh token of the user (all sessions end; running access
+/// tokens expire on their own). Run inside a transaction: it takes every
+/// family's refresh lock before deleting, so a rotation already in progress
+/// commits its successor first and the delete sees it, and a later one finds
+/// its token gone.
+///
+/// # Errors
+///
+/// On any database error.
+pub(crate) async fn revoke_all_sessions(
+    conn: &mut AsyncPgConnection,
+    user_id: i64,
+) -> Result<(), AppError> {
+    diesel::sql_query(
+        "SELECT pg_advisory_xact_lock(hashtext(family_id)) FROM \
+         (SELECT DISTINCT family_id FROM refresh_tokens WHERE user_id = $1 \
+          ORDER BY family_id) AS families",
+    )
+    .bind::<diesel::sql_types::BigInt, _>(user_id)
+    .execute(conn)
+    .await?;
+    diesel::delete(refresh_tokens::table.filter(refresh_tokens::user_id.eq(user_id)))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Sets a new password and ends every session of the user, including the
 /// caller's; the caller gets a fresh one (same shape as `login`).
 async fn change_password(
@@ -519,20 +598,28 @@ async fn change_password(
             // UPDATE, because a refresh inserting a token takes KEY SHARE on
             // this row (foreign key) while holding its family lock, which we
             // wait for below; FOR UPDATE would deadlock with it.
-            let user: (i64, String, String, Option<String>, String) = users::table
-                .filter(users::id.eq(user_id))
-                .select((
-                    users::id,
-                    users::name,
-                    users::email,
-                    users::profile_picture,
-                    users::password_hash,
-                ))
-                .for_no_key_update()
-                .first(conn)
-                .await?;
+            let (user, disabled): ((i64, String, String, Option<String>, String), bool) =
+                users::table
+                    .filter(users::id.eq(user_id))
+                    .select((
+                        (
+                            users::id,
+                            users::name,
+                            users::email,
+                            users::profile_picture,
+                            users::password_hash,
+                        ),
+                        users::disabled_at.is_not_null(),
+                    ))
+                    .for_no_key_update()
+                    .first(conn)
+                    .await?;
             if user.4 != verified_hash {
                 return Err(password_invalid());
+            }
+            // Disabled after the middleware let this request through.
+            if disabled {
+                return Err(AppError::account_disabled());
             }
 
             diesel::update(users::table.filter(users::id.eq(user_id)))
@@ -540,20 +627,7 @@ async fn change_password(
                 .execute(conn)
                 .await?;
 
-            // Take every family's refresh lock before deleting: a rotation
-            // already in progress then commits its successor first and the
-            // delete below sees it, and a later one finds its token gone.
-            diesel::sql_query(
-                "SELECT pg_advisory_xact_lock(hashtext(family_id)) FROM \
-                 (SELECT DISTINCT family_id FROM refresh_tokens WHERE user_id = $1 \
-                  ORDER BY family_id) AS families",
-            )
-            .bind::<diesel::sql_types::BigInt, _>(user_id)
-            .execute(conn)
-            .await?;
-            diesel::delete(refresh_tokens::table.filter(refresh_tokens::user_id.eq(user_id)))
-                .execute(conn)
-                .await?;
+            revoke_all_sessions(conn, user_id).await?;
 
             let access = create_access_token(user_id, jwt_secret(), jwt_expiry_minutes())?;
             let refresh = issue_refresh_token(conn, user_id, None).await?;

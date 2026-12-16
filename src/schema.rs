@@ -8,6 +8,7 @@ diesel::table! {
         password_hash -> Text,
         profile_picture -> Nullable<Text>,
         created_at -> Timestamptz,
+        disabled_at -> Nullable<Timestamptz>,
     }
 }
 

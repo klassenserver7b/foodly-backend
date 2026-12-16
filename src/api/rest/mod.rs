@@ -1,5 +1,6 @@
 use axum::Router;
 
+pub mod admin;
 pub mod auth;
 pub mod catalogs;
 pub mod categories;
@@ -19,4 +20,5 @@ pub fn router() -> Router<crate::AppState> {
         .nest("/users", users::router())
         .nest("/import", import::router())
         .nest("/groups", groups::router())
+        .nest("/admin", admin::router())
 }

@@ -44,6 +44,7 @@ async fn run(registration_mode: RegistrationMode) -> anyhow::Result<()> {
         registration_mode,
         fetch_policy: foodly_backend::services::fetch::FetchPolicy::from_env(),
         upload_quota_bytes: foodly_backend::api::rest::images::upload_quota_from_env(),
+        admin_emails: foodly_backend::services::admin::admin_emails_from_env(),
     };
     let router = app(state);
 

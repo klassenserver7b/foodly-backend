@@ -35,6 +35,8 @@
 | `profilePicture` | `Hash \| null` | Content hash of the profile image; `null` if none set.                   |
 | `passwordHash`   | `string`       | *(DB-only, never exposed via API.)* argon2id; changed via `POST /auth/password`. |
 | `createdAt`      | `timestamp`    | Account creation date.                                                   |
+| `disabledAt`     | `timestamp \| null` | Set while an admin has disabled the account (no login, no refresh, tokens rejected). Shown in the admin API only. |
+| `isAdmin`        | `boolean`      | *(Derived, `GET /users/me` and admin API only.)* Current email is in `ADMIN_EMAILS`. |
 
 ### Recipe
 

@@ -68,7 +68,7 @@ pub(crate) async fn normalize_user_ids(
     Ok(ids)
 }
 
-fn normalize_name(name: &str) -> Result<String, AppError> {
+pub(crate) fn normalize_name(name: &str) -> Result<String, AppError> {
     let name = name.trim();
     let len = name.chars().count();
     if len == 0 || len > MAX_GROUP_NAME_CHARS {
@@ -117,7 +117,7 @@ async fn owned_group(conn: &mut AsyncPgConnection, g_id: i64, u_id: i64) -> Resu
     Ok(())
 }
 
-async fn members_of(
+pub(crate) async fn members_of(
     conn: &mut AsyncPgConnection,
     g_ids: &[i64],
 ) -> Result<HashMap<i64, Vec<i64>>, AppError> {
@@ -157,7 +157,7 @@ async fn fetch_group(
 
 /// Sets the member list. Members who stay keep their row and so their
 /// `added_at`, which dates their access through the group's recipe shares.
-async fn replace_members(
+pub(crate) async fn replace_members(
     conn: &mut AsyncPgConnection,
     g_id: i64,
     members: &[i64],

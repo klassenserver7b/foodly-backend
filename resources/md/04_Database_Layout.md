@@ -37,7 +37,8 @@ CREATE TABLE users (
     email           CITEXT      NOT NULL UNIQUE,
     password_hash   TEXT        NOT NULL,
     profile_picture TEXT,                          -- content hash; NULL = no picture
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    disabled_at     TIMESTAMPTZ                    -- 021: set while an admin disabled the account
 );
 
 CREATE INDEX idx_users_name_trgm ON users USING gin (name gin_trgm_ops);
