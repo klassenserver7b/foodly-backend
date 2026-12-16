@@ -691,7 +691,7 @@ Create a personal copy of a recipe. The authenticated user becomes the owner of 
 
 ## Recipe Sharing
 
-Managing who can view/edit a recipe. Only the `owner` may change permissions (editors cannot share).
+Managing who can view/edit a recipe. Only the `owner` may change permissions (editors cannot share). Editors and viewers can only remove **themselves** ([`DELETE /members/me`](#delete-apiv1recipesidmembersme)).
 
 Both endpoints replace **one** list and return **both** lists, because the two lists exclude each other: a user put into one list is removed from the other. A user who switches roles keeps their access date (`added_at`, exposed as `myAccessSince`); a user who stays in a list keeps theirs; a newly added user gets the current time. Duplicate ids are collapsed. Sharing does **not** change the recipe's `updatedAt`.
 
@@ -739,6 +739,18 @@ Set the viewer list for a recipe (replaces the current list). Same rules, respon
   "viewers": [3, 7]
 }
 ```
+
+---
+
+### `DELETE /api/v1/recipes/:id/members/me`
+
+An editor or viewer removes themselves from the recipe's share (they were not asked when it was shared). Afterwards the recipe no longer shows up for them in `GET /recipes`, `POST /recipes/search` or `GET /recipes/:id` (`403`), exactly as if the owner had removed them. Their personal note, rating and comments on the recipe stay stored, as when the owner removes them: ratings and comments remain visible to the others, the note becomes visible to them again if the recipe is shared with them again. Does not change the recipe's `updatedAt`.
+
+**Response `204 No Content`**
+
+**Errors:**
+- `404 Not Found` — recipe does not exist, or the user is neither editor nor viewer (also when calling it a second time). Unlike other recipe routes, a recipe that exists but is not shared with the user also answers `404`, not `403`.
+- `409 Conflict` — user is the owner (an owner can only delete the recipe).
 
 ---
 
@@ -995,7 +1007,9 @@ Reorder all categories at once. Expects the full list of category IDs in the des
 
 Groups are user-curated lists of users, used for quick bulk-assignment when sharing recipes. A group has a single `owner` (its creator); `members` never contains the owner. A group grants **no** access by itself: sharing via a group adds its people individually to the recipe's `editors`/`viewers`. The "recipes of a group" are the recipes shared with **every** person of the group (`filters.group` in [`POST /recipes/search`](#post-apiv1recipessearch)); someone added to the group later does not see older recipes automatically.
 
-Owner and members see a group; only the owner changes or deletes it (`403` for members). Anyone else gets `404`.
+Owner and members see a group; only the owner changes or deletes it (`403` for members). A member can only leave it ([`DELETE /groups/:id/members/me`](#delete-apiv1groupsidmembersme)). Anyone else gets `404`.
+
+Because a group grants no access by itself, **leaving a group changes no recipe rights**: recipes that were shared through the group stay shared with the former member as individual editor/viewer entries. To drop those as well, the user leaves each recipe via [`DELETE /recipes/:id/members/me`](#delete-apiv1recipesidmembersme). No recipe access is derived from group membership; it is only read by the group endpoints and the `filters.group` search filter. After leaving, that filter is computed without the former member.
 
 ### `GET /api/v1/groups`
 
@@ -1077,6 +1091,18 @@ Delete a group. Does **not** affect recipe access — users already added to rec
 **Errors:**
 - `403 Forbidden` — user is a member, not the owner.
 - `404 Not Found` — group does not exist or the user is neither owner nor member.
+
+---
+
+### `DELETE /api/v1/groups/:id/members/me`
+
+A member leaves the group (they were not asked when added). Afterwards the group is gone from their `GET /groups`, and `GET /groups/:id` and `filters.group` return `404` for them. Recipe access is unchanged (see above).
+
+**Response `204 No Content`**
+
+**Errors:**
+- `404 Not Found` — group does not exist or the user is not a member (also when calling it a second time).
+- `409 Conflict` — user is the owner (an owner can only delete the group).
 
 ---
 
@@ -1467,6 +1493,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `POST`   | `/api/v1/recipes/:id/copy`            | yes  | Copy recipe to own                               |
 | `PUT`    | `/api/v1/recipes/:id/editors`         | yes  | Set editor list                                  |
 | `PUT`    | `/api/v1/recipes/:id/viewers`         | yes  | Set viewer list                                  |
+| `DELETE` | `/api/v1/recipes/:id/members/me`      | yes  | Leave a recipe share (editor/viewer)             |
 | `PUT`    | `/api/v1/recipes/:id/ratings/me`      | yes  | Set own rating                                   |
 | `DELETE` | `/api/v1/recipes/:id/ratings/me`      | yes  | Remove own rating                                |
 | `GET`    | `/api/v1/recipes/:id/notes/me`        | yes  | Own private note                                 |
@@ -1485,6 +1512,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `POST`   | `/api/v1/groups`                      | yes  | Create group                                     |
 | `PUT`    | `/api/v1/groups/:id`                  | yes  | Update group                                     |
 | `DELETE` | `/api/v1/groups/:id`                  | yes  | Delete group                                     |
+| `DELETE` | `/api/v1/groups/:id/members/me`       | yes  | Leave a group (member)                           |
 | `GET`    | `/api/v1/tags`                        | yes  | List all tags                                    |
 | `GET`    | `/api/v1/tags/:id/icon`               | yes  | Get tag SVG icon                                 |
 | `GET`    | `/api/v1/ingredients`                 | yes  | List ingredient catalog                          |

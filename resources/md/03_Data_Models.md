@@ -242,7 +242,8 @@ members can read a group; only the owner can modify or delete it.
 > via a group, the frontend expands the group's members and adds them individually to the recipe's `editors`/`viewers`.
 > This means adding someone to a group later does **not** retroactively grant them access to previously-shared recipes.
 > The "recipes of a group" are derived: recipes that every person of the group (owner and members) can access as owner,
-> editor or viewer (`filters.group` in `POST /recipes/search`). Deleting a group leaves recipe access untouched.
+> editor or viewer (`filters.group` in `POST /recipes/search`). Deleting a group leaves recipe access untouched,
+> and so does a member leaving it (`DELETE /groups/:id/members/me`).
 
 ---
 

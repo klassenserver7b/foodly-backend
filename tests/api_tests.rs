@@ -4351,6 +4351,205 @@ mod sharing_groups {
         let (status, _) = search(&app, &owner, serde_json::json!({ "group": 999_999 })).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
+
+    // ─── Leaving a group or a recipe share (Foodly-FE #543) ───────────────
+
+    #[tokio::test]
+    async fn member_leaves_group_owner_cannot() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (member, member_id) = user(&app, "Member").await;
+        let (other, other_id) = user(&app, "Other").await;
+        let (stranger, _) = user(&app, "Stranger").await;
+
+        let (_, group) = send(
+            &app,
+            &owner,
+            "POST",
+            "/api/v1/groups",
+            Some(serde_json::json!({ "name": "Familie", "members": [member_id, other_id] })),
+        )
+        .await;
+        let g = group["id"].as_i64().unwrap();
+        let uri = format!("/api/v1/groups/{g}");
+        let leave = format!("/api/v1/groups/{g}/members/me");
+
+        // A recipe shared with the whole group: the group filter finds it.
+        let recipe = create_test_recipe(&app, &owner, "Gulasch").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "viewers", &[member_id, other_id]).await;
+        let (_, data) = search(&app, &other, serde_json::json!({ "group": g })).await;
+        assert_eq!(data.len(), 1);
+        // A recipe the leaving member lacks is no group recipe yet.
+        let without_member = create_test_recipe(&app, &owner, "Linsen").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, without_member, "editors", &[other_id]).await;
+        let (_, data) = search(&app, &other, serde_json::json!({ "group": g })).await;
+        assert_eq!(data.len(), 1);
+
+        let (status, _) = send(&app, &owner, "DELETE", &leave, None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = send(&app, &stranger, "DELETE", &leave, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = send(
+            &app,
+            &member,
+            "DELETE",
+            "/api/v1/groups/999999/members/me",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, body) = send(&app, &member, "DELETE", &leave, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        // The member no longer sees the group anywhere.
+        let (status, _) = send(&app, &member, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (_, list) = send(&app, &member, "GET", "/api/v1/groups", None).await;
+        assert!(list["data"].as_array().unwrap().is_empty());
+        let (status, _) = search(&app, &member, serde_json::json!({ "group": g })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = send(&app, &member, "DELETE", &leave, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // The others keep the group without them.
+        let (_, body) = send(&app, &owner, "GET", &uri, None).await;
+        assert_eq!(ids(&body["members"]), vec![other_id]);
+        let (status, _) = send(&app, &other, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Leaving changes no recipe rights: the share stays an individual one.
+        let r = get_recipe_json(&app, &member, recipe).await;
+        assert_eq!(r["id"].as_i64(), Some(recipe));
+        assert_eq!(ids(&r["viewers"]), vec![member_id, other_id]);
+        // The group filter now ignores the former member.
+        let (_, data) = search(&app, &other, serde_json::json!({ "group": g })).await;
+        assert_eq!(data.len(), 2);
+        assert_eq!(
+            ids(&get_recipe_json(&app, &other, without_member).await["editors"]),
+            vec![other_id]
+        );
+    }
+
+    #[tokio::test]
+    async fn editor_and_viewer_leave_recipe_owner_cannot() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (editor, editor_id) = user(&app, "Editor").await;
+        let (viewer, viewer_id) = user(&app, "Viewer").await;
+        let (stranger, _) = user(&app, "Stranger").await;
+        let recipe = create_test_recipe(&app, &owner, "Pfannkuchen").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "editors", &[editor_id]).await;
+        share(&app, &owner, recipe, "viewers", &[viewer_id]).await;
+        let leave = format!("/api/v1/recipes/{recipe}/members/me");
+        let updated_before = get_recipe_json(&app, &owner, recipe).await["updatedAt"].clone();
+        let found = |data: &[Value]| data.iter().any(|r| r["id"].as_i64() == Some(recipe));
+
+        // The viewer leaves traces that must survive leaving.
+        let (status, _) = send(
+            &app,
+            &viewer,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}/notes/me"),
+            Some(serde_json::json!({ "text": "mehr Zucker" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(
+            &app,
+            &viewer,
+            "PUT",
+            &format!("/api/v1/recipes/{recipe}/ratings/me"),
+            Some(serde_json::json!({ "rating": 4 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(
+            &app,
+            &viewer,
+            "POST",
+            &format!("/api/v1/recipes/{recipe}/comments"),
+            Some(serde_json::json!({ "text": "lecker" })),
+        )
+        .await;
+        assert!(status.is_success(), "{status}");
+
+        let (status, _) = send(&app, &owner, "DELETE", &leave, None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = send(&app, &stranger, "DELETE", &leave, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = send(
+            &app,
+            &viewer,
+            "DELETE",
+            "/api/v1/recipes/999999/members/me",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        for (token, list) in [(&editor, "editor"), (&viewer, "viewer")] {
+            let (_, data) = search(&app, token, serde_json::json!({})).await;
+            assert!(found(&data), "{list} sees the recipe before leaving");
+
+            let (status, body) = send(&app, token, "DELETE", &leave, None).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{list}: {body}");
+
+            let (status, _) = send(
+                &app,
+                token,
+                "GET",
+                &format!("/api/v1/recipes/{recipe}"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{list}");
+            let (_, data) = search(&app, token, serde_json::json!({})).await;
+            assert!(!found(&data), "{list} still finds the recipe");
+            let (_, list_json) = send(&app, token, "GET", "/api/v1/recipes", None).await;
+            assert!(!found(list_json["data"].as_array().unwrap()));
+            let (status, _) = send(&app, token, "DELETE", &leave, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{list} leaves twice");
+        }
+
+        let r = get_recipe_json(&app, &owner, recipe).await;
+        assert!(ids(&r["editors"]).is_empty());
+        assert!(ids(&r["viewers"]).is_empty());
+        assert_eq!(r["updatedAt"], updated_before);
+
+        // Rating and comment stay; the note comes back when shared again.
+        assert_eq!(
+            r["rating"],
+            serde_json::json!([{ "user": viewer_id, "rating": 4.0 }])
+        );
+        let (_, comments) = send(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/recipes/{recipe}/comments"),
+            None,
+        )
+        .await;
+        assert_eq!(comments["data"][0]["text"], "lecker");
+        share(&app, &owner, recipe, "viewers", &[viewer_id]).await;
+        let (_, note) = send(
+            &app,
+            &viewer,
+            "GET",
+            &format!("/api/v1/recipes/{recipe}/notes/me"),
+            None,
+        )
+        .await;
+        assert_eq!(note["text"], "mehr Zucker");
+    }
 }
 
 // ─── Recipe image references (Foodly-FE #496) ──────────────────────────

@@ -81,6 +81,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/{id}/editors", put(sharing::set_editors))
         .route("/{id}/viewers", put(sharing::set_viewers))
+        .route("/{id}/members/me", delete(sharing::leave_recipe))
 }
 
 /// Hard ceiling for the `page` query parameter. `offset = (page - 1) * limit`

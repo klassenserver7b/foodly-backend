@@ -1,9 +1,11 @@
 //! `PUT /recipes/{id}/editors` and `PUT /recipes/{id}/viewers`: only the owner
 //! shares (decision F3 a). Editor and viewer exclude each other; a user moved
 //! between the lists keeps their `added_at` (`myAccessSince`).
+//! `DELETE /recipes/{id}/members/me`: an editor or viewer leaves the share.
 use axum::{
     Extension, Json,
     extract::{Path, State},
+    http::StatusCode,
 };
 use diesel::prelude::*;
 use diesel::result::OptionalExtension;
@@ -51,6 +53,56 @@ pub async fn set_viewers(
     Json(payload): Json<SetRecipeMembers>,
 ) -> Result<Json<RecipeMembers>, AppError> {
     set_members(&state, user_id, r_id, payload.user_ids, Role::Viewer).await
+}
+
+/// Removes the caller from the editors and viewers of a recipe. Their notes,
+/// ratings and comments stay, as when the owner removes them. Without access
+/// the caller gets 404 (other recipe routes answer 403), so a repeated leave
+/// looks the same as never having been shared.
+pub async fn leave_recipe(
+    State(state): State<AppState>,
+    Extension(u_id): Extension<i64>,
+    Path(r_id): Path<i64>,
+) -> Result<StatusCode, AppError> {
+    let mut conn = state.pool.get().await?;
+
+    conn.transaction::<_, AppError, _>(async move |conn| {
+        // Same row lock as `set_members`, so a concurrent PUT moving the
+        // caller between the lists cannot re-add them half-way.
+        let owner_id: Option<i64> = recipes::table
+            .filter(recipes::id.eq(r_id))
+            .select(recipes::owner_id)
+            .for_no_key_update()
+            .first(conn)
+            .await
+            .optional()?;
+        if owner_id == Some(u_id) {
+            return Err(AppError::Conflict(
+                "The owner cannot leave the recipe, only delete it".into(),
+            ));
+        }
+        let removed = diesel::delete(
+            recipe_editors::table
+                .filter(recipe_editors::recipe_id.eq(r_id))
+                .filter(recipe_editors::user_id.eq(u_id)),
+        )
+        .execute(conn)
+        .await?
+            + diesel::delete(
+                recipe_viewers::table
+                    .filter(recipe_viewers::recipe_id.eq(r_id))
+                    .filter(recipe_viewers::user_id.eq(u_id)),
+            )
+            .execute(conn)
+            .await?;
+        if removed == 0 {
+            return Err(AppError::NotFound("Recipe not found".into()));
+        }
+        Ok(())
+    })
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn set_members(
