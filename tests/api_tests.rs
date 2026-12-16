@@ -4107,27 +4107,243 @@ mod sharing_groups {
     }
 
     #[tokio::test]
-    async fn only_the_owner_shares() {
+    async fn stranger_cannot_share() {
         let state = test_state().await;
         let app = app(state.clone());
         let (owner, _) = user(&app, "Owner").await;
-        let (editor, editor_id) = user(&app, "Editor").await;
-        let (viewer, viewer_id) = user(&app, "Viewer").await;
         let (stranger, _) = user(&app, "Stranger").await;
         let recipe = create_test_recipe(&app, &owner, "Kuchen").await["id"]
             .as_i64()
             .unwrap();
-        share(&app, &owner, recipe, "editors", &[editor_id]).await;
-        share(&app, &owner, recipe, "viewers", &[viewer_id]).await;
 
-        for token in [&editor, &viewer, &stranger] {
-            for list in ["editors", "viewers"] {
-                let (status, _) = share(&app, token, recipe, list, &[]).await;
-                assert_eq!(status, StatusCode::FORBIDDEN);
-            }
+        for list in ["editors", "viewers"] {
+            let (status, _) = share(&app, &stranger, recipe, list, &[]).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
         }
+        let (status, _) = share_groups(&app, &stranger, recipe, &[], &[]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, _) = share(&app, &owner, 999_999, "viewers", &[]).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = share(&app, &stranger, 999_999, "viewers", &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// The four share lists of a recipe as the owner sees them.
+    async fn members(app: &axum::Router, owner: &str, recipe: i64) -> [Vec<i64>; 4] {
+        let r = get_recipe_json(app, owner, recipe).await;
+        ["editors", "viewers", "editorGroups", "viewerGroups"].map(|k| {
+            let mut v = ids(&r[k]);
+            v.sort_unstable();
+            v
+        })
+    }
+
+    async fn delete_status(app: &axum::Router, token: &str, recipe: i64) -> StatusCode {
+        send(
+            app,
+            token,
+            "DELETE",
+            &format!("/api/v1/recipes/{recipe}"),
+            None,
+        )
+        .await
+        .0
+    }
+
+    /// Foodly-FE #599: editors, directly or through a group, maintain the
+    /// share lists fully; deleting and transferring stay with the owner.
+    #[tokio::test]
+    async fn editors_maintain_share_lists_fully() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (direct, direct_id) = user(&app, "Direct").await;
+        let (via_group, via_group_id) = user(&app, "ViaGroup").await;
+        let (_x, x_id) = user(&app, "Xaver").await;
+        let (_y, y_id) = user(&app, "Yvonne").await;
+        let editor_group = create_group(&app, &owner, "Bearbeiter", &[via_group_id]).await;
+
+        for (token, who) in [(&direct, "direct"), (&via_group, "group")] {
+            let recipe = create_test_recipe(&app, &owner, "Eintopf").await["id"]
+                .as_i64()
+                .unwrap();
+            share(&app, &owner, recipe, "editors", &[direct_id]).await;
+            share_groups(&app, &owner, recipe, &[editor_group], &[]).await;
+            let own_group = create_group(&app, token, &format!("Gruppe {who}"), &[x_id]).await;
+
+            // Add people, promote one to editor, demote again, remove.
+            let (status, body) = share(&app, token, recipe, "viewers", &[x_id, y_id]).await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            let (status, body) = share(&app, token, recipe, "editors", &[direct_id, y_id]).await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            assert_eq!(ids(&body["editors"]), vec![direct_id, y_id]);
+            assert_eq!(ids(&body["viewers"]), vec![x_id]);
+            let (status, body) = share(&app, token, recipe, "viewers", &[y_id]).await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            assert_eq!(ids(&body["editors"]), vec![direct_id]);
+            assert_eq!(ids(&body["viewers"]), vec![y_id]);
+
+            // Groups: add, change role, remove.
+            let (status, body) =
+                share_groups(&app, token, recipe, &[editor_group], &[own_group]).await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            let (status, body) =
+                share_groups(&app, token, recipe, &[editor_group, own_group], &[]).await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            assert_eq!(ids(&body["editorGroups"]), vec![editor_group, own_group]);
+            let (status, body) = share_groups(&app, token, recipe, &[editor_group], &[]).await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            assert!(ids(&body["viewerGroups"]).is_empty());
+
+            // Owner-only actions.
+            assert_eq!(
+                delete_status(&app, token, recipe).await,
+                StatusCode::FORBIDDEN,
+                "{who}"
+            );
+            let (status, _) = transfer(&app, token, recipe, direct_id).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{who}");
+            assert_eq!(
+                members(&app, &owner, recipe).await,
+                [vec![direct_id], vec![y_id], vec![editor_group], vec![]]
+            );
+        }
+    }
+
+    /// The effective role counts: a direct viewer who is editor through a
+    /// group has full editor rights on the share lists.
+    #[tokio::test]
+    async fn viewer_in_editor_group_shares_as_editor() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (both, both_id) = user(&app, "Both").await;
+        let (_x, x_id) = user(&app, "Xaver").await;
+        let editor_group = create_group(&app, &owner, "Bearbeiter", &[both_id]).await;
+        let recipe = create_test_recipe(&app, &owner, "Pizza").await["id"]
+            .as_i64()
+            .unwrap();
+        share(&app, &owner, recipe, "viewers", &[both_id, x_id]).await;
+        share_groups(&app, &owner, recipe, &[editor_group], &[]).await;
+
+        let (status, body) = share(&app, &both, recipe, "viewers", &[both_id]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = share(&app, &both, recipe, "editors", &[x_id]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            members(&app, &owner, recipe).await,
+            [vec![x_id], vec![both_id], vec![editor_group], vec![]]
+        );
+        assert_eq!(
+            delete_status(&app, &both, recipe).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    /// Foodly-FE #599: viewers, directly or through a group, may only add
+    /// viewers (people or groups); anything else is 403 and changes nothing.
+    #[tokio::test]
+    async fn viewers_only_add_viewers() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (_editor, editor_id) = user(&app, "Editor").await;
+        let (direct, direct_id) = user(&app, "Direct").await;
+        let (via_group, via_group_id) = user(&app, "ViaGroup").await;
+        let (_x, x_id) = user(&app, "Xaver").await;
+        let (_y, y_id) = user(&app, "Yvonne").await;
+        let editor_group = create_group(&app, &owner, "Bearbeiter", &[editor_id]).await;
+        let viewer_group = create_group(&app, &owner, "Betrachter", &[via_group_id]).await;
+
+        for (token, who) in [(&direct, "direct"), (&via_group, "group")] {
+            let recipe = create_test_recipe(&app, &owner, "Salat").await["id"]
+                .as_i64()
+                .unwrap();
+            share(&app, &owner, recipe, "editors", &[editor_id]).await;
+            share(&app, &owner, recipe, "viewers", &[direct_id]).await;
+            share_groups(&app, &owner, recipe, &[editor_group], &[viewer_group]).await;
+            let own_group = create_group(&app, token, &format!("Gruppe {who}"), &[]).await;
+
+            // Adding a viewer and a viewer group works.
+            let (status, body) = share(&app, token, recipe, "viewers", &[direct_id, x_id]).await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            assert_eq!(ids(&body["viewers"]), vec![direct_id, x_id]);
+            let (status, body) = share_groups(
+                &app,
+                token,
+                recipe,
+                &[editor_group],
+                &[viewer_group, own_group],
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            // Sending the editors back unchanged is allowed.
+            let (status, body) = share(&app, token, recipe, "editors", &[editor_id]).await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+
+            let mut expected_groups = vec![viewer_group, own_group];
+            expected_groups.sort_unstable();
+            let before = members(&app, &owner, recipe).await;
+            assert_eq!(
+                before,
+                [
+                    vec![editor_id],
+                    vec![direct_id, x_id],
+                    vec![editor_group],
+                    expected_groups
+                ]
+            );
+
+            for (list, ids, what) in [
+                ("viewers", vec![direct_id], "remove a viewer"),
+                (
+                    "viewers",
+                    vec![direct_id, x_id, editor_id],
+                    "demote an editor",
+                ),
+                ("editors", vec![editor_id, y_id], "add an editor"),
+                ("editors", vec![editor_id, x_id], "promote a viewer"),
+                ("editors", vec![], "remove an editor"),
+                ("viewers", vec![x_id], "remove the direct viewer"),
+                ("editors", vec![editor_id, 999_999], "add an unknown editor"),
+            ] {
+                let (status, _) = share(&app, token, recipe, list, &ids).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {what}");
+            }
+            for (editors, viewers, what) in [
+                (
+                    vec![editor_group],
+                    vec![viewer_group],
+                    "remove a viewer group",
+                ),
+                (
+                    vec![],
+                    vec![viewer_group, own_group],
+                    "remove an editor group",
+                ),
+                (
+                    vec![editor_group, own_group],
+                    vec![viewer_group],
+                    "promote a viewer group",
+                ),
+                (
+                    vec![viewer_group],
+                    vec![editor_group, own_group],
+                    "swap group roles",
+                ),
+            ] {
+                let (status, _) = share_groups(&app, token, recipe, &editors, &viewers).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {what}");
+            }
+            assert_eq!(
+                delete_status(&app, token, recipe).await,
+                StatusCode::FORBIDDEN,
+                "{who}"
+            );
+            let (status, _) = transfer(&app, token, recipe, editor_id).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{who}");
+            assert_eq!(members(&app, &owner, recipe).await, before, "{who}");
+        }
     }
 
     #[tokio::test]
@@ -4620,7 +4836,7 @@ mod sharing_groups {
         let state = test_state().await;
         let app = app(state.clone());
         let (owner, owner_id) = user(&app, "Owner").await;
-        let (editor, editor_id) = user(&app, "Editor").await;
+        let (_editor, editor_id) = user(&app, "Editor").await;
         let (anna, _) = user(&app, "Anna").await;
         let (stranger, _) = user(&app, "Stranger").await;
         let own = create_group(&app, &owner, "Eigene", &[]).await;
@@ -4637,9 +4853,8 @@ mod sharing_groups {
         assert_eq!(ids(&body["viewerGroups"]), vec![member_of]);
         assert_eq!(ids(&body["editors"]), vec![editor_id]);
 
-        // Only the owner shares (Foodly-FE #599 widens this).
-        let (status, _) = share_groups(&app, &editor, recipe, &[], &[]).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
+        // Roles other than the owner: see `editors_maintain_share_lists_fully`
+        // and `viewers_only_add_viewers` (Foodly-FE #599).
         let (status, _) = share_groups(&app, &stranger, recipe, &[], &[]).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, _) = share_groups(&app, &owner, 999_999, &[], &[]).await;
@@ -4749,9 +4964,18 @@ mod sharing_groups {
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
 
-        // A direct editor in an editor group still may not share.
-        let (status, _) = share_groups(&app, &editor, recipe, &[], &[]).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
+        // An editor (direct and through a group) may share since Foodly-FE
+        // #599; sending the current lists back changes nothing.
+        let current = get_recipe_json(&app, &owner, recipe).await;
+        let (status, body) = share_groups(
+            &app,
+            &editor,
+            recipe,
+            &ids(&current["editorGroups"]),
+            &ids(&current["viewerGroups"]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
 
         // The owner removes Mia from the editor group: the viewer group remains.
         let (status, _) = send(
@@ -5351,10 +5575,9 @@ mod sharing_groups {
         assert_eq!(categories_with(&app, &owner, recipe).await, vec![category]);
         assert!(categories_with(&app, &editor, recipe).await.is_empty());
 
-        // Rights follow the swap: the old owner may edit but no longer share,
-        // the new owner shares and can hand the recipe back.
-        let (status, _) = share(&app, &owner, recipe, "viewers", &[]).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
+        // Rights follow the swap: the old owner is an editor now and may
+        // share (Foodly-FE #599) but no longer transfer; the new owner can
+        // hand the recipe back.
         let (status, _) = transfer(&app, &owner, recipe, other_id).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, body) = share(&app, &editor, recipe, "viewers", &[viewer_id]).await;

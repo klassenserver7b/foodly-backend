@@ -1,8 +1,11 @@
-//! `PUT /recipes/{id}/editors` and `PUT /recipes/{id}/viewers`: only the owner
-//! shares (decision F3 a). Editor and viewer exclude each other; a user moved
+//! `PUT /recipes/{id}/editors` and `PUT /recipes/{id}/viewers`: who may change
+//! the share lists follows the caller's effective role (Foodly-FE #599,
+//! replaces decision F3 a): owner and editors maintain them fully, viewers may
+//! only add viewers. Editor and viewer exclude each other; a user moved
 //! between the lists keeps their `added_at` (`myAccessSince`).
-//! `PUT /recipes/{id}/groups`: the owner shares with groups, one role per group
-//! (Foodly-FE #598); every current person of a group gets its role.
+//! `PUT /recipes/{id}/groups`: shares with groups, one role per group
+//! (Foodly-FE #598), same permissions; every current person of a group gets
+//! its role.
 //! `DELETE /recipes/{id}/members/me`: a direct editor or viewer leaves the share.
 //! `PUT /recipes/{id}/owner`: the owner hands the recipe to one of its editors.
 use axum::{
@@ -17,7 +20,7 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
 use crate::api::rest::groups::normalize_user_ids;
 use crate::models::group::{RecipeMembers, SetRecipeGroups, SetRecipeMembers, TransferOwnership};
-use crate::models::recipe::Recipe;
+use crate::models::recipe::{Recipe, RecipeRole};
 use crate::schema::{recipe_access, recipe_editors, recipe_groups, recipe_viewers, recipes};
 use crate::{AppState, error::AppError};
 
@@ -122,8 +125,8 @@ pub async fn leave_recipe(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Replaces the group shares of a recipe. Same permission as the user share
-/// lists (owner only, decision F3 a, until Foodly-FE #599). Allowed are groups
+/// Replaces the group shares of a recipe. Same permissions as the user share
+/// lists (see [`lock_for_sharing`]). Allowed are groups
 /// the caller can see (owner or member); a group already shared with the
 /// recipe is also accepted in its current role, so a list read back from the
 /// recipe can always be sent again. A group moved between the lists keeps its
@@ -138,7 +141,7 @@ pub async fn set_groups(
 
     let members = conn
         .transaction::<_, AppError, _>(async move |conn| {
-            lock_as_owner(conn, r_id, u_id).await?;
+            let (_, role) = lock_for_sharing(conn, r_id, u_id).await?;
 
             let editors = dedupe_group_ids(payload.editors, "editors")?;
             let viewers = dedupe_group_ids(payload.viewers, "viewers")?;
@@ -146,6 +149,15 @@ pub async fn set_groups(
                 return Err(AppError::Unprocessable(format!(
                     "group {g} is in both editors and viewers"
                 )));
+            }
+            if role == RecipeRole::Viewer {
+                let current: Vec<(i64, String)> = recipe_groups::table
+                    .filter(recipe_groups::recipe_id.eq(r_id))
+                    .select((recipe_groups::group_id, recipe_groups::role))
+                    .load(conn)
+                    .await?;
+                let (old_editors, old_viewers) = super::split_group_roles(current);
+                check_viewer_change(&old_editors, &old_viewers, &editors, &viewers)?;
             }
             let ids: Vec<i64> = editors.iter().chain(&viewers).copied().collect();
             let roles: Vec<&str> = editors
@@ -226,25 +238,50 @@ fn dedupe_group_ids(ids: Vec<i64>, field: &str) -> Result<Vec<i64>, AppError> {
 }
 
 /// Locks the recipe row until the transaction ends (two concurrent share
-/// requests must not interleave) and checks that `u_id` owns it: 404 for an
-/// unknown recipe, 403 otherwise. Returns the owner id.
-async fn lock_as_owner(
+/// requests must not interleave) and returns the owner id and the caller's
+/// effective role (Foodly-FE #599): 404 for an unknown recipe, 403 without
+/// any role. Owner and editors may then change the share lists freely, a
+/// viewer only as [`check_viewer_change`] allows.
+async fn lock_for_sharing(
     conn: &mut AsyncPgConnection,
     r_id: i64,
     u_id: i64,
-) -> Result<i64, AppError> {
-    let owner_id: i64 = recipes::table
+) -> Result<(i64, RecipeRole), AppError> {
+    recipes::table
         .filter(recipes::id.eq(r_id))
-        .select(recipes::owner_id)
+        .select(recipes::id)
         .for_no_key_update()
-        .first(conn)
+        .first::<i64>(conn)
         .await
         .optional()?
         .ok_or_else(|| AppError::NotFound("Recipe not found".into()))?;
-    if owner_id != u_id {
-        return Err(AppError::Forbidden);
+    match super::helpers::effective_role(r_id, u_id, conn).await? {
+        (owner_id, Some(role)) => Ok((owner_id, role)),
+        (_, None) => Err(AppError::Forbidden),
     }
-    Ok(owner_id)
+}
+
+/// A viewer may only add viewers: the editor list stays exactly as it is and
+/// the new viewer list keeps every current viewer. Moving a current editor
+/// into the viewers is a role change and fails the editor check. 403
+/// otherwise. Works for user ids and group ids alike.
+fn check_viewer_change(
+    old_editors: &[i64],
+    old_viewers: &[i64],
+    new_editors: &[i64],
+    new_viewers: &[i64],
+) -> Result<(), AppError> {
+    use std::collections::HashSet;
+    let old_e: HashSet<_> = old_editors.iter().collect();
+    let new_e: HashSet<_> = new_editors.iter().collect();
+    let new_v: HashSet<_> = new_viewers.iter().collect();
+    let editors_unchanged = old_e == new_e && !new_viewers.iter().any(|id| old_e.contains(id));
+    let viewers_kept = old_viewers.iter().all(|id| new_v.contains(id));
+    if editors_unchanged && viewers_kept {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
 }
 
 /// Makes a direct editor the owner; the previous owner becomes an editor with
@@ -325,8 +362,18 @@ async fn set_members(
 
     let members = conn
         .transaction::<_, AppError, _>(async move |conn| {
-            let owner_id = lock_as_owner(conn, r_id, u_id).await?;
+            let (owner_id, caller_role) = lock_for_sharing(conn, r_id, u_id).await?;
 
+            // The viewer check runs before the id validation, so a forbidden
+            // change answers 403 whatever ids it contains (as `set_groups`).
+            if caller_role == RecipeRole::Viewer {
+                let current = load_members(conn, r_id).await?;
+                let (new_editors, new_viewers) = match role {
+                    Role::Editor => (&user_ids, &current.viewers),
+                    Role::Viewer => (&current.editors, &user_ids),
+                };
+                check_viewer_change(&current.editors, &current.viewers, new_editors, new_viewers)?;
+            }
             let ids =
                 normalize_user_ids(conn, user_ids, owner_id, MAX_SHARE_IDS, "userIds").await?;
             let (target, other) = role.tables();

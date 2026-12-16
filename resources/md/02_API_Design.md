@@ -752,7 +752,28 @@ Create a personal copy of a recipe. The authenticated user becomes the owner of 
 
 Managing who can view/edit a recipe. A recipe is shared with users directly (`editors`, `viewers`) and with groups (`editorGroups`, `viewerGroups`, one role per group). A group share gives its role to every **current** person of the group, the group owner included: someone joining the group has access at once, someone leaving or removed from it loses it, unless they still have access directly or through another group. Where several paths meet, the highest role counts (owner > editor > viewer, exposed as `myRole`). Deleting a group drops only its shares.
 
-Only the `owner` may change permissions (editors cannot share; Foodly-FE #599 will revise who may share). Direct editors and viewers can only remove **themselves** ([`DELETE /members/me`](#delete-apiv1recipesidmembersme)). The owner can hand the recipe to one of its editors ([`PUT /owner`](#put-apiv1recipesidowner)).
+**Who may share (Foodly-FE #599).** Viewing cannot be protected (copies and screenshots always work), so sharing rights only decide **who maintains the recipe's share lists**; changing the recipe stays with owner and editors. The rights follow the caller's **effective** role (`myRole`, also when it comes through a group):
+
+- **Owner:** everything; only the owner deletes the recipe and transfers ownership ([`PUT /owner`](#put-apiv1recipesidowner)).
+- **Editor:** maintains the lists fully: adds and removes people and groups, changes their roles, appoints editors. The owner is in no list and cannot be affected.
+- **Viewer:** may only add **viewers**, as people or groups. With the replace semantics of the `PUT` lists: the new `viewers` must contain all current viewers (same for `viewers` in `PUT /groups`), `editors` (and `editors` in `PUT /groups`) must stay exactly as they are; putting a current editor into the viewers is a role change. Anything else is `403`, and nothing is changed. Sending the current lists back unchanged is allowed.
+
+There is no "only I may share" switch, and the recipe has no extra `canManageSharing` field: clients derive the allowed actions from `myRole` with the table below.
+
+| Endpoint | Owner | Editor | Viewer | No access |
+| --- | --- | --- | --- | --- |
+| `PUT /recipes/:id/editors` | ✓ | ✓ | only unchanged | `403` |
+| `PUT /recipes/:id/viewers` | ✓ | ✓ | only adding (superset, no editor) | `403` |
+| `PUT /recipes/:id/groups` | ✓ | ✓ | only adding viewer groups (`viewers` superset, `editors` unchanged) | `403` |
+| `DELETE /recipes/:id/members/me` | `409` | ✓ direct; `409` if only through a group | ✓ direct; `409` if only through a group | `404` |
+| `PUT /recipes/:id/owner` | ✓ | `403` | `403` | `403` |
+| `DELETE /recipes/:id` | ✓ | `403` | `403` | `403` |
+
+An unknown recipe is `404` on every endpoint.
+
+> **Superseded:** decision F3 a ("only the owner shares") no longer applies (Foodly-FE #599).
+
+Direct editors and viewers can remove **themselves** ([`DELETE /members/me`](#delete-apiv1recipesidmembersme)). The owner can hand the recipe to one of its editors ([`PUT /owner`](#put-apiv1recipesidowner)).
 
 The two user list endpoints (`PUT /editors`, `PUT /viewers`) replace **one** list and return **all** share lists, because the two lists exclude each other: a user put into one list is removed from the other. A user who switches roles keeps their access date (`added_at`, exposed as `myAccessSince`); a user who stays in a list keeps theirs; a newly added user gets the current time. Duplicate ids are collapsed. Sharing does **not** change the recipe's `updatedAt`.
 
@@ -778,7 +799,7 @@ Set the editor list for a recipe (replaces the current list).
 ```
 
 **Errors:**
-- `403 Forbidden` — user is not the owner (also for editors and viewers of the recipe).
+- `403 Forbidden` — no access to the recipe, or a viewer changes more than adding viewers (see [Who may share](#recipe-sharing)).
 - `404 Not Found` — recipe does not exist.
 - `422 Unprocessable` — `userIds` contains the owner, an unknown user id, or more than **100** distinct ids.
 
@@ -809,7 +830,7 @@ Set the viewer list for a recipe (replaces the current list). Same rules, respon
 
 ### `PUT /api/v1/recipes/:id/groups`
 
-Replace the group shares of a recipe (Foodly-FE #598). Both lists are required; a group appears in at most one of them. A group moved between the lists keeps its `added_at`; duplicate ids are collapsed. Same permission as `PUT /editors` (owner only). Allowed are groups the caller can see (owner or member of the group, as `GET /groups/:id`). A group already shared with the recipe is also accepted in its **current** role even if the caller cannot see it (e.g. after leaving it), so a list read back from the recipe can always be sent again; changing its role or adding it back after removal needs visibility. Does not change the recipe's `updatedAt`.
+Replace the group shares of a recipe (Foodly-FE #598). Both lists are required; a group appears in at most one of them. A group moved between the lists keeps its `added_at`; duplicate ids are collapsed. Same permissions as `PUT /editors`: owner and editors freely, a viewer only adds viewer groups. Allowed are groups the caller can see (owner or member of the group, as `GET /groups/:id`). A group already shared with the recipe is also accepted in its **current** role even if the caller cannot see it (e.g. after leaving it), so a list read back from the recipe can always be sent again; changing its role or adding it back after removal needs visibility. Does not change the recipe's `updatedAt`.
 
 **Request:**
 ```json
@@ -830,7 +851,7 @@ Replace the group shares of a recipe (Foodly-FE #598). Both lists are required; 
 ```
 
 **Errors:**
-- `403 Forbidden` — user is not the owner (also for editors and viewers of the recipe).
+- `403 Forbidden` — no access to the recipe, or a viewer removes a group or changes a group's role.
 - `404 Not Found` — recipe does not exist.
 - `422 Unprocessable` — a field is missing, a group is in both lists, a list has more than **100** distinct ids, or a group does not exist or is not visible to the caller (and not already shared with the recipe in that role).
 
