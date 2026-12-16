@@ -26,6 +26,8 @@ without a regenerated migration, or a JSON that fails the check, fails the tests
 
 - `null` means unknown, never 0. `plural` and `weightPlural` are both `null` for uncountable ingredients.
 - Carbohydrates are given **without fiber** (German labelling); do not subtract fiber again.
+- `saturatedFat` (g per 100 g, "davon gesättigte Fettsäuren") is part of `fat` and never larger. It is not in the
+  database yet: 015 ignores it, a later migration adds the column and fills it from this file (Foodly-FE issue).
 - `pieceWeightG` is the weight a recipe means (avocado/banana: flesh; citrus fruit/potatoes: whole).
 - `unitWeights[].unit` uses the FE's short forms (`Pck.`, `Bd.`, `St.` …). The generator writes them normalized like
   `normalizeUnit` in the FE (trim, lowercase, one trailing dot removed), and the trigger from 014 does the same.
@@ -63,6 +65,9 @@ catalog with the fresh one, so the migration and the JSON cannot drift apart.
 - Nutrition values with `nutritionSource` `USDA FDC <id>` come from USDA FoodData Central
   (<https://fdc.nal.usda.gov/>), published by the U.S. Department of Agriculture under CC0 1.0 (public domain). The FDC
   id points to the exact food record.
+- `saturatedFat` of USDA entries is the record's "Fatty acids, total saturated" (SR Legacy, nutrient 606). Eight
+  USDA records have no such value (Feldsalat, Mu-Err-Pilz getrocknet, Pfifferlinge, Shiitake, Kirschsaft, Edamame,
+  Medjool-Dattel, Sriracha); for them, and for all `Schätzung` entries, `saturatedFat` is an estimate.
 - Values whose `nutritionSource` starts with `Schätzung` are estimates (typical German label values), not taken from a
   database. The FE marks all values with "≈".
 - Names, aliases, categories, densities and weights were compiled for Foodly and reviewed by Kolja
