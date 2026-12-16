@@ -31,7 +31,7 @@
 | `name`           | `string`       | Display name. Unique is **not** enforced (users are identified by `id`). |
 | `email`          | `string`       | Unique. Used for login.                                                  |
 | `profilePicture` | `Hash \| null` | Content hash of the profile image; `null` if none set.                   |
-| `passwordHash`   | `string`       | *(DB-only, never exposed via API.)*                                      |
+| `passwordHash`   | `string`       | *(DB-only, never exposed via API.)* argon2id; changed via `POST /auth/password`. |
 | `createdAt`      | `timestamp`    | Account creation date.                                                   |
 
 ### Recipe

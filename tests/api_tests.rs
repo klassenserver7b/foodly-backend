@@ -991,6 +991,148 @@ async fn test_email_change_without_refresh_token_revokes_all_sessions() {
     );
 }
 
+// ─── Password change (Foodly-FE #577) ──────────────────────────────────
+
+async fn change_password(
+    app: &axum::Router,
+    token: Option<&str>,
+    current: &str,
+    new: &str,
+) -> (StatusCode, Value) {
+    send_json(
+        app,
+        "POST",
+        "/api/v1/auth/password",
+        token,
+        Some(serde_json::json!({ "currentPassword": current, "newPassword": new })),
+    )
+    .await
+}
+
+async fn login_status(app: &axum::Router, email: &str, password: &str) -> StatusCode {
+    send_json(
+        app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(serde_json::json!({ "email": email, "password": password })),
+    )
+    .await
+    .0
+}
+
+#[tokio::test]
+async fn test_change_password_ends_all_sessions_and_starts_a_new_one() {
+    let app = app(test_state().await);
+    let (access, current) =
+        register_test_user(&app, "Pw User", "pw@example.com", "password123").await;
+    let (_, other_device) = login_test_user(&app, "pw@example.com", "password123").await;
+
+    let (status, json) = change_password(&app, Some(&access), "password123", "new-password").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["user"]["email"], "pw@example.com");
+    let new_access = json["accessToken"].as_str().unwrap();
+    let new_refresh = json["refreshToken"].as_str().unwrap();
+
+    assert_eq!(
+        refresh_status(&app, &other_device).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        refresh_status(&app, &current).await,
+        StatusCode::UNAUTHORIZED,
+        "the caller's old session ends too"
+    );
+    assert_eq!(refresh_status(&app, new_refresh).await, StatusCode::OK);
+    let (status, _) = send_json(&app, "GET", "/api/v1/users/me", Some(new_access), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    assert_eq!(
+        login_status(&app, "pw@example.com", "password123").await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        login_status(&app, "pw@example.com", "new-password").await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn test_change_password_wrong_current_changes_nothing() {
+    let app = app(test_state().await);
+    let (access, current) =
+        register_test_user(&app, "Pw User", "pw@example.com", "password123").await;
+
+    let (status, json) = change_password(&app, Some(&access), "wrong-pass", "new-password").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json["error"]["code"], "PASSWORD_INVALID");
+
+    assert_eq!(refresh_status(&app, &current).await, StatusCode::OK);
+    assert_eq!(
+        login_status(&app, "pw@example.com", "password123").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        login_status(&app, "pw@example.com", "new-password").await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn test_change_password_validation_and_auth() {
+    let app = app(test_state().await);
+    let (access, current) =
+        register_test_user(&app, "Pw User", "pw@example.com", "password123").await;
+
+    for new in ["short", "password123"] {
+        let (status, json) = change_password(&app, Some(&access), "password123", new).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{new}: {json}");
+        assert_eq!(json["error"]["code"], "UNPROCESSABLE");
+    }
+    assert_eq!(refresh_status(&app, &current).await, StatusCode::OK);
+
+    let (status, json) = change_password(&app, None, "password123", "new-password").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(json["error"]["code"], "UNAUTHORIZED");
+    assert_eq!(
+        login_status(&app, "pw@example.com", "password123").await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn test_change_password_is_rate_limited_per_user() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "U", "rate577@example.com", "password123").await;
+    let user_id = me_id(&app, &token).await;
+
+    // The full app runs with rate limiting disabled; mount the router with an
+    // active limit and the user id the auth middleware would set.
+    let auth = foodly_backend::api::rest::auth::protected_router_with_rate_limit(
+        foodly_backend::RateLimitMode::Direct,
+    )
+    .with_state(state);
+    let body =
+        serde_json::json!({ "currentPassword": "guess-1234", "newPassword": "new-password" });
+    let mut statuses = Vec::new();
+    for _ in 0..6 {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/password")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        request.extensions_mut().insert(user_id);
+        statuses.push(auth.clone().oneshot(request).await.unwrap().status());
+    }
+    assert!(
+        statuses[..5].iter().all(|s| *s == StatusCode::FORBIDDEN),
+        "burst of 5 allowed: {statuses:?}"
+    );
+    assert_eq!(statuses[5], StatusCode::TOO_MANY_REQUESTS);
+}
+
 #[tokio::test]
 async fn test_profile_field_limits() {
     let app = app(test_state().await);

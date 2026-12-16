@@ -229,6 +229,41 @@ Revoke **all** refresh tokens for the authenticated user. Requires authenticatio
 
 ---
 
+### `POST /api/v1/auth/password`
+
+Change the password of the authenticated user. Requires authentication (Bearer access token).
+
+**Request:**
+```json
+{
+  "currentPassword": "password123",
+  "newPassword": "new-password456"
+}
+```
+
+**Response `200 OK`:** a new session, same shape as [`login`](#post-apiv1authlogin) (`user`, `accessToken`,
+`refreshToken`).
+
+In one transaction the new password is stored (argon2id) and **all** refresh tokens of the user are deleted,
+including the caller's, so every other device is signed out (their access tokens run out as usual); the caller
+continues with the returned token pair. A refresh that is in progress at that moment cannot keep a session alive:
+the change waits for it and then deletes its successor as well. (A login that checked the old password in the same moment can still
+complete; that window is milliseconds wide.) Of two concurrent changes with the same current
+password only the first succeeds, the second gets `403 PASSWORD_INVALID`.
+
+Rate limited **per user** with the login budget (`RATE_LIMIT_PER_SECOND`/`RATE_LIMIT_BURST_SIZE`, default burst 5,
+then one every 12 s; off with `RATE_LIMIT_MODE=disabled`), so a stolen access token cannot be used to guess the
+current password.
+
+**Errors:**
+- `403 Forbidden` with `code: "PASSWORD_INVALID"` — `currentPassword` is wrong. Nothing is changed. (403, as for the
+  email change, so clients do not mistake it for an expired token and refresh or sign out.)
+- `401 Unauthorized` with `code: "UNAUTHORIZED"` — missing or invalid access token.
+- `422 Unprocessable` — `newPassword` shorter than 8 characters or equal to `currentPassword`.
+- `429 TOO_MANY_REQUESTS` — rate limit.
+
+---
+
 ## Current User
 
 ### `GET /api/v1/users/me`

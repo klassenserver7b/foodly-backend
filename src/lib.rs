@@ -198,7 +198,7 @@ impl TrustedProxy {
 /// Parse a `u32` from the named env var, falling back to `default` when the
 /// var is unset, not a valid `u32`, or zero. A zero value would panic later
 /// in `GovernorConfigBuilder` (per-second/burst size must be positive).
-fn env_u32(name: &str, default: u32) -> u32 {
+pub(crate) fn env_u32(name: &str, default: u32) -> u32 {
     std::env::var(name)
         .ok()
         .and_then(|raw| raw.trim().parse::<u32>().ok())
@@ -353,8 +353,8 @@ pub fn app(state: AppState) -> Router {
         api::rest::auth::public_router()
     };
     // Protected auth routes — with auth middleware
-    let protected_auth =
-        api::rest::auth::protected_router().route_layer(middleware::from_fn(auth_middleware));
+    let protected_auth = api::rest::auth::protected_router_with_rate_limit(mode)
+        .route_layer(middleware::from_fn(auth_middleware));
     // Rest of the API — with auth middleware
     let rest = api::rest::router().route_layer(middleware::from_fn(auth_middleware));
 

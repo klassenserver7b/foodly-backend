@@ -29,6 +29,14 @@ pub struct RefreshPayload {
     pub refresh_token: String,
 }
 
+/// POST /api/v1/auth/password request body.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangePasswordPayload {
+    pub current_password: String,
+    pub new_password: String,
+}
+
 /// Response for register/login: user + access token + refresh token.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

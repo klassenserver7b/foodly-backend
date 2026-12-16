@@ -47,6 +47,19 @@ pub fn normalize_tag(raw: &str) -> String {
         .join(" ")
 }
 
+/// Minimum length of a password in bytes (register and password change).
+pub const MIN_PASSWORD_LEN: usize = 8;
+
+/// A new password: at least [`MIN_PASSWORD_LEN`] bytes.
+pub fn validate_password(password: &str) -> Result<(), AppError> {
+    if password.len() < MIN_PASSWORD_LEN {
+        return Err(AppError::Unprocessable(format!(
+            "password must be at least {MIN_PASSWORD_LEN} characters"
+        )));
+    }
+    Ok(())
+}
+
 /// A user's display name: non-blank and at most [`MAX_USER_NAME_CHARS`].
 pub fn validate_user_name(name: &str) -> Result<(), AppError> {
     if name.trim().is_empty() {

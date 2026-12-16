@@ -1,7 +1,8 @@
 //! Authentication endpoints: register, login, refresh, logout, sessions.
 //!
 //! Public endpoints (`register`, `login`, `refresh`) are NOT wrapped by
-//! the auth middleware. Protected endpoints (`logout`, `sessions`) are.
+//! the auth middleware. Protected endpoints (`logout`, `sessions`,
+//! `password`) are.
 
 use axum::{
     Extension, Json, Router,
@@ -11,12 +12,15 @@ use axum::{
 };
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 
 use crate::{
-    AppState,
+    AppState, RateLimitMode, UserKeyExtractor,
     error::AppError,
+    governor_error_response,
     models::auth::{
-        LoginPayload, RefreshPayload, RegisterPayload, TokenPairResponse, UserWithTokens,
+        ChangePasswordPayload, LoginPayload, RefreshPayload, RegisterPayload, TokenPairResponse,
+        UserWithTokens,
     },
     schema::{invite_codes, refresh_tokens, user_categories, users},
     services::auth::{
@@ -25,7 +29,7 @@ use crate::{
         refresh_token_expiry_days, verify_password_async,
     },
     services::invites::{RegistrationMode, normalize_code},
-    services::validation::{validate_email, validate_user_name},
+    services::validation::{validate_email, validate_password, validate_user_name},
 };
 
 pub fn public_router() -> Router<AppState> {
@@ -35,10 +39,31 @@ pub fn public_router() -> Router<AppState> {
         .route("/refresh", post(refresh))
 }
 
-pub fn protected_router() -> Router<AppState> {
+/// The authenticated auth routes; `mode` is the rate-limit mode for
+/// `POST /password`. Must be wrapped by the auth middleware: the limit is
+/// keyed by the user id that middleware stores.
+pub fn protected_router_with_rate_limit(mode: RateLimitMode) -> Router<AppState> {
+    let password = Router::new().route("/password", post(change_password));
+    let password = if mode == RateLimitMode::Disabled {
+        password
+    } else {
+        // The login budget, but per account instead of per IP: a stolen
+        // access token must not become a password oracle from many IPs.
+        let governor_conf = std::sync::Arc::new(
+            GovernorConfigBuilder::default()
+                .per_second(u64::from(crate::env_u32("RATE_LIMIT_PER_SECOND", 12)))
+                .burst_size(crate::env_u32("RATE_LIMIT_BURST_SIZE", 5))
+                .key_extractor(UserKeyExtractor)
+                .finish()
+                .expect("env_u32 only yields positive values"),
+        );
+        password
+            .route_layer(GovernorLayer::new(governor_conf).error_handler(governor_error_response))
+    };
     Router::new()
         .route("/logout", post(logout))
         .route("/sessions", delete(sessions))
+        .merge(password)
 }
 
 /// A valid argon2id hash of a throwaway password, used to equalize the
@@ -92,11 +117,7 @@ async fn register(
 
     validate_user_name(&payload.name)?;
     validate_email(&payload.email)?;
-    if payload.password.len() < 8 {
-        return Err(AppError::Unprocessable(
-            "password must be at least 8 characters".into(),
-        ));
-    }
+    validate_password(&payload.password)?;
 
     let hashed = hash_password_async(payload.password.clone())
         .await
@@ -449,4 +470,105 @@ async fn sessions(
         .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ─── Password change ───────────────────────────────────────────────────
+
+fn password_invalid() -> AppError {
+    // 403 as for the email change, not 401: clients answer a 401 with a
+    // refresh and, if it repeats, a sign-out.
+    AppError::ForbiddenWithCode("PASSWORD_INVALID", "currentPassword is wrong".into())
+}
+
+/// Sets a new password and ends every session of the user, including the
+/// caller's; the caller gets a fresh one (same shape as `login`).
+async fn change_password(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<i64>,
+    Json(payload): Json<ChangePasswordPayload>,
+) -> Result<Json<UserWithTokens>, AppError> {
+    validate_password(&payload.new_password)?;
+
+    let mut conn = state.pool.get().await?;
+    let verified_hash: String = users::table
+        .filter(users::id.eq(user_id))
+        .select(users::password_hash)
+        .first(&mut conn)
+        .await?;
+
+    if !verify_password_async(payload.current_password.clone(), verified_hash.clone())
+        .await
+        .unwrap_or(false)
+    {
+        return Err(password_invalid());
+    }
+    if payload.new_password == payload.current_password {
+        return Err(AppError::Unprocessable(
+            "newPassword must differ from currentPassword".into(),
+        ));
+    }
+
+    let new_hash = hash_password_async(payload.new_password)
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("hash: {e}")))?;
+
+    let (user, access, refresh) = conn
+        .transaction::<_, AppError, _>(async move |conn| {
+            // Locked and compared with the hash we verified: of two concurrent
+            // changes with the same old password only the first one wins. NO KEY
+            // UPDATE, because a refresh inserting a token takes KEY SHARE on
+            // this row (foreign key) while holding its family lock, which we
+            // wait for below; FOR UPDATE would deadlock with it.
+            let user: (i64, String, String, Option<String>, String) = users::table
+                .filter(users::id.eq(user_id))
+                .select((
+                    users::id,
+                    users::name,
+                    users::email,
+                    users::profile_picture,
+                    users::password_hash,
+                ))
+                .for_no_key_update()
+                .first(conn)
+                .await?;
+            if user.4 != verified_hash {
+                return Err(password_invalid());
+            }
+
+            diesel::update(users::table.filter(users::id.eq(user_id)))
+                .set(users::password_hash.eq(new_hash))
+                .execute(conn)
+                .await?;
+
+            // Take every family's refresh lock before deleting: a rotation
+            // already in progress then commits its successor first and the
+            // delete below sees it, and a later one finds its token gone.
+            diesel::sql_query(
+                "SELECT pg_advisory_xact_lock(hashtext(family_id)) FROM \
+                 (SELECT DISTINCT family_id FROM refresh_tokens WHERE user_id = $1 \
+                  ORDER BY family_id) AS families",
+            )
+            .bind::<diesel::sql_types::BigInt, _>(user_id)
+            .execute(conn)
+            .await?;
+            diesel::delete(refresh_tokens::table.filter(refresh_tokens::user_id.eq(user_id)))
+                .execute(conn)
+                .await?;
+
+            let access = create_access_token(user_id, jwt_secret(), jwt_expiry_minutes())?;
+            let refresh = issue_refresh_token(conn, user_id, None).await?;
+            Ok((user, access, refresh))
+        })
+        .await?;
+
+    Ok(Json(UserWithTokens {
+        user: crate::models::user::User {
+            id: user.0,
+            name: user.1,
+            email: user.2,
+            profile_picture: user.3,
+        },
+        access_token: access,
+        refresh_token: refresh,
+    }))
 }
