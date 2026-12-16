@@ -5951,7 +5951,10 @@ async fn test_recipe_copy_with_body_creates_edited_copy() {
     assert_eq!(copy["viewers"], serde_json::json!([]));
     let ingredients = &copy["sections"][0]["ingredients"];
     assert_eq!(ingredients.as_array().unwrap().len(), 2);
-    assert_eq!(ingredients[1]["text"], "Hefe");
+    // "Hefe" is a catalog alias: saving links it (Foodly-FE #607).
+    assert_eq!(ingredients[1]["ingredient"]["name"], "Frischhefe");
+    assert_eq!(ingredients[1]["displayName"], "Hefe");
+    assert!(ingredients[1]["text"].is_null());
     assert_eq!(copy["mainImage"]["id"], img, "source image may be reused");
     assert_eq!(copy["images"][0]["id"], img);
 
@@ -7228,6 +7231,455 @@ async fn test_ingredient_aliases_612_skips_taken_forms() {
         catalog_counts(&state, None).await,
         (counts.0, counts.1 + ALIASES_612.len() as i64 - 3, counts.2)
     );
+}
+
+// ─── Spelling of linked ingredients, auto-linking (Foodly-FE #607) ──────
+
+mod display_name {
+    use super::*;
+    use serde_json::json;
+
+    fn recipe(lines: Value) -> Value {
+        json!({
+            "name": "Brot",
+            "notes": [],
+            "images": [],
+            "sections": [{ "name": null, "steps": [], "ingredients": lines }]
+        })
+    }
+
+    fn line(ingredient: Option<i64>, text: Option<&str>, display_name: Option<&str>) -> Value {
+        let mut line = json!({
+            "ingredient": ingredient,
+            "text": text,
+            "amount": "500",
+            "amountPrefix": null,
+            "unit": "g"
+        });
+        if let Some(display_name) = display_name {
+            line["displayName"] = Value::from(display_name);
+        }
+        line
+    }
+
+    /// `(ingredient id, ingredient name, text, displayName)` of each line.
+    fn lines(recipe: &Value) -> Vec<(Value, Value, Value, Value)> {
+        recipe["sections"][0]["ingredients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                (
+                    l["ingredient"]["id"].clone(),
+                    l["ingredient"]["name"].clone(),
+                    l["text"].clone(),
+                    l["displayName"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    async fn setup() -> (AppState, axum::Router, String, i64, i64) {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) =
+            register_test_user(&app, "Cook", "display607@example.com", "password123").await;
+        let (_, _, body) = get_ingredients(&app, &token, None).await;
+        let catalog: Value = serde_json::from_slice(&body).unwrap();
+        let id = |name: &str| {
+            catalog["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["name"] == name)
+                .unwrap()["id"]
+                .as_i64()
+                .unwrap()
+        };
+        let (flour, onion) = (id("Weizenmehl Type 405"), id("Zwiebel"));
+        (state, app, token, flour, onion)
+    }
+
+    async fn post(app: &axum::Router, token: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+        send_json(app, "POST", uri, Some(token), Some(body)).await
+    }
+
+    #[tokio::test]
+    async fn test_display_name_is_an_alias_in_catalog_spelling() {
+        let (_, app, token, flour, onion) = setup().await;
+        let (status, created) = post(
+            &app,
+            &token,
+            "/api/v1/recipes",
+            recipe(json!([
+                line(Some(flour), None, Some("  mEHL ")),
+                line(Some(flour), Some("gesiebt"), Some("weizenmehl type 405")),
+                line(Some(onion), None, Some("ZWIEBELN")),
+                line(Some(onion), None, None),
+                line(Some(onion), None, Some("  ")),
+            ])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let expected = vec![
+            (
+                json!(flour),
+                json!("Weizenmehl Type 405"),
+                Value::Null,
+                json!("Mehl"),
+            ),
+            (
+                json!(flour),
+                json!("Weizenmehl Type 405"),
+                json!("gesiebt"),
+                Value::Null,
+            ),
+            (json!(onion), json!("Zwiebel"), Value::Null, Value::Null),
+            (json!(onion), json!("Zwiebel"), Value::Null, Value::Null),
+            (json!(onion), json!("Zwiebel"), Value::Null, Value::Null),
+        ];
+        assert_eq!(lines(&created), expected);
+        let id = created["id"].as_i64().unwrap();
+        assert_eq!(lines(&get_recipe_json(&app, &token, id).await), expected);
+
+        // An old client sends no displayName: the spelling goes, as any
+        // other field it does not send.
+        let mut old = recipe(json!([line(Some(flour), None, None)]));
+        old["sections"][0]["ingredients"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("displayName");
+        let (status, updated) = send_json(
+            &app,
+            "PUT",
+            &format!("/api/v1/recipes/{id}"),
+            Some(&token),
+            Some(old),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+        assert_eq!(lines(&updated)[0].3, Value::Null);
+    }
+
+    #[tokio::test]
+    async fn test_invalid_display_name_is_422() {
+        let (_, app, token, flour, onion) = setup().await;
+        let (_, existing) = post(&app, &token, "/api/v1/recipes", recipe(json!([]))).await;
+        let id = existing["id"].as_i64().unwrap();
+        for bad in [
+            line(Some(flour), None, Some("Zwiebel")),
+            line(Some(flour), None, Some("Gemüsezwiebel")),
+            line(Some(onion), None, Some("Mehl")),
+            line(Some(flour), None, Some("irgendwas")),
+            line(None, Some("Mehl"), Some("Mehl")),
+        ] {
+            for (method, uri) in [
+                ("POST", "/api/v1/recipes".to_string()),
+                ("PUT", format!("/api/v1/recipes/{id}")),
+                ("POST", format!("/api/v1/recipes/{id}/copy")),
+            ] {
+                let (status, body) = send_json(
+                    &app,
+                    method,
+                    &uri,
+                    Some(&token),
+                    Some(recipe(json!([bad.clone()]))),
+                )
+                .await;
+                assert_eq!(
+                    status,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{method} {uri} {bad}"
+                );
+                assert_eq!(body["error"]["code"], "INVALID_DISPLAY_NAME", "{body}");
+            }
+        }
+        // Nothing was written by the PUTs.
+        assert_eq!(lines(&get_recipe_json(&app, &token, id).await), vec![]);
+    }
+
+    #[tokio::test]
+    async fn test_free_text_is_linked_on_save() {
+        let (state, app, token, flour, onion) = setup().await;
+        // Forms shared by two entries: "Testbohnen" is the plural of one and
+        // the name of another, "Testerbsen" a plural and another's alias.
+        exec_sql(
+            &state,
+            "INSERT INTO ingredients (name, name_plural, weight_plural)
+                 VALUES ('Testbohne', 'Testbohnen', true);
+             INSERT INTO ingredients (name) VALUES ('Testbohnen');
+             INSERT INTO ingredients (name, name_plural, weight_plural)
+                 VALUES ('Testerbse', 'Testerbsen', true);
+             INSERT INTO ingredient_aliases (ingredient_id, alias)
+                 SELECT id, 'Testerbsen' FROM ingredients WHERE name = 'Testbohnen';",
+        )
+        .await;
+        let free = json!([
+            line(None, Some(" mehl "), None),
+            line(None, Some("Zwiebeln"), None),
+            line(None, Some("testbohnen"), None),
+            line(None, Some("TESTERBSEN"), None),
+            line(None, Some("Mehl, gesiebt"), None),
+            line(Some(onion), Some("rot"), None),
+        ]);
+        let expected = vec![
+            (
+                json!(flour),
+                json!("Weizenmehl Type 405"),
+                Value::Null,
+                json!("Mehl"),
+            ),
+            (json!(onion), json!("Zwiebel"), Value::Null, Value::Null),
+            (Value::Null, Value::Null, json!("testbohnen"), Value::Null),
+            (Value::Null, Value::Null, json!("TESTERBSEN"), Value::Null),
+            (
+                Value::Null,
+                Value::Null,
+                json!("Mehl, gesiebt"),
+                Value::Null,
+            ),
+            (json!(onion), json!("Zwiebel"), json!("rot"), Value::Null),
+        ];
+
+        let (status, created) = post(&app, &token, "/api/v1/recipes", recipe(free.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(lines(&created), expected);
+        let line0 = &created["sections"][0]["ingredients"][0];
+        assert_eq!(
+            (&line0["amount"], &line0["unit"]),
+            (&json!("500"), &json!("g"))
+        );
+        let id = created["id"].as_i64().unwrap();
+
+        let (status, updated) = send_json(
+            &app,
+            "PUT",
+            &format!("/api/v1/recipes/{id}"),
+            Some(&token),
+            Some(recipe(free.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+        assert_eq!(lines(&updated), expected);
+
+        let (status, copied) = post(
+            &app,
+            &token,
+            &format!("/api/v1/recipes/{id}/copy"),
+            recipe(free),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{copied}");
+        assert_eq!(lines(&copied), expected);
+    }
+
+    #[tokio::test]
+    async fn test_copy_keeps_display_name() {
+        let (state, app, token, flour, _) = setup().await;
+        let (_, created) = post(
+            &app,
+            &token,
+            "/api/v1/recipes",
+            recipe(json!([line(Some(flour), None, Some("Mehl"))])),
+        )
+        .await;
+        let id = created["id"].as_i64().unwrap();
+        // A free-text line stored before auto-linking stays as it is in a
+        // copy without body (1:1).
+        exec_sql(
+            &state,
+            &format!(
+                "INSERT INTO recipe_ingredients (section_id, text, position)
+                 SELECT id, 'Zwiebeln', 1 FROM sections WHERE recipe_id = {id};"
+            ),
+        )
+        .await;
+
+        let (status, copied) = send_json(
+            &app,
+            "POST",
+            &format!("/api/v1/recipes/{id}/copy"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{copied}");
+        assert_eq!(
+            lines(&copied),
+            vec![
+                (
+                    json!(flour),
+                    json!("Weizenmehl Type 405"),
+                    Value::Null,
+                    json!("Mehl")
+                ),
+                (Value::Null, Value::Null, json!("Zwiebeln"), Value::Null),
+            ]
+        );
+
+        let source = get_recipe_json(&app, &token, id).await;
+        let (status, copied) = post(&app, &token, &format!("/api/v1/recipes/{id}/copy"), {
+            let mut body = source.clone();
+            body["sections"][0]["ingredients"][0]["ingredient"] = json!(flour);
+            body["sections"][0]["ingredients"][1]["ingredient"] = Value::Null;
+            body
+        })
+        .await;
+        assert_eq!(status, StatusCode::OK, "{copied}");
+        assert_eq!(lines(&copied)[0].3, json!("Mehl"));
+        assert_eq!(lines(&copied)[1].3, Value::Null);
+    }
+
+    #[tokio::test]
+    async fn test_catalog_changes_clear_display_name() {
+        let (state, app, token, flour, _) = setup().await;
+        exec_sql(
+            &state,
+            "INSERT INTO ingredients (name) VALUES ('Testmehl');
+             INSERT INTO ingredient_aliases (ingredient_id, alias)
+                 SELECT id, 'Probemehl' FROM ingredients WHERE name = 'Testmehl';",
+        )
+        .await;
+        let (_, created) = post(
+            &app,
+            &token,
+            "/api/v1/recipes",
+            recipe(json!([
+                line(Some(flour), None, Some("Mehl")),
+                line(Some(flour), None, Some("Weißmehl")),
+                line(None, Some("probemehl"), None),
+            ])),
+        )
+        .await;
+        let id = created["id"].as_i64().unwrap();
+        let spellings = |r: &Value| lines(r).into_iter().map(|l| l.3).collect::<Vec<_>>();
+        assert_eq!(
+            spellings(&created),
+            vec![json!("Mehl"), json!("Weißmehl"), json!("Probemehl")]
+        );
+
+        // A change of case keeps the spelling, now in the new case; a removed
+        // alias takes it away; a removed entry takes link and spelling.
+        exec_sql(
+            &state,
+            "UPDATE ingredient_aliases SET alias = 'MEHL' WHERE alias = 'Mehl';
+             DELETE FROM ingredient_aliases WHERE alias = 'Weißmehl';
+             DELETE FROM ingredients WHERE name = 'Testmehl';",
+        )
+        .await;
+        let after = get_recipe_json(&app, &token, id).await;
+        assert_eq!(
+            spellings(&after),
+            vec![json!("MEHL"), Value::Null, Value::Null]
+        );
+        assert_eq!(lines(&after)[2].0, Value::Null);
+
+        // The database refuses a spelling without a link.
+        assert!(
+            try_exec_sql(
+                &state,
+                "UPDATE recipe_ingredients SET display_name = 'x' WHERE ingredient_id IS NULL",
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    /// Prod has recipes when 023 first runs; later starts run it again.
+    #[tokio::test]
+    async fn test_migration_with_existing_lines() {
+        let (state, app, token, flour, _) = setup().await;
+        exec_sql(
+            &state,
+            "DROP TRIGGER recipe_ingredients_clear_display_name ON recipe_ingredients;
+             DROP TRIGGER ingredient_aliases_clear_display_names ON ingredient_aliases;
+             ALTER TABLE recipe_ingredients DROP COLUMN display_name;",
+        )
+        .await;
+        let mut conn = state.pool.get().await.unwrap();
+        // The recipe API needs the column, so write the pre-023 rows directly.
+        conn.batch_execute(&format!(
+            "WITH r AS (INSERT INTO recipes (owner_id, name)
+                        SELECT id, 'Alt' FROM users LIMIT 1 RETURNING id),
+                  s AS (INSERT INTO sections (recipe_id, position) SELECT id, 0 FROM r RETURNING id)
+             INSERT INTO recipe_ingredients (section_id, ingredient_id, text, position)
+             SELECT s.id, v.ingredient_id, v.text, v.position FROM s,
+                 (VALUES ({flour}::bigint, NULL::text, 0), (NULL, 'Zwiebeln', 1)) AS v (ingredient_id, text, position);"
+        ))
+        .await
+        .unwrap();
+        drop(conn);
+
+        for _ in 0..2 {
+            foodly_backend::db::run_migrations(&state.pool)
+                .await
+                .unwrap();
+        }
+        #[derive(diesel::QueryableByName)]
+        struct Id {
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            id: i64,
+        }
+        let mut conn = state.pool.get().await.unwrap();
+        let id = diesel_async::RunQueryDsl::get_result::<Id>(
+            diesel::sql_query("SELECT id FROM recipes WHERE name = 'Alt'"),
+            &mut conn,
+        )
+        .await
+        .unwrap()
+        .id;
+        drop(conn);
+        // Existing lines stay as they were: no spelling, no auto-linking.
+        assert_eq!(
+            lines(&get_recipe_json(&app, &token, id).await),
+            vec![
+                (
+                    json!(flour),
+                    json!("Weizenmehl Type 405"),
+                    Value::Null,
+                    Value::Null
+                ),
+                (Value::Null, Value::Null, json!("Zwiebeln"), Value::Null),
+            ]
+        );
+        // The check and both triggers are back.
+        assert!(
+            try_exec_sql(
+                &state,
+                "UPDATE recipe_ingredients SET display_name = 'x' WHERE ingredient_id IS NULL",
+            )
+            .await
+            .is_err()
+        );
+        let (_, created) = post(
+            &app,
+            &token,
+            "/api/v1/recipes",
+            recipe(json!([
+                line(Some(flour), None, Some("Weizenmehl")),
+                line(Some(flour), None, Some("Mehl")),
+            ])),
+        )
+        .await;
+        let id = created["id"].as_i64().unwrap();
+        let spellings = |r: &Value| lines(r).into_iter().map(|l| l.3).collect::<Vec<_>>();
+        assert_eq!(
+            spellings(&created),
+            vec![json!("Weizenmehl"), json!("Mehl")]
+        );
+        exec_sql(
+            &state,
+            &format!(
+                "DELETE FROM ingredient_aliases WHERE alias = 'Weizenmehl';
+             UPDATE recipe_ingredients SET ingredient_id = NULL
+              WHERE ingredient_id = {flour} AND display_name = 'Mehl';"
+            ),
+        )
+        .await;
+        let after = get_recipe_json(&app, &token, id).await;
+        assert_eq!(spellings(&after), vec![Value::Null, Value::Null]);
+        assert_eq!(lines(&after)[1].0, Value::Null);
+    }
 }
 
 // ─── Orphaned image cleanup (Foodly-FE #554) ───────────────────────────
@@ -8533,7 +8985,13 @@ mod public_links {
         assert_eq!(public["notes"], serde_json::json!(["Schmeckt auch kalt"]));
         assert_eq!(public["sizeNumber"], 2);
         assert_eq!(public["sections"][0]["steps"][1], "Backen");
-        assert_eq!(public["sections"][0]["ingredients"][0]["text"], "Karotten");
+        // "Karotten" is the plural of a catalog entry: linked on save (#607).
+        let line = &public["sections"][0]["ingredients"][0];
+        assert_eq!(line["ingredient"]["name"], "Karotte");
+        assert_eq!(
+            (&line["text"], &line["displayName"]),
+            (&Value::Null, &Value::Null)
+        );
         for hidden in [
             "id",
             "owner",

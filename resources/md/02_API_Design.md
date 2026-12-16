@@ -592,15 +592,26 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
           "text": null,
           "amount": "500",
           "amountPrefix": null,
-          "unit": "g"
+          "unit": "g",
+          "displayName": null
         },
         {
           "id": 2,
+          "ingredient": { "id": 7, "name": "Weizenmehl Type 405" },
+          "text": null,
+          "amount": "200",
+          "amountPrefix": null,
+          "unit": "g",
+          "displayName": "Mehl"
+        },
+        {
+          "id": 3,
           "ingredient": null,
           "text": "etwas Petersilie zum Garnieren",
           "amount": null,
           "amountPrefix": null,
-          "unit": null
+          "unit": null,
+          "displayName": null
         }
       ],
       "steps": [
@@ -655,7 +666,8 @@ Create a new recipe. The authenticated user becomes the `owner`.
           "text": null,
           "amount": "200",
           "amountPrefix": null,
-          "unit": "g"
+          "unit": "g",
+          "displayName": null
         }
       ],
       "steps": ["Schritt 1"]
@@ -668,6 +680,20 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > are numbers `>= 0`, otherwise `422`; unknown keys are dropped. On create a missing field means none.
 
 > Note: In the create/update request, `ingredient` is just the `IngredientId` (a number) or `null`. The server expands it to `{ id, name }` in responses.
+
+> **Ingredient spelling and auto-linking** (create, update and copy with a body; Foodly-FE #607):
+> - `displayName` (optional, missing or blank = `null`) is the spelling a linked line was entered with, e.g. `"Mehl"`
+>   for `"Weizenmehl Type 405"`. It must be an **alias of that line's ingredient** (any case) and is stored in the
+>   catalog's spelling (`"mEHL"` → `"Mehl"`). The ingredient's name or plural is accepted and stored as `null` (the
+>   catalog name and the FE's plural rule apply). Anything else, and any `displayName` on a free-text line
+>   (`ingredient: null`), is `422` with `code: "INVALID_DISPLAY_NAME"`. Clients that do not send it store `null`.
+> - A **free-text line** whose whole `text` (trimmed, any case) is the name, plural or alias of **exactly one** catalog
+>   entry is linked to it: `ingredient` = that entry, `text` = `null`, `displayName` = the alias (catalog spelling) or
+>   `null` for a name/plural. `amount`, `amountPrefix` and `unit` stay. Text matching several entries, or only part of
+>   one (`"Mehl, gesiebt"`), stays free text. The response shows the linked lines; existing recipes are linked on
+>   their next save.
+> - If the catalog later drops the alias or the entry, `displayName` falls back to `null` (and `ingredient` to `null`
+>   for a removed entry).
 
 > The same id → object expansion applies to images: requests send `mainImage` / `images`
 > as image ids (or `null` / `[]`), while responses return full `ImageRef` objects
@@ -683,10 +709,12 @@ Create a new recipe. The authenticated user becomes the `owner`.
 
 **Errors:**
 - `422 Unprocessable` — validation failure (empty name, image the caller may not use, etc.).
+- `422 Unprocessable` with `code: "INVALID_DISPLAY_NAME"` — a `displayName` that is not an alias of its line's
+  ingredient, or one on a free-text line (see above; also for `PUT` and copy with a body).
 
 > **Field limits** (create and update, `422` with a message naming the field): `name` at most 200
 > characters; `source`, `time`, `sizeText`, every `notes` entry, section `name`, every step and every
-> ingredient `text`/`amount`/`amountPrefix`/`unit` at most 10 000 characters; at most 100 steps and
+> ingredient `text`/`amount`/`amountPrefix`/`unit`/`displayName` at most 10 000 characters; at most 100 steps and
 > 200 ingredients summed across all sections; at most 100 sections, 100 notes and 100 tags of at most
 > 200 characters each.
 
@@ -742,9 +770,11 @@ Delete a recipe. Requires `owner` role.
 Create a personal copy of a recipe. The authenticated user becomes the owner of the copy; `editors` and `viewers` are empty on the new copy; ratings, personal notes (`/notes/me`) and category assignments are not copied. Requires at least `viewer` access on the source recipe.
 
 **Request:** one of
-- *(empty body, with or without `Content-Type`)* — copies the source 1:1 (incl. `nutrition` and images) and appends ` (Copy)` to the name.
+- *(empty body, with or without `Content-Type`)* — copies the source 1:1 (incl. `nutrition`, images and each line's
+  `displayName`; free-text lines are not auto-linked) and appends ` (Copy)` to the name.
 - *(same shape as `POST /recipes`)* — creates the recipe from the body as is (name without suffix), e.g. the
-  source edited in the client before saving. Validation and field limits as for `POST /recipes`; the body may
+  source edited in the client before saving. Validation, field limits, `displayName` and auto-linking as for
+  `POST /recipes`; the body may
   reuse the source recipe's images, any other foreign image is `422`.
 
 **Response `200 OK`:** *(full recipe object of the new copy)*

@@ -136,6 +136,10 @@ pub struct RecipeIngredient {
     pub amount: Option<String>,
     pub amount_prefix: Option<String>,
     pub unit: Option<String>,
+    /// The catalog alias the line was entered with (e.g. "Mehl" for
+    /// "Weizenmehl Type 405"); `None` = show the catalog name.
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -264,6 +268,10 @@ pub struct CreateRecipeIngredient {
     pub amount: Option<String>,
     pub amount_prefix: Option<String>,
     pub unit: Option<String>,
+    /// Must be an alias of `ingredient` (any case); missing = `None`. See
+    /// `link_ingredient_lines` in the recipe helpers.
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 impl CreateRecipeIngredient {

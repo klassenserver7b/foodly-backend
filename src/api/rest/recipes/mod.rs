@@ -258,8 +258,12 @@ fn split_group_roles(rows: Vec<(i64, String)>) -> (Vec<i64>, Vec<i64>) {
 async fn create_recipe(
     State(state): State<AppState>,
     Extension(user_id): Extension<i64>,
-    Json(payload): Json<CreateRecipe>,
+    Json(mut payload): Json<CreateRecipe>,
 ) -> Result<Json<Recipe>, AppError> {
+    helpers::validate_recipe_limits(&payload)?;
+    let mut conn = state.pool.get().await?;
+    helpers::link_ingredient_lines(&mut payload.sections, &mut conn).await?;
+    drop(conn);
     insert_recipe(state, user_id, payload, None).await
 }
 
@@ -342,7 +346,9 @@ async fn update_recipe(
         helpers::update_recipe_metadata(r_id, &payload, conn).await?;
         helpers::replace_recipe_tags(r_id, payload.tags.clone(), conn).await?;
         helpers::replace_recipe_images(r_id, payload.images.clone(), conn).await?;
-        helpers::replace_recipe_sections(r_id, payload.sections.clone(), conn).await?;
+        let mut sections = payload.sections.clone();
+        helpers::link_ingredient_lines(&mut sections, conn).await?;
+        helpers::replace_recipe_sections(r_id, sections, conn).await?;
         Ok(())
     })
     .await?;
@@ -405,13 +411,15 @@ async fn copy_recipe(
     } else {
         let mut conn = state.pool.get().await?;
         helpers::check_can_read(id, user_id, &mut conn).await?;
-        drop(conn);
-        Json::<CreateRecipe>::from_bytes(&body)
+        let mut payload = Json::<CreateRecipe>::from_bytes(&body)
             .map_err(|rejection| match rejection.status() {
                 StatusCode::UNPROCESSABLE_ENTITY => AppError::Unprocessable(rejection.body_text()),
                 status => AppError::Coded(status, "BAD_REQUEST", rejection.body_text()),
             })?
-            .0
+            .0;
+        helpers::validate_recipe_limits(&payload)?;
+        helpers::link_ingredient_lines(&mut payload.sections, &mut conn).await?;
+        payload
     };
 
     insert_recipe(state, user_id, create_payload, Some(id)).await

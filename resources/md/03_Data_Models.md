@@ -110,6 +110,7 @@
 | `amount`       | `string \| null`           | Quantity as string (e.g. `"500"`, `"2-3"`). String to preserve formatting.                                        |
 | `amountPrefix` | `string \| null`           | Prefix before amount (e.g. `"ca."`).                                                                              |
 | `unit`         | `string \| null`           | Unit string (e.g. `"g"`, `"EL"`, `"Stück"`).                                                                      |
+| `displayName`  | `string \| null`           | Only with `ingredient`: the catalog alias the line was entered with (e.g. `"Mehl"` for "Weizenmehl Type 405"), shown instead of the name. `null` = catalog name (with plural rule). Optional on write, see `POST /recipes`. |
 
 ### Ingredient (Catalog)
 
@@ -136,6 +137,8 @@
 > The ingredient catalog is a **fixed global list**, curated server-side through migrations
 > (`src/db/migrations/014_ingredient_catalog.sql` defines the schema, the generated
 > `015_ingredient_starter_list.sql` loads the starter list, see `05_Ingredient_Catalog_Data.md`). Users cannot add to it.
+> Recipe saves link free-text lines that name exactly one entry (name, plural or alias) automatically; see
+> `POST /recipes` in `02_API_Design.md`.
 
 **Storage** (migration 014):
 

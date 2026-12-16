@@ -115,6 +115,7 @@ diesel::table! {
         amount_prefix -> Nullable<Text>,
         unit -> Nullable<Text>,
         position -> Integer,
+        display_name -> Nullable<Text>,
     }
 }
 

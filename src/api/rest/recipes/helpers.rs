@@ -63,6 +63,11 @@ pub(super) fn validate_recipe_limits(payload: &CreateRecipe) -> Result<(), AppEr
                 MAX_TEXT_CHARS,
             )?;
             check_opt_max_chars("ingredients.unit", item.unit.as_deref(), MAX_TEXT_CHARS)?;
+            check_opt_max_chars(
+                "ingredients.displayName",
+                item.display_name.as_deref(),
+                MAX_TEXT_CHARS,
+            )?;
         }
         steps += section.steps.len();
         ingredients += section.ingredients.len();
@@ -159,6 +164,7 @@ pub(super) async fn insert_section(
                     recipe_ingredients::amount_prefix.eq(ing.amount_prefix.clone()),
                     recipe_ingredients::unit.eq(ing.unit.clone()),
                     recipe_ingredients::position.eq(i_pos as i32),
+                    recipe_ingredients::display_name.eq(ing.display_name.clone()),
                 )
             })
             .collect();
@@ -202,10 +208,12 @@ pub(super) async fn fetch_sections(
                 recipe_ingredients::amount,
                 recipe_ingredients::amount_prefix,
                 recipe_ingredients::unit,
+                recipe_ingredients::display_name,
             ))
             .load::<(
                 i64,
                 Option<i64>,
+                Option<String>,
                 Option<String>,
                 Option<String>,
                 Option<String>,
@@ -217,7 +225,16 @@ pub(super) async fn fetch_sections(
         let ings: Vec<RecipeIngredient> = ing_rows
             .into_iter()
             .map(
-                |(id, ingredient_id, ingredient_name, text, amount, amount_prefix, unit)| {
+                |(
+                    id,
+                    ingredient_id,
+                    ingredient_name,
+                    text,
+                    amount,
+                    amount_prefix,
+                    unit,
+                    display_name,
+                )| {
                     RecipeIngredient {
                         id,
                         ingredient: ingredient_id.map(|iid| IngredientRef {
@@ -228,6 +245,7 @@ pub(super) async fn fetch_sections(
                         amount,
                         amount_prefix,
                         unit,
+                        display_name,
                     }
                 },
             )
@@ -694,6 +712,7 @@ pub(super) fn create_recipe_copy(original: Recipe) -> CreateRecipe {
                         amount: i.amount,
                         amount_prefix: i.amount_prefix,
                         unit: i.unit,
+                        display_name: i.display_name,
                     })
                     .collect(),
                 steps: s.steps,
@@ -702,4 +721,135 @@ pub(super) fn create_recipe_copy(original: Recipe) -> CreateRecipe {
         nutrition: Some(original.nutrition),
         base_updated_at: None,
     }
+}
+
+#[derive(QueryableByName)]
+struct CatalogMatch {
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    key: String,
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    ingredient_id: i64,
+    /// The alias in its catalog spelling, `None` for a name or plural match.
+    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+    alias: Option<String>,
+}
+
+const fn invalid_display_name(message: String) -> AppError {
+    AppError::Coded(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "INVALID_DISPLAY_NAME",
+        message,
+    )
+}
+
+/// Checks and normalizes the ingredient lines of a recipe save (create,
+/// update, copy with a body) against the catalog (Foodly-FE #607):
+///
+/// - `displayName` of a linked line must be an alias of that entry (any
+///   case) and is stored in the catalog's spelling; the entry's name or
+///   plural is stored as `None`, anything else is `422 INVALID_DISPLAY_NAME`.
+///   A free-text line must not have one. A blank value counts as missing.
+/// - A free-text line whose whole text (trimmed, any case) is the name,
+///   plural or alias of exactly **one** entry gets linked to it, with the
+///   alias as `displayName` and no `text`. Ambiguous and partial matches
+///   stay free text.
+///
+/// Matching runs in SQL with `lower()`, like the catalog's unique indexes.
+pub(super) async fn link_ingredient_lines(
+    sections: &mut [CreateSection],
+    conn: &mut AsyncPgConnection,
+) -> Result<(), AppError> {
+    let mut keys: Vec<String> = Vec::new();
+    for line in sections.iter_mut().flat_map(|s| s.ingredients.iter_mut()) {
+        if line
+            .display_name
+            .as_deref()
+            .is_some_and(|d| d.trim().is_empty())
+        {
+            line.display_name = None;
+        }
+        match (line.ingredient, &line.display_name, &line.text) {
+            (None, Some(_), _) => {
+                return Err(invalid_display_name(
+                    "displayName needs an ingredient".into(),
+                ));
+            }
+            (Some(_), Some(display), _) => keys.push(display.trim().to_string()),
+            (None, None, Some(text)) if !text.trim().is_empty() => {
+                keys.push(text.trim().to_string());
+            }
+            _ => {}
+        }
+    }
+    if keys.is_empty() {
+        return Ok(());
+    }
+    keys.sort_unstable();
+    keys.dedup();
+
+    let matches: Vec<CatalogMatch> = diesel::sql_query(
+        "SELECT k.key, f.ingredient_id, f.alias
+         FROM unnest($1::text[]) AS k (key)
+         JOIN (SELECT id AS ingredient_id, name AS form, NULL::text AS alias FROM ingredients
+               UNION ALL
+               SELECT id, name_plural, NULL FROM ingredients WHERE name_plural IS NOT NULL
+               UNION ALL
+               SELECT ingredient_id, alias, alias FROM ingredient_aliases) AS f
+           ON lower(f.form) = lower(k.key)",
+    )
+    .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(&keys)
+    .load(conn)
+    .await?;
+    let mut by_key: std::collections::HashMap<&str, Vec<&CatalogMatch>> =
+        std::collections::HashMap::new();
+    for m in &matches {
+        by_key.entry(m.key.as_str()).or_default().push(m);
+    }
+    // The spelling to store for `ingredient_id`: `Some(None)` for its name or
+    // plural, `Some(Some(alias))` for an alias, `None` if `key` is neither.
+    let spelling = |key: &str, ingredient_id: i64| -> Option<Option<String>> {
+        let mut forms = by_key
+            .get(key)?
+            .iter()
+            .filter(|m| m.ingredient_id == ingredient_id)
+            .peekable();
+        forms.peek()?;
+        let mut alias = None;
+        for form in forms {
+            match &form.alias {
+                None => return Some(None),
+                Some(a) => alias = Some(a.clone()),
+            }
+        }
+        Some(alias)
+    };
+
+    for line in sections.iter_mut().flat_map(|s| s.ingredients.iter_mut()) {
+        match line.ingredient {
+            Some(ingredient_id) => {
+                if let Some(display) = &line.display_name {
+                    line.display_name = spelling(display.trim(), ingredient_id).ok_or_else(|| {
+                        invalid_display_name(format!(
+                            "displayName {display:?} is not an alias of ingredient {ingredient_id}"
+                        ))
+                    })?;
+                }
+            }
+            None => {
+                let Some(key) = line.text.as_deref().map(str::trim) else {
+                    continue;
+                };
+                let Some(found) = by_key.get(key) else {
+                    continue;
+                };
+                let ids: HashSet<i64> = found.iter().map(|m| m.ingredient_id).collect();
+                if let [ingredient_id] = ids.into_iter().collect::<Vec<_>>()[..] {
+                    line.display_name = spelling(key, ingredient_id).flatten();
+                    line.ingredient = Some(ingredient_id);
+                    line.text = None;
+                }
+            }
+        }
+    }
+    Ok(())
 }
