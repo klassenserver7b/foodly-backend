@@ -12,8 +12,10 @@ edit them by hand.
 | `resources/data/ingredients.json`             | The data (687 ingredients, 985 aliases). Source of truth.               |
 | `resources/data/check_ingredients.py`         | Validates the JSON: structure, unique names/aliases, ranges, kcal plausibility. Exit 0 = OK. |
 | `resources/data/gen_ingredients_migration.py` | Runs the check, then writes migrations 015 and 024 from the JSON.       |
+| `resources/data/apply_catalog_changes.py`     | Applies a change list from the admin app: `merge` into the JSON, then `migration` (see below). |
+| `resources/data/test_apply_catalog_changes.py` | Its unit tests (`python3 -m unittest resources/data/test_apply_catalog_changes.py`, also run by `cargo test`). |
 
-Both scripts need only Python 3 (no packages).
+The scripts need only Python 3 (no packages).
 
 ```bash
 python3 resources/data/gen_ingredients_migration.py          # regenerate 015 and 024 after editing the JSON
@@ -75,6 +77,68 @@ Admins see which free texts recipes use and how often catalog entries are used t
 `GET /admin/ingredient-texts` and `GET /admin/ingredient-usage` (aggregates only, Foodly-FE #703, see
 `02_API_Design.md`, Admin → Ingredient analysis). The `key` of a free text is the match key for linking those lines
 in a later migration (`lower(regexp_replace(btrim(text), '\s+', ' ', 'g'))`); use exactly that expression.
+
+## Applying a change list from the admin app („Änderungsliste aus der Admin-App umsetzen“)
+
+Admins curate the catalog in the app (Foodly-FE #529): they link free texts to entries, add entries and synonyms. The
+app does not write to the database; it produces a **change list** (JSON, format v1), which becomes a backend PR.
+
+**Format v1** (spec `docs/superpowers/specs/2026-12-16-zutaten-analyse-admin-design.md` in Foodly-FE):
+
+```json
+{
+  "version": 1,
+  "createdAt": "2026-12-16T22:00:00Z",
+  "newEntries": [{ "name": "Yuzu", "plural": null, "category": "obst", "aliases": ["Yuzu-Zitrone"] }],
+  "newAliases": [{ "ingredient": "Zwiebel", "alias": "Haushaltszwiebel" }],
+  "links": [{ "key": "yuzu-zitrone, abrieb", "ingredient": "Yuzu", "displayName": "Yuzu-Zitrone", "suffix": "Abrieb" }],
+  "ignored": ["salz und pfeffer"]
+}
+```
+
+- `ingredient` is always a **name** (existing or from `newEntries`), never an id. `category` is one of the 18 catalog
+  categories.
+- `links[].key` is the `key` of `GET /admin/ingredient-texts`, unchanged. The migration matches lines with the same SQL
+  expression, `lower(regexp_replace(btrim(text), '\s+', ' ', 'g'))`. `suffix` (or `null`) becomes the line's text,
+  `displayName` (or `null`) its spelling, if that alias exists. An empty `suffix` counts as `null`.
+- `ignored` is only for the app; the script does not use it.
+- The list holds no recipe ids, users or amounts. Keep it that way in the PR and the issue: the list itself, nothing
+  from the recipes.
+
+**Flow for the Dispatcher and the worker:**
+
+1. Save the list (pasted in chat) as `resources/data/changes/<YYYY-MM-DD>.json`.
+2. `python3 resources/data/apply_catalog_changes.py merge resources/data/changes/<date>.json` adds the new entries
+   (at the end of their category's block, empty fields) and aliases to `ingredients.json`. Unknown ingredient names,
+   collisions of a name, plural or alias with the catalog or within the list (case-insensitive, spaces ignored) and
+   unknown categories are errors; nothing is written then. It prints a `TODO` line per new entry.
+3. Research and fill the new entries' fields (only theirs: the migration carries nothing else to existing databases; a
+   change to an existing entry needs its own migration): `weightPlural` (if there is a plural), density, piece weight,
+   unit weights, nutrition incl. `saturatedFat`, `nutritionSource` (sources as in [Licence and
+   origin](#licence-and-origin)).
+4. `python3 resources/data/apply_catalog_changes.py migration resources/data/changes/<date>.json <NNN_slug>` (next free
+   migration number, e.g. `029_catalog_changes_2026_12_20`; a number already in use is refused) checks the list again
+   (so a links-only list may skip step 2: keys in key form and not twice, known ingredients, `displayName` a name,
+   plural or alias of its ingredient, no `$` anywhere since the SQL runs inside `DO $migration$`), runs the check,
+   writes `src/db/migrations/<NNN_slug>.sql`, registers it in `src/db/mod.rs`, regenerates 015/024 and runs the check
+   again.
+5. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, then the PR with
+   `Closes P1umPudding/Foodly-FE#<issue of the list>`. After merge and deploy the lines are linked and drop out of
+   „Freitexte“.
+
+**The generated migration** is a one-off (claim `<NNN_slug>`) in the style of 022 and only adds:
+
+- new entries with all columns incl. `saturated_fat_100g`; a name already taken as a name or an alias is skipped;
+- aliases of new entries and `newAliases` in list order; one already taken as a name, plural or alias is skipped;
+- unit weights of new entries;
+- links: lines with `ingredient_id IS NULL` and a matching key get the ingredient and `text = suffix` (lines already
+  linked are never touched); then, in a second `UPDATE` because 023's trigger clears `display_name` whenever
+  `ingredient_id` changes, `display_name` = the alias in catalog spelling, only if it really exists (a skipped alias
+  gives `NULL`). Unknown keys change nothing.
+
+`tests/fixtures/catalog_changes_example.json` (with `catalog_changes_example_catalog.json`) is generated with `--catalog`
+and `--out` into the committed `tests/fixtures/catalog_changes_example.sql`; a unit test keeps that file in step with
+the script, and `test_catalog_change_list_migration_704` runs it against live recipe lines.
 
 ## Licence and origin
 
