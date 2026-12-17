@@ -95,8 +95,9 @@ Locally: `cargo run --bin tag-icon -- set Hauptgericht path/to/icon.svg`.
 
 Nightly encrypted backups to Cloudflare R2 and the restore procedure: [`deploy/BACKUP.md`](deploy/BACKUP.md).
 
-`GET /api/v1/health` reports whether the API can reach its database and which commit is running (`commit`). The full
-VM setup guide is `docs/deployment.md` in the frontend repo (P1umPudding/Foodly-FE).
+`GET /api/v1/health` reports whether the API can reach its database, which commit is running (`commit`) and which
+release (`version`, from `Cargo.toml`; history in `CHANGELOG.md`). The full VM setup guide is `docs/deployment.md` in the
+frontend repo (P1umPudding/Foodly-FE).
 
 ### Releases: the `production` branch
 

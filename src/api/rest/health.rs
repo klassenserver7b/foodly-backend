@@ -17,6 +17,10 @@ use crate::AppState;
 /// reports "unhealthy" without telling us why.
 const DB_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Release version from `Cargo.toml`, the one source of truth for releases
+/// (Foodly-FE decision 0008). The app shows it next to its own version.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub fn router() -> Router<AppState> {
     Router::new().route("/health", get(health))
 }
@@ -45,11 +49,15 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
     match tokio::time::timeout(DB_CHECK_TIMEOUT, check).await {
         Ok(Some(_)) => (
             StatusCode::OK,
-            Json(json!({ "status": "ok", "commit": commit() })),
+            Json(json!({ "status": "ok", "commit": commit(), "version": VERSION })),
         ),
         _ => (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "status": "db_unavailable", "commit": commit() })),
+            Json(json!({
+                "status": "db_unavailable",
+                "commit": commit(),
+                "version": VERSION
+            })),
         ),
     }
 }

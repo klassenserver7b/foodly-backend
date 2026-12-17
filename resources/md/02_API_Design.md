@@ -96,12 +96,15 @@ Recipes use `syncVersion` and `GET /recipes/sync-state` instead (see Recipes).
 Unauthenticated, not rate limited. Used by the Docker healthcheck and for monitoring. Checks one pooled
 database connection with `SELECT 1` (3 s timeout).
 
-**Response `200 OK`:** `{ "status": "ok", "commit": "<sha>" }`
+**Response `200 OK`:** `{ "status": "ok", "commit": "<sha>", "version": "<version>" }`
 
-**Response `503 Service Unavailable`:** `{ "status": "db_unavailable", "commit": "<sha>" }` — the database is unreachable.
+**Response `503 Service Unavailable`:** `{ "status": "db_unavailable", "commit": "<sha>", "version": "<version>" }` — the database is unreachable.
 
 `commit` is the full git SHA the image was built from (Docker build arg `FOODLY_COMMIT`, set by
 `deploy/auto-update.sh`), or `unknown` when none was given (e.g. `cargo run`, a plain `docker build`).
+
+`version` is the release version from `Cargo.toml` (`CARGO_PKG_VERSION`, baked in at compile time), in both
+responses. Releases and the version scheme: Foodly-FE decision 0008, `CHANGELOG.md`.
 
 ---
 

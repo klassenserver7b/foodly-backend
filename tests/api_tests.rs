@@ -140,6 +140,7 @@ async fn test_health_ok_with_database() {
     let json: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["status"], "ok");
     assert_eq!(json["commit"], expected_commit());
+    assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
 }
 
 #[tokio::test]
@@ -177,6 +178,7 @@ async fn test_health_503_without_database() {
     let json: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["status"], "db_unavailable");
     assert_eq!(json["commit"], expected_commit());
+    assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
 }
 
 #[tokio::test]
