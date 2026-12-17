@@ -63,6 +63,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/026_recipe_size_decimal.sql"),
     include_str!("migrations/027_meal_plan.sql"),
     include_str!("migrations/028_shopping_lists.sql"),
+    include_str!("migrations/029_canonical_tags.sql"),
 ];
 
 /// Initializes the diesel-async connection pool and applies pending migrations.
@@ -95,5 +96,146 @@ pub async fn run_migrations(pool: &DbPool) -> anyhow::Result<()> {
     for sql in MIGRATIONS {
         conn.batch_execute(sql).await?;
     }
+    canonicalize_tags(&mut conn).await?;
+    Ok(())
+}
+
+/// One-off data part of migration 029 (Foodly-FE #714, claim `029_canonical_tags`): every tag
+/// without an icon gets its [`canonical_tag_name`] spelling, so recipe saves and existing tags
+/// follow the same rule. Tags that become the same tag (same name after [`normalize_tag`], case
+/// ignored) are merged as in 018: the curated one wins, else the smallest id; the losers' recipes
+/// move to the winner with their smallest position. Renaming cascades to `recipe_tags` (029), whose
+/// triggers bump the recipes' `sync_version` (025). Done in Rust, not SQL, because SQL
+/// `lower()`/`upper()` follow the database's locale.
+///
+/// [`canonical_tag_name`]: crate::services::validation::canonical_tag_name
+/// [`normalize_tag`]: crate::services::validation::normalize_tag
+pub async fn canonicalize_tags(conn: &mut AsyncPgConnection) -> anyhow::Result<()> {
+    use crate::services::validation::{canonical_tag_name, normalize_tag};
+    use diesel::OptionalExtension;
+    use diesel::sql_types::{Bool, Text};
+    use diesel_async::AsyncConnection;
+
+    #[derive(diesel::QueryableByName)]
+    struct Tag {
+        #[diesel(sql_type = Text)]
+        id: String,
+        #[diesel(sql_type = Bool)]
+        curated: bool,
+    }
+
+    conn.transaction::<_, diesel::result::Error, _>(async move |conn| {
+        let claimed = diesel::sql_query(
+            "INSERT INTO data_migrations (name) VALUES ('029_canonical_tags') \
+             ON CONFLICT (name) DO NOTHING",
+        )
+        .execute(conn)
+        .await?;
+        if claimed == 0 {
+            return Ok(());
+        }
+        // Winners first within each group: curated, then the smallest id.
+        let tags: Vec<Tag> = diesel::sql_query(
+            "SELECT id, svg IS NOT NULL AS curated FROM tags ORDER BY (svg IS NULL), id",
+        )
+        .load(conn)
+        .await?;
+        let mut groups: Vec<Vec<&Tag>> = Vec::new();
+        let mut group_of: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for tag in &tags {
+            let key = normalize_tag(&tag.id).to_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            match group_of.get(&key) {
+                Some(&i) => groups[i].push(tag),
+                None => {
+                    group_of.insert(key, groups.len());
+                    groups.push(vec![tag]);
+                }
+            }
+        }
+        for members in &groups {
+            let (winner, losers) = (members[0], &members[1..]);
+            if !losers.is_empty() {
+                for curated in losers.iter().filter(|t| t.curated) {
+                    eprintln!(
+                        "029_canonical_tags: curated tag {:?} merged into {:?}, its icon is dropped",
+                        curated.id, winner.id
+                    );
+                }
+                let ids: Vec<String> = losers.iter().map(|t| t.id.clone()).collect();
+                merge_tags(conn, &ids, &winner.id).await?;
+            }
+            if winner.curated {
+                continue;
+            }
+            let target = canonical_tag_name(&winner.id);
+            if target == winner.id {
+                continue;
+            }
+            // Groups follow Rust's lowercase, the unique index the database's lower(); should they
+            // ever disagree, merge into the tag that already holds the name instead of failing
+            // every start.
+            #[derive(diesel::QueryableByName)]
+            struct Holder {
+                #[diesel(sql_type = Text)]
+                id: String,
+            }
+            let holder: Option<Holder> = diesel::sql_query(
+                "SELECT id FROM tags WHERE lower(id) = lower($1) AND id <> $2 LIMIT 1",
+            )
+            .bind::<Text, _>(&target)
+            .bind::<Text, _>(&winner.id)
+            .get_result(conn)
+            .await
+            .optional()?;
+            match holder {
+                Some(holder) => {
+                    eprintln!(
+                        "029_canonical_tags: {:?} merged into {:?} instead of renamed to {target:?}",
+                        winner.id, holder.id
+                    );
+                    merge_tags(conn, std::slice::from_ref(&winner.id), &holder.id).await?;
+                }
+                None => {
+                    diesel::sql_query("UPDATE tags SET id = $2 WHERE id = $1")
+                        .bind::<Text, _>(&winner.id)
+                        .bind::<Text, _>(&target)
+                        .execute(conn)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
+
+/// Moves the recipes of the tags `from` to `into` (smallest position per recipe, as in 018) and
+/// deletes `from`.
+async fn merge_tags(
+    conn: &mut AsyncPgConnection,
+    from: &[String],
+    into: &str,
+) -> diesel::QueryResult<()> {
+    use diesel::sql_types::{Array, Text};
+    diesel::sql_query(
+        "INSERT INTO recipe_tags (recipe_id, tag_id, position) \
+         SELECT recipe_id, $2, min(position) FROM recipe_tags WHERE tag_id = ANY($1) \
+         GROUP BY recipe_id \
+         ON CONFLICT (recipe_id, tag_id) DO UPDATE SET position = EXCLUDED.position \
+         WHERE EXCLUDED.position < recipe_tags.position",
+    )
+    .bind::<Array<Text>, _>(from)
+    .bind::<Text, _>(into)
+    .execute(conn)
+    .await?;
+    // Cascades to their recipe_tags rows.
+    diesel::sql_query("DELETE FROM tags WHERE id = ANY($1)")
+        .bind::<Array<Text>, _>(from)
+        .execute(conn)
+        .await?;
     Ok(())
 }

@@ -62,6 +62,33 @@ pub fn normalize_tag(raw: &str) -> String {
         .join(" ")
 }
 
+/// The spelling a new tag gets (Foodly-FE #714, „Satzanfang groß, Rest klein“): [`normalize_tag`],
+/// everything lowercase, then the first letter that starts a word part (not right after a letter
+/// or digit) uppercase: `LOW CARB` → `Low carb`, `BBQ` → `Bbq`, `5 minuten` → `5 Minuten`,
+/// `(vegan)` → `(Vegan)`, `5min` stays. A letter whose capital has several characters (`ß` →
+/// `SS`) stays lowercase and no later letter is raised instead (`ßa b` stays), so the result is
+/// stable when canonicalized again.
+///
+/// No exception for abbreviations (owner decision on #714): those come only from curated tags
+/// (with an icon), which keep the admin's name and never pass through here.
+#[must_use]
+pub fn canonical_tag_name(raw: &str) -> String {
+    let lowered = normalize_tag(raw).to_lowercase();
+    let mut previous = None::<char>;
+    let first = lowered.char_indices().find(|&(_, c)| {
+        let starts = c.is_alphabetic() && !previous.is_some_and(char::is_alphanumeric);
+        previous = Some(c);
+        starts
+    });
+    match first {
+        Some((i, c)) if c.to_uppercase().count() == 1 => {
+            let rest = &lowered[i + c.len_utf8()..];
+            format!("{}{}{rest}", &lowered[..i], c.to_uppercase())
+        }
+        _ => lowered,
+    }
+}
+
 /// Minimum length of a password in bytes (register and password change).
 pub const MIN_PASSWORD_LEN: usize = 8;
 
@@ -133,6 +160,46 @@ mod tests {
         assert_eq!(normalize_tag("C#"), "C#");
         assert_eq!(normalize_tag("   "), "");
         assert_eq!(normalize_tag("#"), "");
+    }
+
+    #[test]
+    fn canonical_tag_names() {
+        for (raw, canonical) in [
+            ("vegan", "Vegan"),
+            ("VEGAN", "Vegan"),
+            (" Vegan ", "Vegan"),
+            ("low carb", "Low carb"),
+            ("Low Carb", "Low carb"),
+            ("LOW CARB", "Low carb"),
+            ("bbq", "Bbq"),
+            ("BBQ", "Bbq"),
+            ("BBQ sauce", "Bbq sauce"),
+            ("grill XXL", "Grill xxl"),
+            ("REIS", "Reis"),
+            ("schnell & einfach", "Schnell & einfach"),
+            ("ÄPFEL", "Äpfel"),
+            ("äpfel", "Äpfel"),
+            ("SÜSS", "Süss"),
+            ("süß", "Süß"),
+            ("LOW-CARB", "Low-carb"),
+            ("5MIN", "5min"),
+            ("5 minuten", "5 Minuten"),
+            ("(vegan)", "(Vegan)"),
+            ("x BBQ", "X bbq"),
+            ("ßa", "ßa"),
+            ("ßa b", "ßa b"),
+            ("#meal  PREP", "Meal prep"),
+            ("A", "A"),
+        ] {
+            assert_eq!(canonical_tag_name(raw), canonical, "{raw:?}");
+            assert_eq!(
+                canonical_tag_name(canonical),
+                canonical,
+                "idempotent for {canonical:?}"
+            );
+        }
+        assert_eq!(canonical_tag_name("   "), "");
+        assert_eq!(canonical_tag_name("#"), "");
     }
 
     #[test]

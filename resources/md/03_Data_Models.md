@@ -173,12 +173,15 @@ the `name` (so the frontend can render without fetching the catalog).
 | `recipeCount` | `number`         | API only: all recipes with this tag, of all users (global like hashtags, #694). |
 | `ownCount`    | `number`         | API only: the requesting user's own recipes among them.                      |
 
-> Tags are free: a recipe save creates unknown tags (normalized, at most 40 characters, see
-> `POST /api/v1/recipes`). The database enforces the case-insensitive identity with a unique index on `lower(id)`
-> (migration 018, which merged colliding spellings into the curated, else the smallest id).
+> Tags are free: a recipe save creates unknown tags (normalized, in the canonical spelling „Satzanfang groß, Rest
+> klein“, at most 40 characters, see `POST /api/v1/recipes`). The database enforces the case-insensitive identity with
+> a unique index on `lower(id)` (migration 018, which merged colliding spellings into the curated, else the smallest
+> id). Migration 029 (#714) renamed the tags without an icon to the canonical spelling once; curated tags keep the
+> admin's name.
 
-> **Important:** Because `tagId = name`, renaming a tag would break all references. If tags ever become editable, a
-> separate stable `id` and `label` will be needed.
+> **Important:** Because `tagId = name`, renaming a tag changes its id. In the database `recipe_tags` follows
+> (`ON UPDATE CASCADE`, 029), but clients holding the old id only see the new one with the recipe's next sync. If tags
+> ever become editable, a separate stable `id` and `label` will be needed.
 
 ### UserRating (DB-only)
 

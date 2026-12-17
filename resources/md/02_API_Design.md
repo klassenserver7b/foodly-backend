@@ -767,10 +767,35 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > **Free tags** (create, update and copy): unknown tags are created, there is no `POST /tags`. Each entry is
 > normalized first (trimmed, inner whitespace collapsed to one space, one leading `#` removed) and matched
 > **case-insensitively**: `" meal  prep"`, `"#Meal Prep"` and `"MEAL PREP"` all store the existing id
-> `"Meal Prep"` in its existing spelling (the first spelling saved, or the curated one, wins). Spellings of the same
+> `"Meal prep"` in its existing spelling. A **new** tag is created in its canonical spelling (below), so the spelling
+> no longer depends on who saved first; a curated tag (with an icon) keeps the admin's name. Spellings of the same
 > tag within one payload collapse to one entry. An entry that matches an existing tag as sent (case-insensitively) keeps
-> that tag even if it is not in normalized form (tags from before free tags, e.g. `"Low  Carb"`). `422` for an entry that is empty after normalizing, or a new tag
+> that tag even if it is not in normalized form (a curated tag such as `"BBQ  & Grill"`; since 029 every other tag is canonical). `422` for an entry that is empty after normalizing, or a new tag
 > longer than **40** characters (existing longer tags stay usable).
+
+> **Canonical tag spelling** (Foodly-FE #714, „Satzanfang groß, Rest klein“; `canonical_tag_name` in
+> `src/services/validation.rs`, the FE applies the same rule offline, #700):
+> 1. Normalize as above.
+> 2. Everything lowercase.
+> 3. The first letter that starts a word part (not right after a letter or digit) uppercase, unless its capital is
+>    more than one character (`ß`).
+>
+> There is **no exception for abbreviations** (owner decision on #714): `BBQ` → `Bbq`, `REIS` → `Reis`. Tags in
+> capitals exist only as curated tags (with an icon), which keep the admin's name.
+>
+> | Input | Canonical | Input | Canonical |
+> |---|---|---|---|
+> | `vegan`, `VEGAN`, ` Vegan ` | `Vegan` | `ÄPFEL`, `äpfel` | `Äpfel` |
+> | `low carb`, `Low Carb`, `LOW CARB` | `Low carb` | `SÜSS` | `Süss` |
+> | `bbq`, `BBQ` | `Bbq` | `BBQ sauce` | `Bbq sauce` |
+> | `REIS` | `Reis` | `LOW-CARB` | `Low-carb` |
+> | `schnell & einfach` | `Schnell & einfach` | `5MIN` | `5min` |
+> | `5 minuten` | `5 Minuten` | `#meal  PREP` | `Meal prep` |
+> | `(vegan)` | `(Vegan)` | `süß` | `Süß` |
+>
+> An existing tag is matched case-insensitively and keeps its spelling; a save never renames a tag. Migration 029
+> renamed every existing tag without an icon to its canonical spelling once (see `04_Database_Layout.md`), so after it
+> every tag is canonical or curated.
 
 ---
 
@@ -1761,8 +1786,8 @@ is `422` there). Unused tags without an icon are not found.
 > optional icon SVG, or `null`. The numbers are global, like hashtags (Foodly-FE #694), in the list and the search:
 > `recipeCount` counts **all** recipes with this tag, whether or not the user can see them; `ownCount` the user's own
 > among them. Only names and numbers are shown, never which recipes or whose. Tags are created by recipe saves (see
-> [`POST /api/v1/recipes`](#post-apiv1recipes)); another spelling of an existing tag (`"vegan"`, `" Vegan "`,
-> `"#VEGAN"`) maps to it there, the existing spelling wins and no second tag is created.
+> [`POST /api/v1/recipes`](#post-apiv1recipes)) in the canonical spelling (#714); another spelling of an existing tag
+> (`"vegan"`, `" Vegan "`, `"#VEGAN"`) maps to it there, the existing spelling wins and no second tag is created.
 
 ---
 
