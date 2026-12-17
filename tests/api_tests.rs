@@ -11974,3 +11974,778 @@ mod meal_plan {
         .unwrap();
     }
 }
+
+// ─── Shopping lists (Foodly-FE #659) ────────────────────────────────────
+
+mod shopping {
+    use super::*;
+    use serde_json::json;
+
+    async fn user(app: &axum::Router, name: &str) -> (String, i64) {
+        let email = format!("{}659@example.com", name.to_lowercase());
+        let (token, _) = register_test_user(app, name, &email, "password123").await;
+        let id = me_id(app, &token).await;
+        (token, id)
+    }
+
+    async fn call(
+        app: &axum::Router,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        send_json(app, method, &format!("/api/v1{path}"), Some(token), body).await
+    }
+
+    async fn group(app: &axum::Router, owner: &str, members: &[i64]) -> i64 {
+        let (status, body) = call(
+            app,
+            owner,
+            "POST",
+            "/groups",
+            Some(json!({ "name": "WG", "members": members })),
+        )
+        .await;
+        assert!(status.is_success(), "{body}");
+        body["id"].as_i64().unwrap()
+    }
+
+    async fn list(app: &axum::Router, token: &str, name: &str, group: Option<i64>) -> i64 {
+        let (status, body) = call(
+            app,
+            token,
+            "POST",
+            "/shopping-lists",
+            Some(json!({ "name": name, "groupId": group })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["id"].as_i64().unwrap()
+    }
+
+    async fn add(app: &axum::Router, token: &str, list: i64, items: Value) -> (StatusCode, Value) {
+        call(
+            app,
+            token,
+            "POST",
+            &format!("/shopping-lists/{list}/items"),
+            Some(json!({ "items": items })),
+        )
+        .await
+    }
+
+    async fn recipe(app: &axum::Router, token: &str, name: &str) -> i64 {
+        let (status, body) = call(
+            app,
+            token,
+            "POST",
+            "/recipes",
+            Some(json!({ "name": name, "notes": [], "images": [], "sections": [] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["id"].as_i64().unwrap()
+    }
+
+    /// Catalog id and category of an ingredient by its name.
+    async fn ingredient(app: &axum::Router, token: &str, name: &str) -> (i64, String) {
+        let (_, body) = call(app, token, "GET", "/ingredients", None).await;
+        let found = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == name)
+            .unwrap_or_else(|| panic!("{name} not in the catalog"));
+        (
+            found["id"].as_i64().unwrap(),
+            found["category"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    /// `(name, amount, unit, sources)` per item.
+    fn items(list: &Value) -> Vec<(String, Value, Value, usize)> {
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["name"].as_str().unwrap().to_owned(),
+                    i["amount"].clone(),
+                    i["unit"].clone(),
+                    i["sources"].as_array().unwrap().len(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn lists_counts_and_permissions() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+        let wg = group(&app, &anna, &[ben_id]).await;
+        let mine = list(&app, &anna, "  Wocheneinkauf ", None).await;
+        let shared = list(&app, &ben, "WG-Einkauf", Some(wg)).await;
+
+        let (status, _) = add(
+            &app,
+            &anna,
+            mine,
+            json!([{ "name": "Brot" }, { "name": "Kaffee" }]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = add(&app, &anna, shared, json!([{ "name": "Spülmittel" }])).await;
+        let item = body["items"][0]["id"].as_i64().unwrap();
+        let (status, _) = call(
+            &app,
+            &ben,
+            "PATCH",
+            &format!("/shopping-lists/{shared}/items/{item}"),
+            Some(json!({ "checked": true })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a member may change the group's list"
+        );
+
+        let (_, lists) = call(&app, &anna, "GET", "/shopping-lists", None).await;
+        let summary: Vec<(Value, Value, Value, Value)> = lists["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                (
+                    l["name"].clone(),
+                    l["groupId"].clone(),
+                    l["openCount"].clone(),
+                    l["totalCount"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (json!("WG-Einkauf"), json!(wg), json!(0), json!(1)),
+                (json!("Wocheneinkauf"), Value::Null, json!(2), json!(2)),
+            ]
+        );
+        assert!(lists["data"][0]["version"].is_i64());
+        let (_, bens) = call(&app, &ben, "GET", "/shopping-lists", None).await;
+        assert_eq!(bens["data"].as_array().unwrap().len(), 1);
+        let (_, carls) = call(&app, &carl, "GET", "/shopping-lists", None).await;
+        assert!(carls["data"].as_array().unwrap().is_empty());
+
+        // Strangers get 404 everywhere; so does Ben for Anna's personal list.
+        for (token, id) in [(&carl, shared), (&ben, mine)] {
+            for (method, path, body) in [
+                ("GET", format!("/shopping-lists/{id}"), None),
+                (
+                    "PUT",
+                    format!("/shopping-lists/{id}"),
+                    Some(json!({ "name": "X" })),
+                ),
+                (
+                    "POST",
+                    format!("/shopping-lists/{id}/items"),
+                    Some(json!({ "items": [{ "name": "X" }] })),
+                ),
+                (
+                    "PATCH",
+                    format!("/shopping-lists/{id}/items/{item}"),
+                    Some(json!({ "checked": false })),
+                ),
+                ("DELETE", format!("/shopping-lists/{id}/items/{item}"), None),
+                ("POST", format!("/shopping-lists/{id}/clear-checked"), None),
+                ("DELETE", format!("/shopping-lists/{id}"), None),
+            ] {
+                let (status, _) = call(&app, token, method, &path, body).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+            }
+        }
+        let (status, _) = call(
+            &app,
+            &carl,
+            "POST",
+            "/shopping-lists",
+            Some(json!({ "name": "X", "groupId": wg })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // An item of another list is not found through this one.
+        let (status, _) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &format!("/shopping-lists/{mine}/items/{item}"),
+            Some(json!({ "checked": false })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Names: 1–60 characters after trimming.
+        for name in ["   ", &"x".repeat(61)] {
+            let (status, _) = call(
+                &app,
+                &anna,
+                "POST",
+                "/shopping-lists",
+                Some(json!({ "name": name })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let (status, renamed) = call(
+            &app,
+            &ben,
+            "PUT",
+            &format!("/shopping-lists/{shared}"),
+            Some(json!({ "name": "Großeinkauf" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(renamed["name"], "Großeinkauf");
+
+        // Deleting the group takes its lists along.
+        let (status, _) = call(&app, &anna, "DELETE", &format!("/groups/{wg}"), None).await;
+        assert!(status.is_success());
+        let (_, lists) = call(&app, &anna, "GET", "/shopping-lists", None).await;
+        assert_eq!(lists["data"].as_array().unwrap().len(), 1);
+        let (status, _) = call(
+            &app,
+            &anna,
+            "DELETE",
+            &format!("/shopping-lists/{mine}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn merging_items() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let id = list(&app, &anna, "Einkauf", None).await;
+        let (butter, butter_category) = ingredient(&app, &anna, "Butter").await;
+        let (milk, _) = ingredient(&app, &anna, "Milch").await;
+        let (eggs, _) = ingredient(&app, &anna, "Ei").await;
+        let cake = recipe(&app, &anna, "Kuchen").await;
+        let bread = recipe(&app, &anna, "Brot").await;
+
+        let (status, body) = add(
+            &app,
+            &anna,
+            id,
+            json!([
+                { "name": "Butter", "ingredientId": butter, "amount": 200, "unit": "g", "recipeId": cake },
+                { "name": "Milch", "ingredientId": milk, "amount": 0.5, "unit": "l", "recipeId": cake },
+                { "name": "Eier", "ingredientId": eggs, "amount": 2, "recipeId": cake },
+                { "name": "Kerzen", "amount": 2 }
+            ]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"][0]["category"], butter_category.as_str());
+        assert_eq!(body["items"][3]["category"], "sonstiges");
+        let (_, body) = add(
+            &app,
+            &anna,
+            id,
+            json!([
+                { "name": "Butter", "ingredientId": butter, "amount": 0.3, "unit": "kg", "recipeId": bread },
+                { "name": "Milch", "ingredientId": milk, "amount": 250, "unit": "ml", "recipeId": bread },
+                { "name": "Eier", "ingredientId": eggs, "amount": 100, "unit": "g", "recipeId": bread },
+                { "name": "Kerzen", "amount": 2 }
+            ]),
+        )
+        .await;
+        assert_eq!(
+            items(&body),
+            vec![
+                ("Butter".into(), json!(500), json!("g"), 2),
+                ("Milch".into(), json!(750), json!("ml"), 2),
+                ("Eier".into(), json!(2), Value::Null, 1),
+                ("Kerzen".into(), json!(2), Value::Null, 0),
+                // Pieces and grams stay apart, free text is never merged.
+                ("Eier".into(), json!(100), json!("g"), 1),
+                ("Kerzen".into(), json!(2), Value::Null, 0),
+            ]
+        );
+        let sources = &body["items"][0]["sources"];
+        assert_eq!(sources[0]["recipeName"], "Kuchen");
+        assert_eq!(sources[1]["recipeName"], "Brot");
+
+        // A checked item gets no more: a new line instead.
+        let butter_item = body["items"][0]["id"].as_i64().unwrap();
+        call(
+            &app,
+            &anna,
+            "PATCH",
+            &format!("/shopping-lists/{id}/items/{butter_item}"),
+            Some(json!({ "checked": true })),
+        )
+        .await;
+        let (_, body) = add(
+            &app,
+            &anna,
+            id,
+            json!([{ "name": "Butter", "ingredientId": butter, "amount": 50, "unit": "g" }]),
+        )
+        .await;
+        assert_eq!(body["items"].as_array().unwrap().len(), 7);
+        assert_eq!(body["items"][6]["amount"], 50);
+
+        // Validation: names, amounts, unknown ingredients and recipes the caller cannot see.
+        let (carl, _) = user(&app, "Carl").await;
+        let foreign = recipe(&app, &carl, "Fremd").await;
+        for bad in [
+            json!([]),
+            json!([{ "name": " " }]),
+            json!([{ "name": "X", "amount": 0 }]),
+            json!([{ "name": "X", "amount": -1 }]),
+            json!([{ "name": "X", "ingredientId": 999_999 }]),
+            json!([{ "name": "X", "recipeId": foreign }]),
+            json!([{ "name": "X", "mealPlanEntryId": 1 }]),
+        ] {
+            let (status, body) = add(&app, &anna, id, bad.clone()).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {body}");
+        }
+        let (_, after) = call(&app, &anna, "GET", &format!("/shopping-lists/{id}"), None).await;
+        assert_eq!(
+            after["items"].as_array().unwrap().len(),
+            7,
+            "nothing of a rejected batch"
+        );
+
+        // A sum the column cannot hold becomes a second line, not an error.
+        let big =
+            json!([{ "name": "Milch", "ingredientId": milk, "amount": 600_000_000, "unit": "ml" }]);
+        add(&app, &anna, id, big.clone()).await;
+        let (status, body) = add(&app, &anna, id, big).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // The first merges into the open 750 ml, the second would overflow.
+        assert_eq!(body["items"].as_array().unwrap().len(), 8);
+        assert_eq!(body["items"][1]["amount"], 600_000_750);
+    }
+
+    #[tokio::test]
+    async fn concurrent_batches_merge_into_one_item() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, _) = user(&app, "Ben").await;
+        let wg = group(&app, &ben, &[anna_id]).await;
+        let id = list(&app, &anna, "WG", Some(wg)).await;
+        let (flour, _) = ingredient(&app, &anna, "Weizenmehl Type 405").await;
+        let batch = json!([{ "name": "Mehl", "ingredientId": flour, "amount": 500, "unit": "g" }]);
+        let (a, b) = tokio::join!(
+            add(&app, &anna, id, batch.clone()),
+            add(&app, &ben, id, batch.clone())
+        );
+        assert_eq!(a.0, StatusCode::OK, "{}", a.1);
+        assert_eq!(b.0, StatusCode::OK, "{}", b.1);
+        let (_, body) = call(&app, &anna, "GET", &format!("/shopping-lists/{id}"), None).await;
+        assert_eq!(
+            items(&body),
+            vec![("Mehl".into(), json!(1000), json!("g"), 0)]
+        );
+    }
+
+    #[tokio::test]
+    async fn checking_editing_and_clearing() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let id = list(&app, &anna, "Einkauf", None).await;
+        let (_, body) = add(
+            &app,
+            &anna,
+            id,
+            json!([{ "name": "Äpfel", "amount": 1, "unit": "kg" }, { "name": "Brot" }, { "name": "Käse" }]),
+        )
+        .await;
+        let first = body["items"][0]["id"].as_i64().unwrap();
+        let third = body["items"][2]["id"].as_i64().unwrap();
+        let path = format!("/shopping-lists/{id}/items/{first}");
+
+        // `checked: true` sets, twice is a no-op: same checkedBy/checkedAt, same version.
+        let (status, once) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &path,
+            Some(json!({ "checked": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{once}");
+        let item = &once["items"][0];
+        assert_eq!(item["checked"], true);
+        assert_eq!(item["checkedBy"], anna_id);
+        assert!(item["checkedAt"].is_string());
+        let (_, twice) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &path,
+            Some(json!({ "checked": true })),
+        )
+        .await;
+        assert_eq!(twice["items"][0]["checkedAt"], item["checkedAt"]);
+        assert_eq!(twice["version"], once["version"]);
+        let (_, unchecked) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &path,
+            Some(json!({ "checked": false })),
+        )
+        .await;
+        assert!(unchecked["items"][0]["checkedBy"].is_null());
+        assert!(unchecked["items"][0]["checkedAt"].is_null());
+
+        // Name, amount, unit and note; null clears.
+        let (_, edited) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &path,
+            Some(json!({ "name": "Äpfel (sauer)", "amount": 1.5, "unit": "kg", "note": "Boskop" })),
+        )
+        .await;
+        let item = &edited["items"][0];
+        assert_eq!(item["name"], "Äpfel (sauer)");
+        assert_eq!(item["amount"], 1.5);
+        assert_eq!(item["note"], "Boskop");
+        let (_, cleared) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &path,
+            Some(json!({ "amount": null, "unit": null, "note": null })),
+        )
+        .await;
+        let item = &cleared["items"][0];
+        assert!(item["amount"].is_null() && item["unit"].is_null() && item["note"].is_null());
+        let (status, _) = call(&app, &anna, "PATCH", &path, Some(json!({ "amount": 0 }))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Reordering: the third item first.
+        let (_, moved) = call(
+            &app,
+            &anna,
+            "PATCH",
+            &format!("/shopping-lists/{id}/items/{third}"),
+            Some(json!({ "position": 0 })),
+        )
+        .await;
+        let order: Vec<(String, i64)> = moved["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["name"].as_str().unwrap().to_owned(),
+                    i["position"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("Käse".into(), 0),
+                ("Äpfel (sauer)".into(), 1),
+                ("Brot".into(), 2)
+            ]
+        );
+
+        // clear-checked removes only checked items.
+        call(
+            &app,
+            &anna,
+            "PATCH",
+            &path,
+            Some(json!({ "checked": true })),
+        )
+        .await;
+        let (status, after) = call(
+            &app,
+            &anna,
+            "POST",
+            &format!("/shopping-lists/{id}/clear-checked"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let names: Vec<&str> = after["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Käse", "Brot"]);
+
+        let (status, _) = call(
+            &app,
+            &anna,
+            "DELETE",
+            &format!("/shopping-lists/{id}/items/{third}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    async fn get_with_etag(
+        app: &axum::Router,
+        token: &str,
+        id: i64,
+        if_none_match: Option<&str>,
+    ) -> (StatusCode, Option<String>, usize) {
+        let mut req = Request::builder()
+            .uri(format!("/api/v1/shopping-lists/{id}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(tag) = if_none_match {
+            req = req.header(header::IF_NONE_MATCH, tag);
+        }
+        let response = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let tag = response
+            .headers()
+            .get(header::ETAG)
+            .map(|v| v.to_str().unwrap().to_owned());
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, tag, body.len())
+    }
+
+    #[tokio::test]
+    async fn etag_polling() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let id = list(&app, &anna, "Einkauf", None).await;
+        let (status, tag, len) = get_with_etag(&app, &anna, id, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(len > 0);
+        let tag = tag.unwrap();
+        let (status, again, len) = get_with_etag(&app, &anna, id, Some(&tag)).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert_eq!(len, 0);
+        assert_eq!(again.as_deref(), Some(tag.as_str()));
+
+        // Every change moves the tag: an item, checking it, renaming the list.
+        let (_, body) = add(&app, &anna, id, json!([{ "name": "Brot" }])).await;
+        let item = body["items"][0]["id"].as_i64().unwrap();
+        let changes = [
+            (
+                "PATCH",
+                format!("/shopping-lists/{id}/items/{item}"),
+                Some(json!({ "checked": true })),
+            ),
+            (
+                "PUT",
+                format!("/shopping-lists/{id}"),
+                Some(json!({ "name": "Neu" })),
+            ),
+            ("POST", format!("/shopping-lists/{id}/clear-checked"), None),
+        ];
+        let mut previous = tag;
+        let (status, current, _) = get_with_etag(&app, &anna, id, Some(&previous)).await;
+        assert_eq!(status, StatusCode::OK, "adding an item");
+        previous = current.unwrap();
+        for (method, path, body) in changes {
+            call(&app, &anna, method, &path, body).await;
+            let (status, current, _) = get_with_etag(&app, &anna, id, Some(&previous)).await;
+            assert_eq!(status, StatusCode::OK, "{method} {path}");
+            previous = current.unwrap();
+        }
+
+        // CORS lets the browser read the tag.
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/shopping-lists/{id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {anna}"))
+                    .header(header::ORIGIN, "http://localhost:5173")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let exposed = response.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS]
+            .to_str()
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(exposed.contains("etag"), "{exposed}");
+    }
+
+    #[tokio::test]
+    async fn sources_access_and_deletion() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let wg = group(&app, &anna, &[ben_id]).await;
+        let id = list(&app, &anna, "WG", Some(wg)).await;
+        let private = recipe(&app, &anna, "Annas Geheimrezept").await;
+        let (status, entry) = call(
+            &app,
+            &anna,
+            "POST",
+            "/meal-plan/entries",
+            Some(json!({ "date": "2026-12-21", "meal": "dinner", "recipeId": private })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{entry}");
+        let entry = entry["id"].as_i64().unwrap();
+        let (status, body) = add(
+            &app,
+            &anna,
+            id,
+            json!([{ "name": "Safran", "recipeId": private, "mealPlanEntryId": entry }]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["items"][0]["sources"][0]["recipeName"],
+            "Annas Geheimrezept"
+        );
+        assert_eq!(body["items"][0]["sources"][0]["mealPlanEntryId"], entry);
+
+        // Ben cannot see the recipe: the source shows without its name.
+        let (_, bens) = call(&app, &ben, "GET", &format!("/shopping-lists/{id}"), None).await;
+        assert_eq!(
+            bens["items"][0]["sources"],
+            json!([{ "recipeId": private, "recipeName": null, "mealPlanEntryId": entry }])
+        );
+        // Ben cannot reference Anna's personal plan entry either.
+        let shared = recipe(&app, &ben, "Bens").await;
+        let (status, _) = add(
+            &app,
+            &ben,
+            id,
+            json!([{ "name": "X", "recipeId": shared, "mealPlanEntryId": entry }]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Entries can be deleted while sources point at them, also when clearing them
+        // leaves equal sources behind: planned twice, added twice and merged into one
+        // item with two entry sources, plus the same recipe without an entry.
+        let (butter, _) = ingredient(&app, &anna, "Butter").await;
+        let mut entries = Vec::new();
+        for _ in 0..2 {
+            let (_, e) = call(
+                &app,
+                &anna,
+                "POST",
+                "/meal-plan/entries",
+                Some(json!({ "date": "2026-12-22", "meal": "lunch", "recipeId": private })),
+            )
+            .await;
+            entries.push(e["id"].as_i64().unwrap());
+        }
+        let butter_line = |e: Option<i64>| {
+            json!([{ "name": "Butter", "ingredientId": butter, "amount": 100, "unit": "g",
+                     "recipeId": private, "mealPlanEntryId": e }])
+        };
+        for e in &entries {
+            let (status, body) = add(&app, &anna, id, butter_line(Some(*e))).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let (status, body) = add(&app, &anna, id, butter_line(None)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let merged: Vec<&Value> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["name"] == "Butter")
+            .collect();
+        assert_eq!(merged.len(), 1, "{body}");
+        assert_eq!(merged[0]["amount"], 300.0);
+        assert_eq!(merged[0]["sources"].as_array().unwrap().len(), 3);
+        for e in entries.iter().chain([&entry]) {
+            let (status, body) = call(
+                &app,
+                &anna,
+                "DELETE",
+                &format!("/meal-plan/entries/{e}"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        }
+        let (_, body) = call(&app, &anna, "GET", &format!("/shopping-lists/{id}"), None).await;
+        for item in body["items"].as_array().unwrap() {
+            assert_eq!(
+                item["sources"],
+                json!([{ "recipeId": private, "recipeName": "Annas Geheimrezept",
+                         "mealPlanEntryId": null }]),
+                "equal sources show once: {item}"
+            );
+        }
+
+        // Deleting the recipe removes the source, the item stays.
+        let (_, before) = call(&app, &anna, "GET", &format!("/shopping-lists/{id}"), None).await;
+        let (status, _) = call(&app, &anna, "DELETE", &format!("/recipes/{private}"), None).await;
+        assert!(status.is_success());
+        let (_, after) = call(&app, &anna, "GET", &format!("/shopping-lists/{id}"), None).await;
+        assert_eq!(after["items"][0]["name"], "Safran");
+        assert_eq!(after["items"][0]["sources"], json!([]));
+        assert_ne!(
+            after["version"], before["version"],
+            "the cascade bumps the version"
+        );
+        let _ = anna_id;
+    }
+
+    #[tokio::test]
+    async fn migration_constraints_and_rerun() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let id = list(&app, &anna, "Einkauf", None).await;
+        add(&app, &anna, id, json!([{ "name": "Brot", "amount": 2 }])).await;
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        let (_, body) = call(&app, &anna, "GET", &format!("/shopping-lists/{id}"), None).await;
+        assert_eq!(
+            items(&body),
+            vec![("Brot".into(), json!(2), Value::Null, 0)]
+        );
+
+        let mut conn = state.pool.get().await.unwrap();
+        for sql in [
+            "INSERT INTO shopping_lists (name) VALUES ('Niemandes')".to_string(),
+            format!("INSERT INTO shopping_lists (user_id, name) VALUES ({anna_id}, '')"),
+            format!(
+                "INSERT INTO shopping_lists (user_id, name) VALUES ({anna_id}, '{}')",
+                "x".repeat(61)
+            ),
+            format!(
+                "INSERT INTO shopping_list_items (list_id, position, name, category) \
+                 VALUES ({id}, 9, 'X', 'unbekannt')"
+            ),
+        ] {
+            assert!(conn.batch_execute(&sql).await.is_err(), "accepted {sql}");
+        }
+        conn.batch_execute(&format!(
+            "INSERT INTO shopping_list_items (list_id, position, name, category) \
+             VALUES ({id}, 9, 'X', 'gemuese')"
+        ))
+        .await
+        .unwrap();
+    }
+}

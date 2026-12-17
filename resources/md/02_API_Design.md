@@ -1519,6 +1519,116 @@ already in the target days; the original stays as it is. Recipe entries that may
 
 ---
 
+## Shopping Lists
+
+Shopping lists (Foodly-FE #659), personal or for a group. Items usually come from planned recipes; the FE sends the
+amounts already scaled to the planned servings (recipe amount × entry `servings` ÷ recipe size, the same logic as in
+the detail and cook mode). Checking off is shared between everyone on the list: the FE polls `GET /shopping-lists/:id`
+about every 5 s with `If-None-Match` (a WebSocket may follow later) and checks off offline through its queue.
+
+| List     | Who reads and writes it                    |
+|----------|--------------------------------------------|
+| Personal | only the user                              |
+| Group    | every person of the group (owner, members) |
+
+Everyone else gets `404` for the list, its items and the group id. A list goes with its group (or, personal, its
+user); a deleted recipe only removes its entries in `sources`, the item stays.
+
+**List** (`ShoppingList`, the answer of `GET /shopping-lists/:id` and of every write on a list, with its `ETag`):
+```json
+{
+  "id": 3, "groupId": 4, "name": "Wocheneinkauf", "version": 17, "createdBy": 2,
+  "updatedAt": "2026-12-16T18:00:00+00:00",
+  "items": [
+    {
+      "id": 41, "position": 0, "name": "Butter", "ingredientId": 12, "category": "milchprodukte_eier",
+      "amount": 500, "unit": "g", "note": null,
+      "checked": true, "checkedBy": 5, "checkedAt": "2026-12-16T18:00:00+00:00",
+      "createdBy": 2, "createdAt": "2026-12-16T17:00:00+00:00",
+      "sources": [
+        { "recipeId": 7, "recipeName": "Kuchen", "mealPlanEntryId": 12 },
+        { "recipeId": 9, "recipeName": null, "mealPlanEntryId": null }
+      ]
+    }
+  ]
+}
+```
+Items are ordered by `position`, then `id`. `category` is the catalog ingredient's category, `sonstiges` without one.
+`amount` has up to three decimals (whole values as JSON integers). `sources` are the recipes (and plan entries) an
+item was added for ("für A, B"; "Erstellt aus n Rezepten" = distinct `recipeId`s); `recipeName` is `null` without
+access to the recipe. `version` grows with every change of the list, its items or their sources, including cascades
+(a deleted recipe or ingredient, a renamed recipe); it can grow by more than one per request.
+
+### `GET /api/v1/shopping-lists`
+
+The caller's personal lists and the lists of all their groups, sorted by name (case-insensitive). Not paginated.
+
+**Response `200 OK`:**
+```json
+{ "data": [ { "id": 3, "groupId": 4, "name": "Wocheneinkauf", "openCount": 5, "totalCount": 12, "version": 17,
+              "updatedAt": "2026-12-16T18:00:00+00:00" } ] }
+```
+
+### `POST /api/v1/shopping-lists`
+
+`{ "name": "Wocheneinkauf", "groupId": 4 }` — `groupId` omitted or `null` = personal. `name` trimmed, 1–60
+characters (`422`). **Response `201 Created`:** the list. `404` — a group the caller is not in.
+
+### `GET /api/v1/shopping-lists/:id`
+
+**Response `200 OK`:** the list, with `ETag: "<version>"` and `Cache-Control: private, no-cache`. With a matching
+`If-None-Match`: **`304 Not Modified`** with the same `ETag` and no body, without building the list (the cheap path for
+polling). CORS allows `If-None-Match` and exposes `ETag` (#624). A reader's access to a source recipe does not move
+`version`; the name appears or disappears with the next change.
+
+### `PUT /api/v1/shopping-lists/:id`
+
+`{ "name": "…" }` (1–60 characters). **Response `200 OK`:** the list.
+
+### `DELETE /api/v1/shopping-lists/:id`
+
+**Response `204 No Content`**, with all items.
+
+### `POST /api/v1/shopping-lists/:id/items`
+
+```json
+{ "items": [ { "name": "Butter", "ingredientId": 12, "amount": 200, "unit": "g", "note": null,
+               "recipeId": 7, "mealPlanEntryId": 12 } ] }
+```
+Adds 1–200 items in order (a list holds at most 500). `name` 1–200 characters; `amount` > 0 and below 10⁹ (three
+decimals); `unit` (≤ 40) and `note` (≤ 500) trimmed, blank = `null`. `recipeId` must be a recipe the caller can see;
+`mealPlanEntryId` (needs `recipeId`) an entry of the caller's plans for that recipe. **Merging on the server:**
+
+- An **open** item with the same `ingredientId` and the same unit (case-insensitive; both without unit counts as the
+  same) is summed up, if both have an amount or both have none, and gets the new source.
+- Units of the same dimension are converted: mass (`g`, `kg`) and volume (`ml`, `l`); the sum is in the base unit
+  (`200 g` + `0.3 kg` = `500 g`, `0.5 l` + `250 ml` = `750 ml`).
+- Everything else becomes its own line: other units, pieces against grams, free text (no `ingredientId`), an amount
+  against none, or a checked existing item.
+- A sum that would exceed the amount limit stays a separate line.
+- Items of the same batch merge with each other too. Each write locks the list, so two people adding the same
+  ingredient at once still get one line.
+
+**Response `200 OK`:** the list. **Errors:** `422` for any invalid item (nothing of the batch is kept).
+
+### `PATCH /api/v1/shopping-lists/:id/items/:itemId`
+
+`{ "checked": true, "name": "…", "amount": 2, "unit": "kg", "note": "…", "position": 0 }`, every field optional;
+`null` clears `amount`, `unit` and `note`. `checked` **sets** the value, it does not toggle: repeating a request (the
+offline queue) changes nothing, not even the version. `checked: true` sets `checkedBy`/`checkedAt` (kept when it was
+checked already), `false` clears them. `position` moves the item to that index (0 = first, past the end = last) and
+numbers the list again. **Response `200 OK`:** the list. `404` — not an item of this list.
+
+### `DELETE /api/v1/shopping-lists/:id/items/:itemId`
+
+**Response `204 No Content`.**
+
+### `POST /api/v1/shopping-lists/:id/clear-checked`
+
+Deletes the checked items. **Response `200 OK`:** the list.
+
+---
+
 ## Admin
 
 Admin API for the owners (Foodly-FE #602): see and fix users, groups and invite codes without database access.
@@ -2052,6 +2162,15 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PATCH`  | `/api/v1/meal-plan/entries/:id`       | yes  | Move or change an entry                          |
 | `DELETE` | `/api/v1/meal-plan/entries/:id`       | yes  | Delete an entry                                  |
 | `POST`   | `/api/v1/meal-plan/copy`              | yes  | Copy a date range within one plan                |
+| `GET`    | `/api/v1/shopping-lists`              | yes  | Own and group shopping lists with counts         |
+| `POST`   | `/api/v1/shopping-lists`              | yes  | Create a list                                    |
+| `GET`    | `/api/v1/shopping-lists/:id`          | yes  | List with items (ETag/304 for polling)           |
+| `PUT`    | `/api/v1/shopping-lists/:id`          | yes  | Rename a list                                    |
+| `DELETE` | `/api/v1/shopping-lists/:id`          | yes  | Delete a list                                    |
+| `POST`   | `/api/v1/shopping-lists/:id/items`    | yes  | Add items (merged on the server)                 |
+| `PATCH`  | `/api/v1/shopping-lists/:id/items/:itemId` | yes | Check, edit or move an item                  |
+| `DELETE` | `/api/v1/shopping-lists/:id/items/:itemId` | yes | Delete an item                               |
+| `POST`   | `/api/v1/shopping-lists/:id/clear-checked` | yes | Delete checked items                         |
 | `GET`    | `/api/v1/admin/users`                 | admin | List/search users                               |
 | `PATCH`  | `/api/v1/admin/users/:id`             | admin | Edit name/email                                 |
 | `POST`   | `/api/v1/admin/users/:id/reset-password` | admin | Temporary password, end sessions             |

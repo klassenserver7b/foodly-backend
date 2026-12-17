@@ -225,6 +225,46 @@ diesel::table! {
 }
 
 diesel::table! {
+    shopping_lists (id) {
+        id -> BigInt,
+        user_id -> Nullable<BigInt>,
+        group_id -> Nullable<BigInt>,
+        name -> Text,
+        version -> BigInt,
+        created_by -> Nullable<BigInt>,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    shopping_list_items (id) {
+        id -> BigInt,
+        list_id -> BigInt,
+        position -> Integer,
+        name -> Text,
+        ingredient_id -> Nullable<BigInt>,
+        category -> Text,
+        amount -> Nullable<Numeric>,
+        unit -> Nullable<Text>,
+        note -> Nullable<Text>,
+        checked -> Bool,
+        checked_by -> Nullable<BigInt>,
+        checked_at -> Nullable<Timestamptz>,
+        created_by -> Nullable<BigInt>,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    shopping_list_item_sources (item_id, recipe_id) {
+        item_id -> BigInt,
+        recipe_id -> BigInt,
+        meal_plan_entry_id -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
     meal_plan_entries (id) {
         id -> BigInt,
         user_id -> Nullable<BigInt>,

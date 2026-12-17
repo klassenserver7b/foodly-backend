@@ -290,6 +290,32 @@ user, or to every current person of the group. The entry goes with its group, it
 
 ---
 
+### ShoppingList
+
+A personal or group shopping list (Foodly-FE #659): `id`, `groupId` (`null` = personal), `name` (1–60 characters),
+`version` (grows with every change of the list, its items or sources; the `ETag` of `GET /shopping-lists/:id`),
+`createdBy`, `updatedAt`, `items`. The overview adds `openCount`/`totalCount` instead of the items.
+
+### ShoppingItem
+
+| Field          | Type                  | Notes                                                                 |
+|----------------|-----------------------|-----------------------------------------------------------------------|
+| `id`           | `int`                 |                                                                       |
+| `position`     | `int`                 | Order in the list; ties by `id`.                                      |
+| `name`         | `string`              | Display name, also stored for catalog ingredients (1–200 characters). |
+| `ingredientId` | `IngredientId \| null` | Catalog ingredient; the key for merging.                             |
+| `category`     | `string`              | The ingredient's catalog category, else `sonstiges`.                  |
+| `amount`       | `number \| null`      | Up to three decimals, already scaled by the FE.                       |
+| `unit`         | `string \| null`      | Merged amounts of mass/volume are in `g`/`ml`.                        |
+| `note`         | `string \| null`      |                                                                       |
+| `checked`      | `boolean`             | With `checkedBy`/`checkedAt` while checked.                           |
+| `createdBy`, `createdAt` |             |                                                                       |
+| `sources`      | `{ recipeId, recipeName \| null, mealPlanEntryId \| null }[]` | `recipeName` only with access. |
+
+Permissions as in the planner: personal lists for their user, group lists for every person of the group.
+
+---
+
 ### PublicLink
 
 A public read-only link to a recipe (Foodly-FE #515). Belongs to the recipe, not to its creator.

@@ -8,4 +8,5 @@ pub mod meal_plan;
 pub mod note;
 pub mod public_link;
 pub mod recipe;
+pub mod shopping;
 pub mod user;

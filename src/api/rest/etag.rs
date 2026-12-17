@@ -55,7 +55,7 @@ fn body_tag(body: &[u8]) -> String {
     format!("\"{}\"", hex::encode(Sha256::digest(body)))
 }
 
-fn set_cache_headers(headers: &mut HeaderMap, tag: &str) {
+pub(crate) fn set_cache_headers(headers: &mut HeaderMap, tag: &str) {
     if let Ok(value) = HeaderValue::from_str(tag) {
         headers.insert(header::ETAG, value);
     }
@@ -67,7 +67,7 @@ fn set_cache_headers(headers: &mut HeaderMap, tag: &str) {
 
 /// Weak comparison (RFC 9110 13.1.2): `W/` is ignored on both sides; `*`
 /// matches any current representation.
-fn matches_any(if_none_match: &str, tag: &str) -> bool {
+pub(crate) fn matches_any(if_none_match: &str, tag: &str) -> bool {
     let opaque = |t: &str| t.trim().trim_start_matches("W/").to_string();
     let ours = opaque(tag);
     if_none_match
