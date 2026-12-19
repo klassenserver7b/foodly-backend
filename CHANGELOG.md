@@ -4,6 +4,15 @@ Release-Ablauf und Versionsschema: Entscheidung 0009 im FE-Repo (`P1umPudding/Fo
 `docs/decisions/0009-releases.md`, dort auch `docs/deployment.md` Abschnitt 6). Die Version steht in `Cargo.toml`
 und wird von `GET /api/v1/health` als `version` geliefert.
 
+## 0.5.0 — 19.12.2026
+
+- Migration 030: `{…}`-Tags in Rezepttexten folgen den gespeicherten Tag-IDs, auch bei jedem Speichern
+  (Foodly-FE #762).
+- Migration 031: Tags sind Varianten aus Name und Symbol, ID `Name` bzw. `Name~ref`, werden beim Speichern eines
+  Rezepts angelegt; `GET /tags` liefert `name` und `icon` und sucht im Namen (Foodly-FE #763).
+- Deploy: volles Backup vor jedem Auto-Update, kein Deploy, wenn es fehlschlägt (#46).
+- Deploy: Docker-Build-Cache und dangling Images nach jedem erfolgreichen Auto-Update aufräumen (Foodly-FE #779).
+
 ## 0.4.1 — 18.12.2026
 
 - `GET /api/v1/health` liefert zusätzlich `version` (Foodly-FE #735).
