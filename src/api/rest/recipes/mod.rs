@@ -319,7 +319,7 @@ async fn create_recipe(
 async fn insert_recipe(
     state: AppState,
     user_id: i64,
-    payload: CreateRecipe,
+    mut payload: CreateRecipe,
     copied_from: Option<i64>,
 ) -> Result<Json<Recipe>, AppError> {
     if payload.name.is_empty() {
@@ -334,6 +334,8 @@ async fn insert_recipe(
         .transaction::<_, AppError, _>(async move |conn| {
             let attached_to: Vec<i64> = copied_from.into_iter().collect();
             helpers::check_image_refs(u_id, &payload, &attached_to, conn).await?;
+            let tag_ids = helpers::resolve_tags(&payload.tags, conn).await?;
+            helpers::rewrite_payload_tag_tokens(&mut payload, conn).await?;
             let rec_id: i64 = diesel::insert_into(recipes::table)
                 .values((
                     recipes::owner_id.eq(u_id),
@@ -355,7 +357,7 @@ async fn insert_recipe(
                 .get_result(conn)
                 .await?;
 
-            helpers::insert_recipe_tags(rec_id, payload.tags.clone(), conn).await?;
+            helpers::insert_recipe_tags(rec_id, tag_ids, conn).await?;
             helpers::insert_recipe_images(rec_id, payload.images.clone(), conn).await?;
 
             for (s_pos, sec) in payload.sections.into_iter().enumerate() {
@@ -373,7 +375,7 @@ async fn update_recipe(
     State(state): State<AppState>,
     Extension(user_id): Extension<i64>,
     Path(r_id): Path<i64>,
-    Json(payload): Json<CreateRecipe>,
+    Json(mut payload): Json<CreateRecipe>,
 ) -> Result<Json<Recipe>, AppError> {
     if payload.name.is_empty() {
         return Err(AppError::Unprocessable("Name cannot be empty".into()));
@@ -391,11 +393,13 @@ async fn update_recipe(
             helpers::check_not_stale(r_id, base, conn).await?;
         }
         helpers::check_image_refs(u_id, &payload, &[r_id], conn).await?;
+        helpers::link_ingredient_lines(&mut payload.sections, conn).await?;
+        let tag_ids = helpers::resolve_tags(&payload.tags, conn).await?;
+        helpers::rewrite_payload_tag_tokens(&mut payload, conn).await?;
         helpers::update_recipe_metadata(r_id, &payload, conn).await?;
-        helpers::replace_recipe_tags(r_id, payload.tags.clone(), conn).await?;
+        helpers::replace_recipe_tags(r_id, tag_ids, conn).await?;
         helpers::replace_recipe_images(r_id, payload.images.clone(), conn).await?;
-        let mut sections = payload.sections.clone();
-        helpers::link_ingredient_lines(&mut sections, conn).await?;
+        let sections = std::mem::take(&mut payload.sections);
         helpers::replace_recipe_sections(r_id, sections, conn).await?;
         Ok(())
     })

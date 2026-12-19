@@ -99,6 +99,14 @@ CREATE TABLE tags (
 > database's `lower()` (locales differ from Rust's lowercase), the tag is merged into that one instead of failing the
 > start. Two curated tags that differ only in whitespace or a leading `#` are merged like this too; the
 > loser's icon is dropped and logged.
+>
+> **030 (tag tokens, Foodly-FE #762):** no SQL file; a one-off in Rust after 029 (`rewrite_stored_tag_tokens` in
+> `src/db/mod.rs`, claim `030_tag_tokens`). 029 renamed the tags but not the tokens `{Tag}`/`{!Tag}` in recipe texts,
+> so these are rewritten to the existing ids with the same `rewrite_tag_tokens` that recipe saves use: `recipes.name`,
+> `time_display`, `size_text`, `size_note`, each element of `notes`, `sections.name`, `steps.text`,
+> `recipe_ingredients.text`/`amount`/`amount_prefix`/`unit`/`display_name` and `recipe_notes.text`. Changed rows
+> bump the recipe's `sync_version` (025 triggers; for personal notes, which have no trigger, the step bumps it
+> itself); `updated_at` of recipes and notes stays. The log names the number of changed rows per column.
 
 ---
 

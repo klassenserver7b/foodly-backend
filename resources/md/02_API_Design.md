@@ -800,6 +800,16 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > renamed every existing tag without an icon to its canonical spelling once (see `04_Database_Layout.md`), so after it
 > every tag is canonical or curated.
 
+> **Tag tokens in texts** (create, update and copy, Foodly-FE #762): the FE renders `{Tag}` and `{!Tag}` in TagText
+> fields as tag chips and matches the id exactly. A save therefore rewrites every token whose name matches **exactly
+> one** existing tag (normalized and case-insensitive as above) to that tag's id: `{eigene  kreation}` →
+> `{Eigene kreation}`, `{!WIP}` → `{!Wip}`. The `!` stays; unknown tokens (`{Gibtsnicht}`), braces without a tag and all
+> text outside the braces stay unchanged. Tags the same save creates count. Fields: `name`, `time`, `sizeText`,
+> `sizeNote`, each of `notes`, and per section `name`, `steps`, and per ingredient `text`, `amount`, `amountPrefix`,
+> `unit`, `displayName`; the response shows the rewritten texts. Personal notes (`PUT /notes/me`) are rewritten the same
+> way. Migration 030 rewrote the stored texts once (see `04_Database_Layout.md`). Token syntax as in the FE:
+> `\{(!?)([^{}]+)\}`; the function is `rewrite_tag_tokens` in `src/services/tag_tokens.rs`.
+
 ---
 
 ### `PUT /api/v1/recipes/:id`
@@ -1165,6 +1175,8 @@ Without a note: `{ "text": "", "updatedAt": null }`.
 
 The text is trimmed, max. 5000 characters (`422`). An empty text deletes the note and answers
 `{ "text": "", "updatedAt": null }`.
+Tag tokens are stored in the tags' spelling, as for recipe texts (see *Tag tokens in texts* under
+`POST /recipes`).
 
 **Response `200 OK`:** same shape as `GET`.
 

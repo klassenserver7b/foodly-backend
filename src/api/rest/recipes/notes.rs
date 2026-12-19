@@ -75,6 +75,11 @@ pub(super) async fn put_my_note(
         return Ok(Json(empty_note()));
     }
 
+    // Tag tokens in the stored spelling (#762), like the recipe texts.
+    let lookup = helpers::load_tag_token_lookup(&mut conn).await?;
+    let text = crate::services::tag_tokens::rewrite_tag_tokens(text, &lookup);
+    let text = text.as_str();
+
     let updated_at: DateTime<Utc> = diesel::insert_into(recipe_notes::table)
         .values((
             recipe_notes::recipe_id.eq(r_id),

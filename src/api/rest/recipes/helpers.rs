@@ -11,7 +11,7 @@ use diesel::prelude::*;
 use diesel::result::OptionalExtension;
 use diesel::sql_types::{Double, Nullable, Numeric};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::schema::{
     image_uploaders, images, ingredients, recipe_access, recipe_images, recipe_ingredients,
@@ -378,12 +378,57 @@ pub(super) async fn resolve_tags(
     Ok(ids)
 }
 
+/// The existing tag ids as a [`tag_token_lookup`].
+///
+/// [`tag_token_lookup`]: crate::services::tag_tokens::tag_token_lookup
+pub(super) async fn load_tag_token_lookup(
+    conn: &mut AsyncPgConnection,
+) -> Result<HashMap<String, String>, AppError> {
+    use crate::schema::tags;
+    let ids: Vec<String> = tags::table.select(tags::id).load(conn).await?;
+    Ok(crate::services::tag_tokens::tag_token_lookup(ids))
+}
+
+/// Rewrites the tag tokens in every text field of `payload` that the editor allows them in to the
+/// existing tag ids (#762), so old spellings from old clients, the offline queue or drafts are not
+/// stored again. Call it after [`resolve_tags`], so tags created by the same save count.
+pub(super) async fn rewrite_payload_tag_tokens(
+    payload: &mut CreateRecipe,
+    conn: &mut AsyncPgConnection,
+) -> Result<(), AppError> {
+    use crate::services::tag_tokens::rewrite_tag_tokens;
+    let lookup = load_tag_token_lookup(conn).await?;
+    let rewrite = |value: &mut String| *value = rewrite_tag_tokens(value, &lookup);
+    let rewrite_opt = |value: &mut Option<String>| {
+        if let Some(v) = value {
+            *v = rewrite_tag_tokens(v, &lookup);
+        }
+    };
+    rewrite(&mut payload.name);
+    rewrite_opt(&mut payload.time);
+    rewrite_opt(&mut payload.size_text);
+    rewrite_opt(&mut payload.size_note);
+    payload.notes.iter_mut().for_each(rewrite);
+    for section in &mut payload.sections {
+        rewrite_opt(&mut section.name);
+        section.steps.iter_mut().for_each(rewrite);
+        for line in &mut section.ingredients {
+            rewrite_opt(&mut line.text);
+            rewrite_opt(&mut line.amount);
+            rewrite_opt(&mut line.amount_prefix);
+            rewrite_opt(&mut line.unit);
+            rewrite_opt(&mut line.display_name);
+        }
+    }
+    Ok(())
+}
+
+/// Links the recipe to the tag ids from [`resolve_tags`], in their order.
 pub(super) async fn insert_recipe_tags(
     r_id: i64,
     tags: Vec<String>,
     conn: &mut AsyncPgConnection,
 ) -> Result<(), AppError> {
-    let tags = resolve_tags(&tags, conn).await?;
     if tags.is_empty() {
         return Ok(());
     }

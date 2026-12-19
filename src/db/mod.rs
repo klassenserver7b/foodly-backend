@@ -97,6 +97,7 @@ pub async fn run_migrations(pool: &DbPool) -> anyhow::Result<()> {
         conn.batch_execute(sql).await?;
     }
     canonicalize_tags(&mut conn).await?;
+    rewrite_stored_tag_tokens(&mut conn).await?;
     Ok(())
 }
 
@@ -238,4 +239,341 @@ async fn merge_tags(
         .execute(conn)
         .await?;
     Ok(())
+}
+
+/// One-off data migration 030 (Foodly-FE #762, claim `030_tag_tokens`): tag tokens (`{Tag}`,
+/// `{!Tag}`) in the recipe texts the editor allows them in are rewritten to the existing tag ids
+/// with [`rewrite_tag_tokens`]; 029 renamed the tags but not the tokens. Runs after
+/// [`canonicalize_tags`] so it sees the final ids.
+///
+/// Changed recipe rows and child rows bump `sync_version` through the triggers of 025;
+/// `updated_at` is not touched. Personal notes have no trigger, so their recipes are bumped here.
+///
+/// [`rewrite_tag_tokens`]: crate::services::tag_tokens::rewrite_tag_tokens
+pub async fn rewrite_stored_tag_tokens(conn: &mut AsyncPgConnection) -> anyhow::Result<()> {
+    use crate::services::tag_tokens::tag_token_lookup;
+    use diesel::QueryDsl;
+    use diesel_async::AsyncConnection;
+
+    let counts = conn
+        .transaction::<_, diesel::result::Error, _>(async move |conn| {
+            let claimed = diesel::sql_query(
+                "INSERT INTO data_migrations (name) VALUES ('030_tag_tokens') \
+                 ON CONFLICT (name) DO NOTHING",
+            )
+            .execute(conn)
+            .await?;
+            if claimed == 0 {
+                return Ok(None);
+            }
+            let ids: Vec<String> = crate::schema::tags::table
+                .select(crate::schema::tags::id)
+                .load(conn)
+                .await?;
+            let lookup = tag_token_lookup(ids);
+            let mut counts: Vec<(&'static str, usize)> = Vec::new();
+            rewrite_recipe_row_tokens(conn, &lookup, &mut counts).await?;
+            for (table, column, label) in [
+                ("sections", "name", "sections.name"),
+                ("steps", "text", "steps.text"),
+            ] {
+                counts.push((
+                    label,
+                    rewrite_column_tokens(conn, &lookup, table, column).await?,
+                ));
+            }
+            rewrite_ingredient_tokens(conn, &lookup, &mut counts).await?;
+            counts.push((
+                "recipe_notes.text",
+                rewrite_note_tokens(conn, &lookup).await?,
+            ));
+            Ok(Some(counts))
+        })
+        .await?;
+    if let Some(counts) = counts {
+        let summary: Vec<String> = counts.iter().map(|(c, n)| format!("{c} {n}")).collect();
+        eprintln!("030_tag_tokens: changed rows: {}", summary.join(", "));
+    }
+    Ok(())
+}
+
+/// Rows of the one-text-column tables in [`rewrite_column_tokens`].
+#[derive(diesel::QueryableByName)]
+struct IdText {
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    id: i64,
+    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+    value: Option<String>,
+}
+
+fn rewrite_opt(
+    value: Option<&str>,
+    lookup: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    value.map(|v| crate::services::tag_tokens::rewrite_tag_tokens(v, lookup))
+}
+
+/// `recipes.name`, `time_display`, `size_text`, `size_note` and each element of `notes`; one
+/// UPDATE per changed recipe (the row trigger bumps it once).
+async fn rewrite_recipe_row_tokens(
+    conn: &mut AsyncPgConnection,
+    lookup: &std::collections::HashMap<String, String>,
+    counts: &mut Vec<(&'static str, usize)>,
+) -> diesel::QueryResult<()> {
+    use crate::services::tag_tokens::rewrite_tag_tokens;
+    use diesel::sql_types::{Array, BigInt, Nullable, Text};
+
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = BigInt)]
+        id: i64,
+        #[diesel(sql_type = Text)]
+        name: String,
+        #[diesel(sql_type = Nullable<Text>)]
+        time_display: Option<String>,
+        #[diesel(sql_type = Nullable<Text>)]
+        size_text: Option<String>,
+        #[diesel(sql_type = Nullable<Text>)]
+        size_note: Option<String>,
+        #[diesel(sql_type = Array<Nullable<Text>>)]
+        notes: Vec<Option<String>>,
+    }
+
+    let rows: Vec<Row> = diesel::sql_query(
+        "SELECT id, name, time_display, size_text, size_note, notes FROM recipes \
+         WHERE concat_ws(' ', name, time_display, size_text, size_note, \
+                         array_to_string(notes, ' ')) LIKE '%{%}%' \
+         ORDER BY id",
+    )
+    .load(conn)
+    .await?;
+    let mut changed = [0_usize; 5];
+    for row in rows {
+        let name = rewrite_tag_tokens(&row.name, lookup);
+        let time_display = rewrite_opt(row.time_display.as_deref(), lookup);
+        let size_text = rewrite_opt(row.size_text.as_deref(), lookup);
+        let size_note = rewrite_opt(row.size_note.as_deref(), lookup);
+        let notes: Vec<Option<String>> = row
+            .notes
+            .iter()
+            .map(|n| rewrite_opt(n.as_deref(), lookup))
+            .collect();
+        let diffs = [
+            name != row.name,
+            time_display != row.time_display,
+            size_text != row.size_text,
+            size_note != row.size_note,
+            notes != row.notes,
+        ];
+        if !diffs.contains(&true) {
+            continue;
+        }
+        for (count, diff) in changed.iter_mut().zip(diffs) {
+            *count += usize::from(diff);
+        }
+        diesel::sql_query(
+            "UPDATE recipes SET name = $2, time_display = $3, size_text = $4, size_note = $5, \
+             notes = $6 WHERE id = $1",
+        )
+        .bind::<BigInt, _>(row.id)
+        .bind::<Text, _>(&name)
+        .bind::<Nullable<Text>, _>(&time_display)
+        .bind::<Nullable<Text>, _>(&size_text)
+        .bind::<Nullable<Text>, _>(&size_note)
+        .bind::<Array<Nullable<Text>>, _>(&notes)
+        .execute(conn)
+        .await?;
+    }
+    for (column, n) in [
+        "recipes.name",
+        "recipes.time_display",
+        "recipes.size_text",
+        "recipes.size_note",
+        "recipes.notes",
+    ]
+    .into_iter()
+    .zip(changed)
+    {
+        counts.push((column, n));
+    }
+    Ok(())
+}
+
+/// One nullable text column of a table with a `bigint id`, all changed rows in one statement, so
+/// the statement triggers of 025 bump each recipe once. Returns the number of changed rows.
+async fn rewrite_column_tokens(
+    conn: &mut AsyncPgConnection,
+    lookup: &std::collections::HashMap<String, String>,
+    table: &'static str,
+    column: &'static str,
+) -> diesel::QueryResult<usize> {
+    use diesel::sql_types::{Array, BigInt, Nullable, Text};
+
+    let rows: Vec<IdText> = diesel::sql_query(format!(
+        "SELECT id, {column} AS value FROM {table} WHERE {column} LIKE '%{{%}}%' ORDER BY id"
+    ))
+    .load(conn)
+    .await?;
+    let (ids, values): (Vec<i64>, Vec<Option<String>>) = rows
+        .into_iter()
+        .filter_map(|row| {
+            let new = rewrite_opt(row.value.as_deref(), lookup);
+            (new != row.value).then_some((row.id, new))
+        })
+        .unzip();
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    diesel::sql_query(format!(
+        "UPDATE {table} t SET {column} = v.value \
+         FROM unnest($1::bigint[], $2::text[]) AS v(id, value) WHERE t.id = v.id"
+    ))
+    .bind::<Array<BigInt>, _>(&ids)
+    .bind::<Array<Nullable<Text>>, _>(&values)
+    .execute(conn)
+    .await?;
+    Ok(ids.len())
+}
+
+/// `recipe_ingredients.text`, `amount`, `amount_prefix`, `unit`, `display_name` in one statement.
+async fn rewrite_ingredient_tokens(
+    conn: &mut AsyncPgConnection,
+    lookup: &std::collections::HashMap<String, String>,
+    counts: &mut Vec<(&'static str, usize)>,
+) -> diesel::QueryResult<()> {
+    use diesel::sql_types::{Array, BigInt, Nullable, Text};
+
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = BigInt)]
+        id: i64,
+        #[diesel(sql_type = Nullable<Text>)]
+        text: Option<String>,
+        #[diesel(sql_type = Nullable<Text>)]
+        amount: Option<String>,
+        #[diesel(sql_type = Nullable<Text>)]
+        amount_prefix: Option<String>,
+        #[diesel(sql_type = Nullable<Text>)]
+        unit: Option<String>,
+        #[diesel(sql_type = Nullable<Text>)]
+        display_name: Option<String>,
+    }
+
+    let rows: Vec<Row> = diesel::sql_query(
+        "SELECT id, text, amount, amount_prefix, unit, display_name FROM recipe_ingredients \
+         WHERE concat_ws(' ', text, amount, amount_prefix, unit, display_name) LIKE '%{%}%' \
+         ORDER BY id",
+    )
+    .load(conn)
+    .await?;
+    let mut changed = [0_usize; 5];
+    let mut ids = Vec::new();
+    let mut columns: [Vec<Option<String>>; 5] = Default::default();
+    for row in rows {
+        let old = [
+            row.text,
+            row.amount,
+            row.amount_prefix,
+            row.unit,
+            row.display_name,
+        ];
+        let new = old.clone().map(|v| rewrite_opt(v.as_deref(), lookup));
+        if old == new {
+            continue;
+        }
+        ids.push(row.id);
+        for (i, value) in new.into_iter().enumerate() {
+            changed[i] += usize::from(value != old[i]);
+            columns[i].push(value);
+        }
+    }
+    if !ids.is_empty() {
+        let [text, amount, amount_prefix, unit, display_name] = &columns;
+        diesel::sql_query(
+            "UPDATE recipe_ingredients t SET text = v.text, amount = v.amount, \
+             amount_prefix = v.amount_prefix, unit = v.unit, display_name = v.display_name \
+             FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) \
+                 AS v(id, text, amount, amount_prefix, unit, display_name) \
+             WHERE t.id = v.id",
+        )
+        .bind::<Array<BigInt>, _>(&ids)
+        .bind::<Array<Nullable<Text>>, _>(text)
+        .bind::<Array<Nullable<Text>>, _>(amount)
+        .bind::<Array<Nullable<Text>>, _>(amount_prefix)
+        .bind::<Array<Nullable<Text>>, _>(unit)
+        .bind::<Array<Nullable<Text>>, _>(display_name)
+        .execute(conn)
+        .await?;
+    }
+    for (column, n) in [
+        "recipe_ingredients.text",
+        "recipe_ingredients.amount",
+        "recipe_ingredients.amount_prefix",
+        "recipe_ingredients.unit",
+        "recipe_ingredients.display_name",
+    ]
+    .into_iter()
+    .zip(changed)
+    {
+        counts.push((column, n));
+    }
+    Ok(())
+}
+
+/// Personal notes (`recipe_notes.text`), keeping their `updated_at`; bumps the recipes'
+/// `sync_version` itself, as no trigger watches this table.
+async fn rewrite_note_tokens(
+    conn: &mut AsyncPgConnection,
+    lookup: &std::collections::HashMap<String, String>,
+) -> diesel::QueryResult<usize> {
+    use crate::services::tag_tokens::rewrite_tag_tokens;
+    use diesel::sql_types::{Array, BigInt, Text};
+
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = BigInt)]
+        recipe_id: i64,
+        #[diesel(sql_type = BigInt)]
+        user_id: i64,
+        #[diesel(sql_type = Text)]
+        text: String,
+    }
+
+    let rows: Vec<Row> = diesel::sql_query(
+        "SELECT recipe_id, user_id, text FROM recipe_notes WHERE text LIKE '%{%}%' \
+         ORDER BY recipe_id, user_id",
+    )
+    .load(conn)
+    .await?;
+    let mut recipe_ids = Vec::new();
+    let mut user_ids = Vec::new();
+    let mut texts = Vec::new();
+    for row in rows {
+        let text = rewrite_tag_tokens(&row.text, lookup);
+        if text != row.text {
+            recipe_ids.push(row.recipe_id);
+            user_ids.push(row.user_id);
+            texts.push(text);
+        }
+    }
+    if recipe_ids.is_empty() {
+        return Ok(0);
+    }
+    diesel::sql_query(
+        "UPDATE recipe_notes t SET text = v.text \
+         FROM unnest($1::bigint[], $2::bigint[], $3::text[]) AS v(recipe_id, user_id, text) \
+         WHERE t.recipe_id = v.recipe_id AND t.user_id = v.user_id",
+    )
+    .bind::<Array<BigInt>, _>(&recipe_ids)
+    .bind::<Array<BigInt>, _>(&user_ids)
+    .bind::<Array<Text>, _>(&texts)
+    .execute(conn)
+    .await?;
+    diesel::sql_query(
+        "UPDATE recipes SET sync_version = sync_version + 1 WHERE id IN (SELECT unnest($1::bigint[]))",
+    )
+    .bind::<Array<BigInt>, _>(&recipe_ids)
+    .execute(conn)
+    .await?;
+    Ok(texts.len())
 }
