@@ -102,8 +102,9 @@ frontend repo (P1umPudding/Foodly-FE).
 ### Releases: the `production` branch
 
 The branch `production` is what runs on the VM. **Release = merge a PR `main` → `production`.** Every 5 minutes a
-systemd timer runs [`deploy/auto-update.sh`](deploy/auto-update.sh): if `origin/production` moved, it checks it out,
-builds the backend with that commit, restarts the stack and waits until `/api/v1/health` reports the new commit. A
+systemd timer runs [`deploy/auto-update.sh`](deploy/auto-update.sh): if `origin/production` moved, it first runs a full
+backup (the same one-shot as the nightly `foodly-backup.timer`; if it fails, nothing is deployed and the next run
+retries), then checks it out, builds the backend with that commit, restarts the stack and waits until `/api/v1/health` reports the new commit. A
 failed build leaves the old container running and is retried on the next run; there is no automatic rollback.
 Setup on the VM, once the `production` branch exists (units assume the repo at `/home/ubuntu/foodly-backend`, user
 `ubuntu`; run the script as `ubuntu`, never with sudo, or later runs can't write its files):
@@ -114,7 +115,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now foodly-update.timer
 journalctl -u foodly-update -n 50   # log of the last runs
 ```
 
-`DRY_RUN=1 deploy/auto-update.sh` only fetches and prints what it would do. The deployed SHA is kept in
+`DRY_RUN=1 deploy/auto-update.sh` only fetches and prints what it would do. `SKIP_PRE_DEPLOY_BACKUP=1` skips the backup
+(only for a manual redeploy right after a manual backup). The deployed SHA is kept in
 `deploy/.deployed-commit` (not in git); delete it to force a redeploy. The first run always rebuilds once.
 
 - The clone stays on a detached `production` commit. It refuses to deploy while tracked files have local edits.
