@@ -4,9 +4,12 @@ The API is a versioned REST API (`/api/v1/...`). WebSockets will be integrated i
 a future phase for real-time live editing.
 
 All endpoints require a valid JWT in the `Authorization: Bearer <token>` header,
-except the public ones (`/auth/register`, `/auth/login`, `/auth/refresh`, and
-`GET /images/:hash`). Responses use standard HTTP status codes and a consistent
+except the public ones (`/health`, `/auth/register`, `/auth/login`, `/auth/refresh`,
+`GET /images/:hash` and `GET /public/recipes/:token`). Responses use standard HTTP status codes and a consistent
 JSON error envelope.
+
+Every authenticated request also checks the account in the database: a token of a deleted account gets `401`,
+a token of an account an admin disabled gets `401` with code `ACCOUNT_DISABLED` (see [Admin](#admin)).
 
 ---
 
@@ -30,7 +33,7 @@ List endpoints that can grow unbounded (like recipes) use **offset-based paginat
 | Parameter | Type             | Default | Description                                                        |
 |-----------|------------------|---------|--------------------------------------------------------------------|
 | `page`    | `integer`        | `1`     | The page number to fetch (1-indexed). Server clamps to `1..=10000`. |
-| `limit`   | `integer`        | `20`    | Max items per page (server caps at 100).                           |
+| `limit`   | `integer`        | `20`    | Max items per page. Server clamps to `1..=100`.                    |
 
 Values outside those ranges are clamped rather than rejected, so an
 out-of-range page yields an empty list instead of an error. Because the offset
@@ -45,6 +48,9 @@ Response wrapper:
   "cursor": "2"   // The next page number as a string, or null when no more pages
 }
 ```
+
+The recipe list/search responses additionally carry `"total"` (see `POST /recipes/search`);
+other paginated lists omit it.
 
 Small, bounded catalogs (`/tags`, `/ingredients`) are not paginated but still use the
 `{"data": [...]}` envelope (`CatalogResponse<T>`), without a `cursor` field.
@@ -69,20 +75,61 @@ Standard status codes used: `400` (validation), `401` (unauthenticated), `403` (
 All timestamps are ISO 8601 UTC strings using the `+00:00` offset form
 (`"2026-01-15T14:30:00+00:00"`).
 
+### Conditional GET (ETag)
+
+The responses the frontend caches offline carry an `ETag` and `Cache-Control: private, no-cache`:
+`GET /users/me`, `GET /users/me/units`, `GET /tags`, `GET /ingredients` and `GET /categories` (Foodly-FE #624).
+The tag is the SHA-256 of the response body (strong, `"<hex>"`, as `/ingredients` has had since #530), i.e. of what **this** user receives for **this** URL (query string
+included); it changes exactly when that response changes. Sending it back as `If-None-Match` gets
+`304 Not Modified` with the same `ETag` and **no body** while nothing changed, otherwise `200` with the new
+tag. Comparison is weak (`W/` ignored), a list of tags and `*` are accepted. Only `200` responses get a tag.
+CORS allows the `If-None-Match` request header and exposes `ETag`.
+
+Recipes use `syncVersion` and `GET /recipes/sync-state` instead (see Recipes).
+
+---
+
+## Health
+
+### `GET /api/v1/health`
+
+Unauthenticated, not rate limited. Used by the Docker healthcheck and for monitoring. Checks one pooled
+database connection with `SELECT 1` (3 s timeout).
+
+**Response `200 OK`:** `{ "status": "ok", "commit": "<sha>", "version": "<version>" }`
+
+**Response `503 Service Unavailable`:** `{ "status": "db_unavailable", "commit": "<sha>", "version": "<version>" }` — the database is unreachable.
+
+`commit` is the full git SHA the image was built from (Docker build arg `FOODLY_COMMIT`, set by
+`deploy/auto-update.sh`), or `unknown` when none was given (e.g. `cargo run`, a plain `docker build`).
+
+`version` is the release version from `Cargo.toml` (`CARGO_PKG_VERSION`, baked in at compile time), in both
+responses. Releases and the version scheme: Foodly-FE decision 0008, `CHANGELOG.md`.
+
 ---
 
 ## Authentication & Account
 
 ### `POST /api/v1/auth/register`
 
-Create a new user account.
+Create a new user account. Who may register depends on `REGISTRATION_MODE`:
+
+| Mode | Behaviour |
+|------|-----------|
+| `invite` (default) | `inviteCode` required; it must exist and be unused. On success the code is marked used in the same transaction as the account is created (of two concurrent registrations with one code exactly one succeeds). |
+| `open` | Anyone; `inviteCode` is ignored. |
+| `closed` | Always `403 REGISTRATION_CLOSED`. |
+
+Codes are 10 characters from `A-Z2-9` without `I`/`O`, single use, created with the `invite` binary
+(`invite create [--count N] [--note TEXT]`, `invite list`). The server trims and upper-cases the code.
 
 **Request:**
 ```json
 {
   "name": "Kolja",
   "email": "kolja@example.com",
-  "password": "password123"
+  "password": "password123",
+  "inviteCode": "K7M2QX9PAB"
 }
 ```
 
@@ -100,9 +147,17 @@ Create a new user account.
 }
 ```
 
+Every new account starts with one ordinary, empty category `Favoriten` (`order` 0, `color` `#e11d48`), created in
+the same transaction. It can be renamed or deleted like any other category and is not recreated. Migration
+`008_default_favorites.sql` gave it once to every existing user who had no category at that point.
+
 **Errors:**
+- `403 Forbidden` with `code: "INVITE_INVALID"` — `invite` mode and the code is missing, unknown or already used.
+- `403 Forbidden` with `code: "REGISTRATION_CLOSED"` — `closed` mode.
+- `403 Forbidden` with `code: "EMAIL_RESERVED"` — the email is in `ADMIN_EMAILS` (see [Admin](#admin)).
 - `409 Conflict` — email already registered.
-- `422 Unprocessable` — validation failure (missing fields, weak password, etc.).
+- `422 Unprocessable` — validation failure (missing fields, weak password, name longer than 60 characters,
+  invalid email or longer than 254 characters, etc.).
 
 ---
 
@@ -133,7 +188,7 @@ Authenticate with credentials and receive a JWT token pair.
 ```
 
 **Errors:**
-- `401 Unauthorized` — invalid email or password.
+- `401 Unauthorized` — invalid email or password; code `ACCOUNT_DISABLED` when the password is right but an admin disabled the account.
 
 ---
 
@@ -156,14 +211,23 @@ Exchange a valid refresh token for a new access/refresh token pair.
 }
 ```
 
+Every login/register starts a **token family**; each refresh marks the presented token as used and
+issues its successor in the same family. A family lives at most **90 days** from the login (no
+token is issued beyond that), after which a new login is required. Used tokens stay stored until
+the family expires so that a replay can be recognised: if a used token comes back **more than 10 s**
+after it was used, the whole family is revoked (also its newest token) and the call gets `401`.
+Within 10 s (two tabs refreshing at once) the replay only gets `401`.
+
 **Errors:**
-- `401 Unauthorized` — refresh token expired or revoked.
+- `401 Unauthorized` — refresh token unknown, expired, already used, or its family revoked or older
+  than 90 days.
 
 ---
 
 ### `POST /api/v1/auth/logout`
 
-Revoke a refresh token. Requires authentication (Bearer access token).
+Revoke a refresh token and its whole family (the session it belongs to; a used token of the family
+works too). Requires authentication (Bearer access token).
 
 **Request:**
 ```json
@@ -184,6 +248,41 @@ Revoke **all** refresh tokens for the authenticated user. Requires authenticatio
 
 ---
 
+### `POST /api/v1/auth/password`
+
+Change the password of the authenticated user. Requires authentication (Bearer access token).
+
+**Request:**
+```json
+{
+  "currentPassword": "password123",
+  "newPassword": "new-password456"
+}
+```
+
+**Response `200 OK`:** a new session, same shape as [`login`](#post-apiv1authlogin) (`user`, `accessToken`,
+`refreshToken`).
+
+In one transaction the new password is stored (argon2id) and **all** refresh tokens of the user are deleted,
+including the caller's, so every other device is signed out (their access tokens run out as usual); the caller
+continues with the returned token pair. A refresh that is in progress at that moment cannot keep a session alive:
+the change waits for it and then deletes its successor as well. (A login that checked the old password in the same moment can still
+complete; that window is milliseconds wide.) Of two concurrent changes with the same current
+password only the first succeeds, the second gets `403 PASSWORD_INVALID`.
+
+Rate limited **per user** with the login budget (`RATE_LIMIT_PER_SECOND`/`RATE_LIMIT_BURST_SIZE`, default burst 5,
+then one every 12 s; off with `RATE_LIMIT_MODE=disabled`), so a stolen access token cannot be used to guess the
+current password.
+
+**Errors:**
+- `403 Forbidden` with `code: "PASSWORD_INVALID"` — `currentPassword` is wrong. Nothing is changed. (403, as for the
+  email change, so clients do not mistake it for an expired token and refresh or sign out.)
+- `401 Unauthorized` with `code: "UNAUTHORIZED"` — missing or invalid access token.
+- `422 Unprocessable` — `newPassword` shorter than 8 characters or equal to `currentPassword`.
+- `429 TOO_MANY_REQUESTS` — rate limit.
+
+---
+
 ## Current User
 
 ### `GET /api/v1/users/me`
@@ -196,9 +295,13 @@ Return the authenticated user's own profile. Used by the frontend `CatalogProvid
   "id": 1,
   "name": "Kolja",
   "email": "kolja@example.com",
-  "profilePicture": "a3f8c2..."
+  "profilePicture": "a3f8c2...",
+  "isAdmin": false
 }
 ```
+
+`isAdmin` is `true` when the user's current email is in `ADMIN_EMAILS` (see [Admin](#admin)). Only this endpoint
+carries it; login and profile updates return the user without it.
 
 ---
 
@@ -209,14 +312,31 @@ Update the authenticated user's profile fields. Only provided fields are updated
 **Request:**
 ```json
 {
-  "name": "Kolja M."
+  "name": "Kolja M.",
+  "email": "kolja.m@example.com",
+  "currentPassword": "password123",
+  "refreshToken": "dGhpcyBpcyBhIHJlZnJlc2g..."
 }
 ```
+
+Name and email are trimmed. `name`: 1–60 characters. `email`: at most 254 characters and of the
+form `local@domain.tld`.
+
+**Changing the email** (any textual change of the stored value) requires `currentPassword`. On
+success every refresh token of the user is revoked except the session (token family) of
+`refreshToken`, the caller's own current token, if sent; without it all sessions end. `currentPassword` and `refreshToken` are ignored when the
+email stays the same.
+
+`PATCH` and `PUT /users/me` together are rate limited per user (burst 5, then one every 30 s;
+`429 TOO_MANY_REQUESTS`), so the password check cannot be used to guess passwords.
 
 **Response `200 OK`:** *(returns the full updated user object, same shape as `GET /users/me`)*
 
 **Errors:**
-- `422 Unprocessable` — name empty, etc.
+- `403 PASSWORD_REQUIRED` — email changes but `currentPassword` is missing.
+- `403 EMAIL_RESERVED` — the new email is in `ADMIN_EMAILS`; only an admin can assign it (see [Admin](#admin)).
+- `403 PASSWORD_INVALID` — `currentPassword` is wrong.
+- `422 Unprocessable` — name empty or longer than 60 characters, email invalid or too long.
 
 ---
 
@@ -230,22 +350,33 @@ deserialization rather than silently keeping the old value.
 ```json
 {
   "name": "Kolja M.",
-  "email": "kolja@example.com"
+  "email": "kolja@example.com",
+  "currentPassword": "password123",
+  "refreshToken": "dGhpcyBpcyBhIHJlZnJlc2g..."
 }
 ```
+
+Same rules as `PATCH`: `currentPassword` is required only if `email` differs from the stored one,
+and then other sessions are revoked.
 
 **Response `200 OK`:** *(returns the full updated user object, same shape as `GET /users/me`)*
 
 **Errors:**
-- `422 Unprocessable` — `name` or `email` empty.
+- `403 PASSWORD_REQUIRED` / `403 PASSWORD_INVALID` — see `PATCH`.
+- `422 Unprocessable` — `name` or `email` empty, too long or (email) invalid.
 
 ---
 
 ### `PUT /api/v1/users/me/profile-picture`
 
-Upload or replace the user's profile picture. Body is the raw image binary (`Content-Type: image/jpeg`, `image/png`, or `image/webp`).
+Upload or replace the user's profile picture. Body is the raw image binary (`Content-Type: image/jpeg`, `image/png`, or `image/webp`). Only JPEG, PNG and WEBP are accepted, detected from the magic bytes (the request header is ignored); SVG, HTML and anything else is `422`.
 
 The upload is also registered in the `images` table (`owner_id` = the user), so the picture is retrievable through `GET /api/v1/images/:hash` as well.
+It counts against the storage quota (the bytes of a previous picture that will be deleted count as free, so a swap
+works at the quota) and is rate limited like `POST /images`. The previous picture (image row and file)
+is deleted unless it is still in use: another user's profile picture, a recipe image, or an image someone else owns or
+uploaded too. A previous picture kept only because someone else uploaded it too is then removed by the orphan
+cleanup once the grace period has passed (see `POST /api/v1/images`).
 
 **Response `200 OK`:**
 ```json
@@ -254,13 +385,30 @@ The upload is also registered in the `images` table (`owner_id` = the user), so 
 }
 ```
 
+**Errors:**
+- `413 QUOTA_EXCEEDED` — storage quota exceeded (see `POST /images`).
+- `422 Unprocessable Entity` — empty body, or unsupported format.
+- `429 TOO_MANY_REQUESTS` — upload rate limit.
+
 ---
 
 ### `DELETE /api/v1/users/me/profile-picture`
 
-Remove the user's profile picture.
+Remove the user's profile picture. The image is deleted under the same rules as when it is replaced.
 
 **Response `204 No Content`**
+
+---
+
+### `GET /api/v1/users/me/units`
+
+All distinct, non-blank ingredient `unit` values from recipes the caller **owns** (shared recipes do not count),
+trimmed and sorted case-insensitively. Case is kept; only exact duplicates are removed.
+
+**Response `200 OK`:**
+```json
+{ "data": ["EL", "g", "Prise"] }
+```
 
 ---
 
@@ -362,15 +510,16 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
     "ingredients": [5],
     "maxWorkTime": 30,
     "accessRights": ["owner", "editor", "viewer"],
-    "shareStates": ["private", "shared", "collaborative"]
+    "shareStates": ["private", "shared", "collaborative"],
+    "group": 4
   },
   "sort": {
-    "field": "rating", // "name", "workTime" | "work_time", "totalTime" | "total_time", "rating", "accessSince"
+    "field": "rating", // "name", "workTime" | "work_time", "totalTime" | "total_time", "rating", "accessSince", "createdAt" | "created_at", "updatedAt" | "updated_at"
     "order": "desc"    // "asc", "desc"
   }
 }
 ```
-*(All fields are optional. Filters use strict AND logic where arrays are provided. The ID/string filter arrays (`categories`, `tags`, `ingredients`) accept at most **100** entries; the enum filter arrays (`accessRights`, `shareStates`) accept at most **10** entries (duplicates are deduped and there are only three variants each). Requests exceeding a cap are rejected with `422 Unprocessable` (`"categories accepts at most 100 entries"`, `"accessRights accepts at most 10 entries"`, etc.). Sort fields are case-sensitive; the snake_case spellings `work_time` and `total_time` are accepted as aliases of `workTime` and `totalTime`.)*
+*(All fields are optional. Filters use strict AND logic where arrays are provided. The ID/string filter arrays (`categories`, `tags`, `ingredients`) accept at most **100** entries; the enum filter arrays (`accessRights`, `shareStates`) accept at most **10** entries (duplicates are deduped and there are only three variants each). `accessRights` matches the user's **effective role** (`myRole`): a direct viewer who is editor through a group counts as `editor` only. `shareStates` counts direct and group shares: `shared` = has viewers or viewer groups, `collaborative` = has editors or editor groups, `private` = own recipe with neither. Requests exceeding a cap are rejected with `422 Unprocessable` (`"categories accepts at most 100 entries"`, `"accessRights accepts at most 10 entries"`, etc.). `group` (a group id) keeps only recipes **shared with that group** (as editor or viewer group, see [`PUT /recipes/:id/groups`](#put-apiv1recipesidgroups)); recipes shared with every person of the group one by one do not count, and a group of just its owner does not list all of the owner's recipes. *(This replaces decision F1 a, "shared with every person of the group", Foodly-FE #598.)* It combines with all other filters and sorts, and `total` counts with it. A group the requesting user cannot see (neither owner nor member, or unknown) is rejected with `404 Not Found`. Sort fields are case-sensitive; the snake_case spellings `work_time`, `total_time`, `created_at` and `updated_at` are accepted as aliases of `workTime`, `totalTime`, `createdAt` and `updatedAt`. Every sort ends with `id ASC` as tie-breaker, so paging never repeats or skips a recipe. `rating` sorts by the average of all ratings (quarter steps count); recipes without a rating come last in **both** directions.)*
 
 **Response `200 OK`:**
 ```json
@@ -381,34 +530,45 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
       "owner": 1,
       "editors": [2],
       "viewers": [3],
+      "editorGroups": [4],
+      "viewerGroups": [],
       "name": "Spaghetti Bolognese",
       "tags": ["Hauptgericht", "Italienisch"],
       "source": "https://example.com/bolognese",
-      "rating": [],
+      "rating": [{ "user": 1, "rating": 5.0 }, { "user": 3, "rating": 4.25 }],
       "time": "45 min",
       "workMinutes": 20,
       "overallMinutes": 45,
       "sizeNumber": 4,
       "sizeText": "{Portionen}",
+      "sizeNote": "1 {Auflaufform} (30×20 cm)",
       "mainImage": { "id": 1, "hash": "a3f8c2d1e5...", "name": null },
       "createdAt": "2026-01-10T12:00:00+00:00",
       "updatedAt": "2026-03-15T09:30:00+00:00",
-      "myAccessSince": "2026-02-01T08:15:00+00:00"
+      "syncVersion": 7,
+      "myAccessSince": "2026-02-01T08:15:00+00:00",
+      "myRole": "owner"
     }
   ],
-  "cursor": "2"
+  "cursor": "2",
+  "total": 42
 }
 ```
 
-> **Scope:** The backend **only returns recipes where the user is `owner`, `editor`, or `viewer`**. The frontend does not need to filter by access itself. The `cursor` in the response represents the next page number as a string, or `null` if there are no more pages.
+> **Scope:** The backend **only returns recipes where the user is `owner`, `editor`, or `viewer`**, directly or through a group the recipe is shared with. The frontend does not need to filter by access itself. The `cursor` in the response represents the next page number as a string, or `null` if there are no more pages. `total` is the number of matches across all pages with the same filters (independent of `page`/`limit`; `limit=1` is a cheap way to count). `GET /recipes` returns it too.
 
-> **`myAccessSince`:** when the *requesting* user gained access to the recipe. For the `owner` it equals `createdAt`; for an `editor`/`viewer` it is the join-table `added_at` timestamp (editor wins if a user appears in both lists). Use it for "recently shared with you" ordering; `sort.field = "accessSince"` orders by the same value.
+> **`myRole`:** the *requesting* user's effective role, `"owner"`, `"editor"` or `"viewer"`: the highest over ownership, the direct lists and every group the recipe is shared with that the user currently belongs to (as owner or member of the group). The frontend uses it instead of deriving the role itself.
+
+> **`myAccessSince`:** when the *requesting* user gained access to the recipe, the **earliest** over all their access paths: for the `owner` it equals `createdAt`; for a direct editor/viewer it is the share's `added_at`; through a group it is the later of the group share's `added_at` and the user joining the group (the group owner counts from the share). Use it for "recently shared with you" ordering; `sort.field = "accessSince"` orders by the same value.
+
+> **`syncVersion`** (preview and detail, Foodly-FE #624): a counter that grows with **every** change visible in `GET /recipes/:id` for any user: content (`PUT`, incl. tags, sections, ingredients, steps, nutrition, source, images and main image), ratings of any user (set and delete), editors and viewers (set, leave via `members/me`), group shares, ownership transfer, and the shared rows the detail shows by reference (catalog name of a linked ingredient, image name). It can grow by more than one per request; compare for equality only. It does **not** change for per-user data outside the detail (personal notes, comments, categories, public links) nor for `myRole`/`myAccessSince` (see `GET /recipes/sync-state`). `updatedAt` stays the content timestamp: ratings and shares do not move it, so the conflict check (`baseUpdatedAt`) is unaffected. Existing recipes start at 1.
 
 **Errors:**
 - `400 Bad Request` — malformed query string (`page` / `limit` not integers), or a request body that is not valid JSON syntax. Both are rejected by the axum extractors before the handler runs.
 - `415 Unsupported Media Type` — a body was sent without `Content-Type: application/json`.
 - `401 Unauthorized` — missing/invalid access token.
-- `422 Unprocessable` — a filter array exceeds its cap (see above), a body field has the wrong type, or `sort.field` is not a known field. The sort error message lists the accepted spellings and repeats the rejected value, e.g. `sort.field must be one of name, workTime, work_time, totalTime, total_time, rating, accessSince (got "worktime")`. Unknown sort fields are rejected rather than silently falling back to ordering by id.
+- `404 Not Found` — `filters.group` names a group the user is neither owner nor member of.
+- `422 Unprocessable` — a filter array exceeds its cap (see above), a body field has the wrong type, or `sort.field` is not a known field. The sort error message lists the accepted spellings and repeats the rejected value, e.g. `sort.field must be one of name, workTime, work_time, totalTime, total_time, rating, accessSince, createdAt, created_at, updatedAt, updated_at (got "worktime")`. Unknown sort fields are rejected rather than silently falling back to ordering by id.
 
 ---
 
@@ -423,15 +583,18 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
   "owner": 1,
   "editors": [2],
   "viewers": [3],
+  "editorGroups": [4],
+  "viewerGroups": [],
   "name": "Spaghetti Bolognese",
   "tags": ["Hauptgericht", "Italienisch"],
   "source": "https://example.com/bolognese",
-  "rating": [],
+  "rating": [{ "user": 1, "rating": 5.0 }, { "user": 3, "rating": 4.25 }],
   "time": "45 min",
   "workMinutes": 20,
   "overallMinutes": 45,
   "sizeNumber": 4,
   "sizeText": "{Portionen}",
+  "sizeNote": "1 {Auflaufform} (30×20 cm)",
   "notes": ["Am besten mit frischem Basilikum servieren."],
   "mainImage": { "id": 1, "hash": "a3f8c2d1e5...", "name": null },
   "images": [
@@ -449,15 +612,26 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
           "text": null,
           "amount": "500",
           "amountPrefix": null,
-          "unit": "g"
+          "unit": "g",
+          "displayName": null
         },
         {
           "id": 2,
+          "ingredient": { "id": 7, "name": "Weizenmehl Type 405" },
+          "text": null,
+          "amount": "200",
+          "amountPrefix": null,
+          "unit": "g",
+          "displayName": "Mehl"
+        },
+        {
+          "id": 3,
           "ingredient": null,
           "text": "etwas Petersilie zum Garnieren",
           "amount": null,
           "amountPrefix": null,
-          "unit": null
+          "unit": null,
+          "displayName": null
         }
       ],
       "steps": [
@@ -466,17 +640,42 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
       ]
     }
   ],
+  "nutrition": { "kcal": 650, "fat": 22, "carbs": 80, "protein": 30, "salt": 2.1 },
   "createdAt": "2026-01-10T12:00:00+00:00",
   "updatedAt": "2026-03-15T09:30:00+00:00",
-  "myAccessSince": "2026-01-10T12:00:00+00:00"
+  "syncVersion": 7,
+  "myAccessSince": "2026-01-10T12:00:00+00:00",
+  "myRole": "owner"
 }
 ```
 
+> `rating` lists every user's rating (preview and detail), ordered by user id. `nutrition` (per serving) is only part
+> of the detail, `null` when the recipe has none.
+
 **Errors:**
 - `404 Not Found` — recipe does not exist.
-- `403 Forbidden` — user is not owner/editor/viewer.
+- `403 Forbidden` — user has no role on the recipe (directly or through a group).
 
-> `myAccessSince` follows the same semantics as in the previews: owner → `createdAt`, editor/viewer → the join-table `added_at`.
+> `myAccessSince` and `myRole` follow the same semantics as in the previews. `editorGroups`/`viewerGroups` (detail and previews, sorted by id) are the groups the recipe is shared with; they can include groups the caller is not part of.
+
+---
+
+### `GET /api/v1/recipes/sync-state`
+
+Compact state of **every** recipe the user can read (owner, direct share, group share; the same access rule as
+everywhere else), ordered by `id`, **not paginated**. For the frontend's delta sync (Foodly-FE #624): it reloads
+`GET /recipes/:id` only for entries where any of the three values differs from its cache, and drops cached
+recipes that are missing here (deleted, or access revoked).
+
+**Response `200 OK`:**
+```json
+{ "data": [ { "id": 12, "syncVersion": 7, "myRole": "editor", "myAccessSince": "2026-12-01T10:00:00+00:00" } ] }
+```
+
+> `myRole` and `myAccessSince` are per user and can change without a new `syncVersion`, e.g. when the user joins
+> or leaves a group the recipe is shared with. Same semantics as in the previews. No further fields.
+
+**Errors:** `401 Unauthorized`.
 
 ---
 
@@ -495,6 +694,7 @@ Create a new recipe. The authenticated user becomes the `owner`.
   "overallMinutes": null,
   "sizeNumber": 4,
   "sizeText": "{Portionen}",
+  "sizeNote": "1 {Auflaufform} (30×20 cm)",
   "notes": [],
   "mainImage": null,
   "images": [],
@@ -507,7 +707,8 @@ Create a new recipe. The authenticated user becomes the `owner`.
           "text": null,
           "amount": "200",
           "amountPrefix": null,
-          "unit": "g"
+          "unit": "g",
+          "displayName": null
         }
       ],
       "steps": ["Schritt 1"]
@@ -516,16 +717,98 @@ Create a new recipe. The authenticated user becomes the `owner`.
 }
 ```
 
+> `nutrition` is optional: `{ "kcal", "fat", "carbs", "protein", "sugar"?, "saturatedFat"?, "fiber"?, "salt"? }` or `null`. All values
+> are numbers `>= 0`, otherwise `422`; unknown keys are dropped. On create a missing field means none.
+
 > Note: In the create/update request, `ingredient` is just the `IngredientId` (a number) or `null`. The server expands it to `{ id, name }` in responses.
+
+> **Ingredient spelling and auto-linking** (create, update and copy with a body; Foodly-FE #607):
+> - `displayName` (optional, missing or blank = `null`) is the spelling a linked line was entered with, e.g. `"Mehl"`
+>   for `"Weizenmehl Type 405"`. It must be an **alias of that line's ingredient** (any case) and is stored in the
+>   catalog's spelling (`"mEHL"` → `"Mehl"`). The ingredient's name or plural is accepted and stored as `null` (the
+>   catalog name and the FE's plural rule apply). Anything else, and any `displayName` on a free-text line
+>   (`ingredient: null`), is `422` with `code: "INVALID_DISPLAY_NAME"`. Clients that do not send it store `null`.
+> - A **free-text line** whose whole `text` (trimmed, any case) is the name, plural or alias of **exactly one** catalog
+>   entry is linked to it: `ingredient` = that entry, `text` = `null`, `displayName` = the alias (catalog spelling) or
+>   `null` for a name/plural. `amount`, `amountPrefix` and `unit` stay. Text matching several entries, or only part of
+>   one (`"Mehl, gesiebt"`), stays free text. The response shows the linked lines; existing recipes are linked on
+>   their next save.
+> - If the catalog later drops the alias or the entry, `displayName` falls back to `null` (and `ingredient` to `null`
+>   for a removed entry).
 
 > The same id → object expansion applies to images: requests send `mainImage` / `images`
 > as image ids (or `null` / `[]`), while responses return full `ImageRef` objects
 > `{ id, hash, name }` (`mainImage` is `null` when unset).
 
+> A recipe may only reference images the caller owns or has uploaded (re-uploading identical bytes
+> counts), plus — on `PUT` — images already attached to this recipe, so an editor keeps the owner's photos.
+> `POST /recipes/:id/copy` may reuse the source recipe's images (the copy keeps referencing them, so their owner
+> cannot delete them while the copy exists). Anything else, including unknown ids, is
+> `422` with a message naming the field (`mainImage: …` / `images[2]: …`).
+
 **Response `200 OK`:** *(full recipe object, same shape as `GET /recipes/:id`)*
 
 **Errors:**
-- `422 Unprocessable` — validation failure (empty name, etc.).
+- `422 Unprocessable` — validation failure (empty name, image the caller may not use, etc.).
+- `422 Unprocessable` with `code: "INVALID_DISPLAY_NAME"` — a `displayName` that is not an alias of its line's
+  ingredient, or one on a free-text line (see above; also for `PUT` and copy with a body).
+
+> **Field limits** (create and update, `422` with a message naming the field): `name` at most 200
+> characters; `source`, `time`, `sizeText`, `sizeNote`, every `notes` entry, section `name`, every step and every
+> ingredient `text`/`amount`/`amountPrefix`/`unit`/`displayName` at most 10 000 characters; at most 100 steps and
+> 200 ingredients summed across all sections; at most 100 sections, 100 notes and 100 tags of at most
+> 200 characters each.
+
+> **Size** (create, update and copy with a body, Foodly-FE #634): `sizeNumber` is a number with up to two decimals
+> (`2.5` servings); more decimals are rounded half away from zero (`2.555` → `2.56`). Allowed is what stays
+> between `0.01` and `9999.99` after rounding, anything else (`0`, `-1`, `0.004`, `10000`) is `422`. Responses
+> write whole values as integers (`4`) and fractions as decimals (`2.5`), never as strings. `sizeNote` is the
+> reference size or form shown next to the servings (`"1 {Auflaufform} (30×20 cm)"`), TagText like `sizeText`,
+> display only and never scaled. It is also accepted without `sizeNumber` (no `422`, the FE ignores it then).
+> A missing `sizeNote` counts as `null`, so a `PUT` without it clears it. Copy without a body takes both over.
+
+> **Free tags** (create, update and copy): unknown tags are created, there is no `POST /tags`. Each entry is
+> normalized first (trimmed, inner whitespace collapsed to one space, one leading `#` removed) and matched
+> **case-insensitively**: `" meal  prep"`, `"#Meal Prep"` and `"MEAL PREP"` all store the existing id
+> `"Meal prep"` in its existing spelling. A **new** tag is created in its canonical spelling (below), so the spelling
+> no longer depends on who saved first; a curated tag (with an icon) keeps the admin's name. Spellings of the same
+> tag within one payload collapse to one entry. An entry that matches an existing tag as sent (case-insensitively) keeps
+> that tag even if it is not in normalized form (a curated tag such as `"BBQ  & Grill"`; since 029 every other tag is canonical). `422` for an entry that is empty after normalizing, or a new tag
+> longer than **40** characters (existing longer tags stay usable).
+
+> **Canonical tag spelling** (Foodly-FE #714, „Satzanfang groß, Rest klein“; `canonical_tag_name` in
+> `src/services/validation.rs`, the FE applies the same rule offline, #700):
+> 1. Normalize as above.
+> 2. Everything lowercase.
+> 3. The first letter that starts a word part (not right after a letter or digit) uppercase, unless its capital is
+>    more than one character (`ß`).
+>
+> There is **no exception for abbreviations** (owner decision on #714): `BBQ` → `Bbq`, `REIS` → `Reis`. Tags in
+> capitals exist only as curated tags (with an icon), which keep the admin's name.
+>
+> | Input | Canonical | Input | Canonical |
+> |---|---|---|---|
+> | `vegan`, `VEGAN`, ` Vegan ` | `Vegan` | `ÄPFEL`, `äpfel` | `Äpfel` |
+> | `low carb`, `Low Carb`, `LOW CARB` | `Low carb` | `SÜSS` | `Süss` |
+> | `bbq`, `BBQ` | `Bbq` | `BBQ sauce` | `Bbq sauce` |
+> | `REIS` | `Reis` | `LOW-CARB` | `Low-carb` |
+> | `schnell & einfach` | `Schnell & einfach` | `5MIN` | `5min` |
+> | `5 minuten` | `5 Minuten` | `#meal  PREP` | `Meal prep` |
+> | `(vegan)` | `(Vegan)` | `süß` | `Süß` |
+>
+> An existing tag is matched case-insensitively and keeps its spelling; a save never renames a tag. Migration 029
+> renamed every existing tag without an icon to its canonical spelling once (see `04_Database_Layout.md`), so after it
+> every tag is canonical or curated.
+
+> **Tag tokens in texts** (create, update and copy, Foodly-FE #762): the FE renders `{Tag}` and `{!Tag}` in TagText
+> fields as tag chips and matches the id exactly. A save therefore rewrites every token whose name matches **exactly
+> one** existing tag (normalized and case-insensitive as above) to that tag's id: `{eigene  kreation}` →
+> `{Eigene kreation}`, `{!WIP}` → `{!Wip}`. The `!` stays; unknown tokens (`{Gibtsnicht}`), braces without a tag and all
+> text outside the braces stay unchanged. Tags the same save creates count. Fields: `name`, `time`, `sizeText`,
+> `sizeNote`, each of `notes`, and per section `name`, `steps`, and per ingredient `text`, `amount`, `amountPrefix`,
+> `unit`, `displayName`; the response shows the rewritten texts. Personal notes (`PUT /notes/me`) are rewritten the same
+> way. Migration 030 rewrote the stored texts once (see `04_Database_Layout.md`). Token syntax as in the FE:
+> `\{(!?)([^{}]+)\}`; the function is `rewrite_tag_tokens` in `src/services/tag_tokens.rs`.
 
 ---
 
@@ -533,13 +816,24 @@ Create a new recipe. The authenticated user becomes the `owner`.
 
 Full update of a recipe. Replaces the entire recipe content. Requires `owner` or `editor` role.
 
-**Request:** *(same shape as `POST /recipes`, all fields required)*
+**Request:** *(same shape as `POST /recipes`, all fields required — except `nutrition`: if the field is missing the
+stored value stays, `null` clears it.)* Plus an optional field:
 
-**Response `200 OK`:** *(full recipe object)*
+| Field           | Type                  | Notes                                                                                   |
+|-----------------|-----------------------|-----------------------------------------------------------------------------------------|
+| `baseUpdatedAt` | `string` (RFC 3339)   | The recipe's `updatedAt` as the client last received it. If set and the recipe has been changed since, the update is rejected with `409 STALE_RECIPE` and nothing is written. Compared as a timestamp (any offset, microsecond precision), so the `updatedAt` from a response sent back unchanged always matches. If absent, the last write wins (older clients). Ignored by `POST /recipes` and `POST /recipes/:id/copy`. |
+
+**Response `200 OK`:** *(full recipe object, with the new `updatedAt`)*
 
 **Errors:**
+- `400 Bad Request` — `baseUpdatedAt` is not an RFC 3339 timestamp string (code `BAD_REQUEST`; `null` counts as absent).
 - `403 Forbidden` — user is viewer or has no access.
 - `404 Not Found` — recipe does not exist.
+- `409 Conflict` — code `STALE_RECIPE`: `baseUpdatedAt` differs from the recipe's current `updatedAt` (someone
+  saved in between). Checked after 403/404, under a row lock, so of two concurrent saves with the same base only
+  one succeeds. The client should reload the recipe and let the user redo or merge the change.
+- `422 Unprocessable` — validation failure (empty name, negative `nutrition` value, an image the caller may not
+  use — see `POST /recipes`, etc.).
 
 ---
 
@@ -557,17 +851,54 @@ Delete a recipe. Requires `owner` role.
 
 ### `POST /api/v1/recipes/:id/copy`
 
-Create a personal copy of a recipe. The authenticated user becomes the owner of the copy; `editors` and `viewers` are empty on the new copy. Requires at least `viewer` access on the source recipe.
+Create a personal copy of a recipe. The authenticated user becomes the owner of the copy; `editors` and `viewers` are empty on the new copy; ratings, personal notes (`/notes/me`) and category assignments are not copied. Requires at least `viewer` access on the source recipe.
 
-**Request:** *(empty body)*
+**Request:** one of
+- *(empty body, with or without `Content-Type`)* — copies the source 1:1 (incl. `nutrition`, images and each line's
+  `displayName`; free-text lines are not auto-linked) and appends ` (Copy)` to the name.
+- *(same shape as `POST /recipes`)* — creates the recipe from the body as is (name without suffix), e.g. the
+  source edited in the client before saving. Validation, field limits, `displayName` and auto-linking as for
+  `POST /recipes`; the body may
+  reuse the source recipe's images, any other foreign image is `422`.
 
 **Response `200 OK`:** *(full recipe object of the new copy)*
+
+**Errors:**
+- `400 Bad Request` — body is not valid JSON.
+- `403 Forbidden` — no read access to the source recipe (checked before the body).
+- `404 Not Found` — source recipe does not exist.
+- `422 Unprocessable` — body fails validation (missing or empty name, image the caller may not use, etc.).
 
 ---
 
 ## Recipe Sharing
 
-Managing who can view/edit a recipe. Only the `owner` may change permissions.
+Managing who can view/edit a recipe. A recipe is shared with users directly (`editors`, `viewers`) and with groups (`editorGroups`, `viewerGroups`, one role per group). A group share gives its role to every **current** person of the group, the group owner included: someone joining the group has access at once, someone leaving or removed from it loses it, unless they still have access directly or through another group. Where several paths meet, the highest role counts (owner > editor > viewer, exposed as `myRole`). Deleting a group drops only its shares.
+
+**Who may share (Foodly-FE #599).** Viewing cannot be protected (copies and screenshots always work), so sharing rights only decide **who maintains the recipe's share lists**; changing the recipe stays with owner and editors. The rights follow the caller's **effective** role (`myRole`, also when it comes through a group):
+
+- **Owner:** everything; only the owner deletes the recipe and transfers ownership ([`PUT /owner`](#put-apiv1recipesidowner)).
+- **Editor:** maintains the lists fully: adds and removes people and groups, changes their roles, appoints editors. The owner is in no list and cannot be affected.
+- **Viewer:** may only add **viewers**, as people or groups. With the replace semantics of the `PUT` lists: the new `viewers` must contain all current viewers (same for `viewers` in `PUT /groups`), `editors` (and `editors` in `PUT /groups`) must stay exactly as they are; putting a current editor into the viewers is a role change. Anything else is `403`, and nothing is changed. Sending the current lists back unchanged is allowed.
+
+There is no "only I may share" switch, and the recipe has no extra `canManageSharing` field: clients derive the allowed actions from `myRole` with the table below.
+
+| Endpoint | Owner | Editor | Viewer | No access |
+| --- | --- | --- | --- | --- |
+| `PUT /recipes/:id/editors` | ✓ | ✓ | only unchanged | `403` |
+| `PUT /recipes/:id/viewers` | ✓ | ✓ | only adding (superset, no editor) | `403` |
+| `PUT /recipes/:id/groups` | ✓ | ✓ | only adding viewer groups (`viewers` superset, `editors` unchanged) | `403` |
+| `DELETE /recipes/:id/members/me` | `409` | ✓ direct; `409` if only through a group | ✓ direct; `409` if only through a group | `404` |
+| `PUT /recipes/:id/owner` | ✓ | `403` | `403` | `403` |
+| `DELETE /recipes/:id` | ✓ | `403` | `403` | `403` |
+
+An unknown recipe is `404` on every endpoint.
+
+> **Superseded:** decision F3 a ("only the owner shares") no longer applies (Foodly-FE #599).
+
+Direct editors and viewers can remove **themselves** ([`DELETE /members/me`](#delete-apiv1recipesidmembersme)). The owner can hand the recipe to one of its editors ([`PUT /owner`](#put-apiv1recipesidowner)).
+
+The two user list endpoints (`PUT /editors`, `PUT /viewers`) replace **one** list and return **all** share lists, because the two lists exclude each other: a user put into one list is removed from the other. A user who switches roles keeps their access date (`added_at`, exposed as `myAccessSince`); a user who stays in a list keeps theirs; a newly added user gets the current time. Duplicate ids are collapsed. Sharing does **not** change the recipe's `updatedAt` (it does raise `syncVersion`).
 
 ### `PUT /api/v1/recipes/:id/editors`
 
@@ -580,21 +911,26 @@ Set the editor list for a recipe (replaces the current list).
 }
 ```
 
-**Response `200 OK`:**
+**Response `200 OK`:** *(all share lists after the change, each sorted by id)*
 ```json
 {
-  "editors": [2, 5]
+  "editors": [2, 5],
+  "viewers": [3],
+  "editorGroups": [4],
+  "viewerGroups": []
 }
 ```
 
 **Errors:**
-- `403 Forbidden` — user is not owner.
+- `403 Forbidden` — no access to the recipe, or a viewer changes more than adding viewers (see [Who may share](#recipe-sharing)).
+- `404 Not Found` — recipe does not exist.
+- `422 Unprocessable` — `userIds` contains the owner, an unknown user id, or more than **100** distinct ids.
 
 ---
 
 ### `PUT /api/v1/recipes/:id/viewers`
 
-Set the viewer list for a recipe (replaces the current list).
+Set the viewer list for a recipe (replaces the current list). Same rules, response and errors as `PUT /editors`.
 
 **Request:**
 ```json
@@ -606,18 +942,174 @@ Set the viewer list for a recipe (replaces the current list).
 **Response `200 OK`:**
 ```json
 {
-  "viewers": [3, 7]
+  "editors": [2],
+  "viewers": [3, 7],
+  "editorGroups": [4],
+  "viewerGroups": []
+}
+```
+
+---
+
+### `PUT /api/v1/recipes/:id/groups`
+
+Replace the group shares of a recipe (Foodly-FE #598). Both lists are required; a group appears in at most one of them. A group moved between the lists keeps its `added_at`; duplicate ids are collapsed. Same permissions as `PUT /editors`: owner and editors freely, a viewer only adds viewer groups. Allowed are groups the caller can see (owner or member of the group, as `GET /groups/:id`). A group already shared with the recipe is also accepted in its **current** role even if the caller cannot see it (e.g. after leaving it), so a list read back from the recipe can always be sent again; changing its role or adding it back after removal needs visibility. Does not change the recipe's `updatedAt`.
+
+**Request:**
+```json
+{
+  "editors": [4],
+  "viewers": [9]
+}
+```
+
+**Response `200 OK`:** all share lists, as for `PUT /editors`.
+```json
+{
+  "editors": [2],
+  "viewers": [3],
+  "editorGroups": [4],
+  "viewerGroups": [9]
 }
 ```
 
 **Errors:**
-- `403 Forbidden` — user is not owner.
+- `403 Forbidden` — no access to the recipe, or a viewer removes a group or changes a group's role.
+- `404 Not Found` — recipe does not exist.
+- `422 Unprocessable` — a field is missing, a group is in both lists, a list has more than **100** distinct ids, or a group does not exist or is not visible to the caller (and not already shared with the recipe in that role).
+
+---
+
+### `DELETE /api/v1/recipes/:id/members/me`
+
+A direct editor or viewer removes themselves from the recipe's share (they were not asked when it was shared). Access through a group is left by leaving the group ([`DELETE /groups/:id/members/me`](#delete-apiv1groupsidmembersme)); a user who still has access through a group after this call keeps it. Afterwards the recipe no longer shows up for them in `GET /recipes`, `POST /recipes/search` or `GET /recipes/:id` (`403`), exactly as if the owner had removed them. Their personal note, rating and comments on the recipe stay stored, as when the owner removes them: ratings and comments remain visible to the others, the note becomes visible to them again if the recipe is shared with them again. Does not change the recipe's `updatedAt`.
+
+**Response `204 No Content`**
+
+**Errors:**
+- `404 Not Found` — recipe does not exist, or the user has no access to it (also when calling it a second time). Unlike other recipe routes, a recipe that exists but is not shared with the user also answers `404`, not `403`.
+- `409 Conflict` — user is the owner (an owner can only delete the recipe), or the user is no direct editor/viewer and has access only through a group.
+
+---
+
+### `PUT /api/v1/recipes/:id/owner`
+
+The owner transfers the recipe to one of its **direct editors** (only users in `editors`; an editor only through a group cannot become owner). In one transaction:
+
+- `owner` becomes the target user, who is removed from `editors`.
+- The previous owner becomes an editor with a new access date (`added_at` = now, exposed to them as `myAccessSince`).
+
+Everything else stays as it is: the other editors and viewers (with their access dates), ratings, comments, personal notes, the main image and gallery images (including images uploaded by others; the new owner can save the recipe with them unchanged). Categories are per user: the previous owner keeps their category assignments, the new owner gets none. Does not change the recipe's `updatedAt`.
+
+For the new owner `myAccessSince` follows the owner rule (equals `createdAt`), so their former editor access date is not kept.
+
+**Request:**
+```json
+{
+  "userId": 2
+}
+```
+
+**Response `200 OK`:** the updated recipe, exactly as [`GET /recipes/:id`](#get-apiv1recipesid) returns it to the caller, who is now an editor.
+
+**Errors:**
+- `403 Forbidden` — user is not the owner (also for editors and viewers of the recipe).
+- `404 Not Found` — recipe does not exist.
+- `422 Unprocessable` — `userId` is the owner themselves, or not a direct editor of the recipe (a viewer, a user without access, or an unknown id).
+
+---
+
+## Public Recipe Links
+
+A recipe can get **public links** (Foodly-FE #515): anyone with the link reads the recipe without an account, read-only, always in its **current** state (no snapshot). The token (32 random bytes, base64url without padding, 43 characters) is stored in clear so an active link can be copied again; it only reads this one recipe and is secured by expiry and revocation.
+
+Owner and editors (effective role `myRole`, also through a group) list, create and revoke links; viewers and users without access get `403`, an unknown recipe `404`. Links belong to the **recipe**, not to the person who created them: a link stays valid when its creator loses access, until someone revokes it or it expires. Everyone allowed sees every active link with its creator and may revoke any of them. Deleting the recipe deletes its links.
+
+`PublicLink`:
+```json
+{
+  "id": 7,
+  "token": "q5Yv0cVbJ7m6mZ3xg9K0Q3n7bQ1tR8uW2yA4cE6gI8k",
+  "createdAt": "2026-12-16T10:00:00+00:00",
+  "createdBy": 2,
+  "expiresAt": "2026-12-23T10:00:00+00:00"
+}
+```
+`expiresAt` is `null` for a link that never expires; `createdBy` is `null` once the creator's account no longer exists.
+
+### `GET /api/v1/recipes/:id/public-links`
+
+The recipe's **active** links (not revoked, not expired), newest first.
+
+**Response `200 OK`:** `{ "data": PublicLink[], "cursor": null }`
+
+**Errors:** `403` (viewer or no access), `404` (recipe does not exist).
+
+### `POST /api/v1/recipes/:id/public-links`
+
+Creates a link. A recipe has at most **20** active links.
+
+**Request:** `{ "expiresAt": "2026-12-23T10:00:00Z" }`. `expiresAt` absent or `null` means the link never expires; otherwise it must be an RFC 3339 timestamp in the future.
+
+**Response `201 Created`:** the new `PublicLink`.
+
+**Errors:**
+- `400 Bad Request` — `expiresAt` is not an RFC 3339 timestamp string, or not in the future.
+- `403 Forbidden` — viewer or no access.
+- `404 Not Found` — recipe does not exist.
+- `409 Conflict` — the recipe already has 20 active links (revoked and expired ones do not count).
+
+### `DELETE /api/v1/recipes/:id/public-links/:linkId`
+
+Revokes a link (sets its `revoked_at`); from then on it answers `410`. Revoking a revoked or expired link again is `204` as well.
+
+**Response `204 No Content`.**
+
+**Errors:** `403` (viewer or no access), `404` (recipe does not exist, or no link with this id on this recipe).
+
+### `GET /api/v1/public/recipes/:token`
+
+**No authentication.** The recipe behind the link as `PublicRecipe`: the recipe content only.
+
+```json
+{
+  "name": "Ofengemüse",
+  "author": { "displayName": "Anna" },
+  "tags": ["vegan"],
+  "source": "https://example.com/ofengemuese",
+  "time": null,
+  "workMinutes": 15,
+  "overallMinutes": 45,
+  "sizeNumber": 2,
+  "sizeText": "Portionen",
+  "sizeNote": null,
+  "notes": ["Schmeckt auch kalt"],
+  "mainImage": { "id": 3, "hash": "ab12…", "name": null },
+  "images": [],
+  "sections": [ { "id": 1, "name": "Gemüse", "ingredients": [ … ], "steps": ["Schneiden", "Backen"] } ],
+  "nutrition": null,
+  "updatedAt": "2026-12-16T10:00:00+00:00"
+}
+```
+
+`notes` are the recipe's own notes (shown under the title, part of the content). **Not included:** the recipe id, owner and any other user id, editors, viewers, groups, ratings, comments, personal notes (`/notes/me`), `myRole`, `myAccessSince`.
+
+Every response of `/api/v1/public/*` (also errors and `429`) carries `X-Robots-Tag: noindex` and `Cache-Control: no-store`. Rate limited per client IP (same key as the auth limits, see `RATE_LIMIT_MODE`): a burst of 30 requests, then one per second (60 per minute sustained); beyond that `429`.
+
+**Errors:**
+- `404 Not Found` — unknown token (also after the recipe was deleted).
+- `410 Gone` — code `LINK_GONE`: the link was revoked or has expired.
+- `429 Too Many Requests` — rate limit.
+
+Images: the public view loads `mainImage`/`images` through [`GET /images/:hash`](#get-apiv1imageshash), which needs no authentication today. If images move behind Bearer auth or signed URLs (Foodly-FE #504), the public view needs an extra `GET /public/recipes/:token/images/:hash` (not built yet).
+
+Reachability: CORS allows `GET` from the configured `CORS_ALLOWED_ORIGINS` (the frontend that renders the public view), and Caddy proxies every path to the backend, so `/api/v1/public/*` needs no extra configuration.
 
 ---
 
 ## Ratings
 
-Ratings are embedded inside the recipe object on read. These endpoints manage the current user's own rating on a recipe.
+Ratings are embedded inside the recipe object on read (`rating[]` in preview and detail). These endpoints manage the current user's own rating on a recipe. Rating does not change the recipe's `updatedAt`.
 
 ### `PUT /api/v1/recipes/:id/ratings/me`
 
@@ -626,27 +1118,103 @@ Set or update the current user's rating for a recipe. Requires at least `viewer`
 **Request:**
 ```json
 {
-  "rating": 4
+  "rating": 4.25
 }
 ```
 
-> `rating` is an integer 1–5.
+> `rating` is a JSON number from 1 to 5 in steps of 0.25 (`1`, `1.25`, … `4.75`, `5`). Whole numbers such as `4` stay
+> valid. Anything else (e.g. `4.3`, `0.75`, `5.25`) or a non-number (e.g. the string `"4,25"`) is rejected.
 
 **Response `200 OK`:**
 ```json
 {
   "user": 1,
-  "rating": 4
+  "rating": 4.25
 }
 ```
+
+**Errors:**
+- `403 Forbidden` — user is not owner/editor/viewer.
+- `404 Not Found` — recipe does not exist.
+- `400 Bad Request` — body is not valid JSON (this includes a number literal beyond the `f64` range, e.g. `1e400`).
+- `422 Unprocessable` — `rating` outside 1–5, not a multiple of 0.25, or not a number.
 
 ---
 
 ### `DELETE /api/v1/recipes/:id/ratings/me`
 
-Remove the current user's rating from a recipe.
+Remove the current user's rating from a recipe. Requires at least `viewer` access.
 
-**Response `204 No Content`**
+**Response `204 No Content`** — also when the user had no rating.
+
+**Errors:**
+- `403 Forbidden` — user is not owner/editor/viewer.
+- `404 Not Found` — recipe does not exist.
+
+---
+
+## Recipe Notes
+
+A private note per user and recipe. Needs read access to the recipe (owner, editor or viewer): `404` when the recipe
+does not exist, `403` otherwise, as for `GET /recipes/:id`. Writing a note does not change the recipe's `updatedAt`.
+
+### `GET /api/v1/recipes/:id/notes/me`
+
+**Response `200 OK`:**
+```json
+{ "text": "Mehr Salz", "updatedAt": "2026-12-14T10:00:00+00:00" }
+```
+
+Without a note: `{ "text": "", "updatedAt": null }`.
+
+---
+
+### `PUT /api/v1/recipes/:id/notes/me`
+
+**Request:** `{ "text": "Mehr Salz" }`
+
+The text is trimmed, max. 5000 characters (`422`). An empty text deletes the note and answers
+`{ "text": "", "updatedAt": null }`.
+Tag tokens are stored in the tags' spelling, as for recipe texts (see *Tag tokens in texts* under
+`POST /recipes`).
+
+**Response `200 OK`:** same shape as `GET`.
+
+---
+
+## Recipe Comments
+
+Everyone with access to the recipe (owner, editors, viewers) reads and writes comments. The author and the recipe
+owner may delete a comment; comments cannot be edited. No access → `403`, unknown recipe → `404`.
+
+### `GET /api/v1/recipes/:id/comments?page=1&limit=20`
+
+Oldest first, paginated like the other lists.
+
+**Response `200 OK`:**
+```json
+{
+  "data": [
+    { "id": 12, "user": 3, "text": "Sehr lecker!", "createdAt": "2026-12-14T10:00:00+00:00" }
+  ],
+  "cursor": null
+}
+```
+
+---
+
+### `POST /api/v1/recipes/:id/comments`
+
+**Request:** `{ "text": "Sehr lecker!" }` — trimmed, 1–2000 characters (`422`).
+
+**Response `201 Created`:** the comment (shape as above).
+
+---
+
+### `DELETE /api/v1/recipes/:id/comments/:commentId`
+
+**Response `204 No Content`.** `403` unless the caller is the author or the recipe owner; `404` when the comment does
+not belong to this recipe.
 
 ---
 
@@ -703,6 +1271,9 @@ Create a new category.
 ```
 
 **Response `200 OK`:** *(full category object; `recipes` starts as `[]`, `order` is auto-assigned)*
+
+`name` and `color` must be non-empty; `name`, `color`, `colorLight` and `colorDark` at most 200
+characters (`422` otherwise, also for `PUT`).
 
 ---
 
@@ -789,11 +1360,17 @@ Reorder all categories at once. Expects the full list of category IDs in the des
 
 ## Groups
 
-Groups are user-curated sets of users, used for quick bulk-assignment when sharing recipes. A group has a single `owner` (its creator).
+Groups are user-curated lists of users that recipes can be shared with ([`PUT /recipes/:id/groups`](#put-apiv1recipesidgroups), Foodly-FE #598). A group has a single `owner` (its creator); `members` never contains the owner. A recipe shared with a group is shared, in the group's role, with every **current** person of the group, the owner included; someone added to the group later sees it at once. The "recipes of a group" are the recipes shared with the group (`filters.group` in [`POST /recipes/search`](#post-apiv1recipessearch)).
+
+> **Superseded:** decision F1 a (13.12.: a group grants no access by itself, sharing via a group adds its people one by one, "recipes of the group" = shared with every person of the group) no longer applies. Existing individual shares stay individual shares.
+
+Owner and members see a group; only the owner changes or deletes it (`403` for members). A member can only leave it ([`DELETE /groups/:id/members/me`](#delete-apiv1groupsidmembersme)). Anyone else gets `404`.
+
+**Leaving a group** (or being removed from it) ends the access its recipe shares gave; access the user has directly or through another group stays.
 
 ### `GET /api/v1/groups`
 
-List all groups where the authenticated user is `owner` or `member`.
+List all groups where the authenticated user is `owner` or `member`, sorted by name (case-insensitive). Not paginated.
 
 **Response `200 OK`:**
 ```json
@@ -811,6 +1388,15 @@ List all groups where the authenticated user is `owner` or `member`.
 
 ---
 
+### `GET /api/v1/groups/:id`
+
+A single group (full group object as above).
+
+**Errors:**
+- `404 Not Found` — group does not exist or the user is neither owner nor member.
+
+---
+
 ### `POST /api/v1/groups`
 
 Create a new group. The authenticated user becomes the `owner`.
@@ -823,13 +1409,18 @@ Create a new group. The authenticated user becomes the `owner`.
 }
 ```
 
+`name` is trimmed and must be 1–60 characters. `members` (optional, default `[]`) must not contain the owner, only known user ids, at most **50** distinct ids; duplicates are collapsed.
+
 **Response `201 Created`:** *(full group object)*
+
+**Errors:**
+- `422 Unprocessable` — invalid `name` or `members` (see above).
 
 ---
 
 ### `PUT /api/v1/groups/:id`
 
-Update a group (name and/or members). Requires `owner` role.
+Update a group. Both fields are optional; an absent field stays unchanged, `members` replaces the whole list. Same validation as `POST`. Requires `owner` role.
 
 **Request:**
 ```json
@@ -842,18 +1433,337 @@ Update a group (name and/or members). Requires `owner` role.
 **Response `200 OK`:** *(full group object)*
 
 **Errors:**
-- `403 Forbidden` — user is not group owner.
+- `403 Forbidden` — user is a member, not the owner.
+- `404 Not Found` — group does not exist or the user is neither owner nor member.
+- `422 Unprocessable` — invalid `name` or `members`.
 
 ---
 
 ### `DELETE /api/v1/groups/:id`
 
-Delete a group. Does **not** affect recipe access — users already added to recipes via this group keep their permissions.
+Delete a group. Its recipe shares are removed with it, so its people lose the access they had only through this group; direct shares and other groups' shares stay.
 
 **Response `204 No Content`**
 
 **Errors:**
-- `403 Forbidden` — user is not group owner.
+- `403 Forbidden` — user is a member, not the owner.
+- `404 Not Found` — group does not exist or the user is neither owner nor member.
+
+---
+
+### `DELETE /api/v1/groups/:id/members/me`
+
+A member leaves the group (they were not asked when added). Afterwards the group is gone from their `GET /groups`, and `GET /groups/:id` and `filters.group` return `404` for them. They lose the access the group's recipe shares gave them (see above).
+
+**Response `204 No Content`**
+
+**Errors:**
+- `404 Not Found` — group does not exist or the user is not a member (also when calling it a second time).
+- `409 Conflict` — user is the owner (an owner can only delete the group).
+
+---
+
+## Meal Plan
+
+The planner (Foodly-FE #658): entries per **local calendar day** (`date` as `YYYY-MM-DD`, no time zone, years 1–9999,
+otherwise `422`) and meal
+(`breakfast`, `lunch`, `dinner`). Each entry is a recipe or a free text. Every user has a personal plan, every group
+has one plan.
+
+| Plan     | Who reads and writes it                  | Recipes that may be planned                                    |
+|----------|------------------------------------------|----------------------------------------------------------------|
+| Personal | only the user                            | recipes the user can see                                       |
+| Group    | every person of the group (owner, members) | recipes **every current person** of the group can see (`recipe_access`) |
+
+Anyone else gets `404` for the plan's entries and group id. Planning never shares a recipe. Whoever loses access to a
+planned recipe later keeps the entry, but reads it as `recipe: { id, name: null, mainImage: null }` („Kein Zugriff“).
+Entries of a group go with the group, entries of a recipe go with the recipe, personal entries go with their user.
+
+**Entry** (`MealPlanEntry`):
+```json
+{
+  "id": 12,
+  "groupId": 4,
+  "date": "2026-12-21",
+  "meal": "dinner",
+  "position": 0,
+  "servings": 2.5,
+  "text": null,
+  "createdBy": 2,
+  "recipe": { "id": 7, "name": "Linsensuppe", "mainImage": { "id": 3, "hash": "ab12…", "name": null } }
+}
+```
+`groupId: null` = personal plan. A free-text entry has `text` and `recipe: null`; a recipe entry `recipe` and
+`text: null`. `servings` (recipe entries only, optional) follows the rules of `sizeNumber`: up to two decimals,
+rounded half away from zero, between 0.01 and 9999.99, whole values as JSON integers. `position` orders the entries
+of one plan, day and meal; new and moved entries go to the end, ties (two people adding at the same moment) fall back
+to the id. `createdBy` becomes `null` when that user is deleted.
+
+### `GET /api/v1/meal-plan?from=2026-12-21&to=2026-12-27[&groupId=4 | &personal=true]`
+
+All entries from `from` to `to` (both included) of the personal plan and the plans of all the caller's groups,
+or only one group's plan (`groupId`) or only the personal plan (`personal=true`). Sorted by `date`, `meal` (breakfast,
+lunch, dinner), `position`. Not paginated.
+
+**Response `200 OK`:** `{ "data": [MealPlanEntry, …] }`
+
+**Errors:** `422` — more than 62 days, `to` before `from`, or `groupId` together with `personal=true`; `400` — a date
+that is not `YYYY-MM-DD`; `404` — `groupId` of a group the caller is not in.
+
+### `POST /api/v1/meal-plan/entries`
+
+```json
+{ "groupId": 4, "date": "2026-12-21", "meal": "dinner", "recipeId": 7, "servings": 2.5 }
+```
+Exactly one of `recipeId` and `text` (trimmed, 1–120 characters). `groupId` omitted or `null` = personal plan.
+Appended at the end of the meal.
+
+**Response `201 Created`:** the `MealPlanEntry`.
+
+**Errors:**
+- `422` — both or neither of `recipeId`/`text`, a text outside 1–120 characters, `servings` on a free-text entry or
+  outside the limits, an unknown `meal`.
+- `422` with `code: "RECIPE_NOT_VISIBLE"` — personal plan: the caller cannot see the recipe (or it does not exist).
+- `422` with `code: "RECIPE_NOT_VISIBLE_TO_GROUP"` — group plan: not every current person of the group can see it.
+- `404` — a group the caller is not in.
+
+### `PATCH /api/v1/meal-plan/entries/:id`
+
+```json
+{ "date": "2026-12-22", "meal": "lunch", "servings": null, "text": "Reste" }
+```
+Every field optional; `servings: null` clears. A changed `date` or `meal` moves the entry to the end of the target
+meal; otherwise it keeps its place. `text` only for free-text entries, `servings` only for recipe entries (`422`).
+Plan, recipe and kind cannot change: `groupId`, `personal` or `recipeId` in the body is `422` (delete the entry and
+create a new one).
+
+**Response `200 OK`:** the `MealPlanEntry`. **Errors:** `422` as above; `404` — not an entry of the caller's plans.
+
+### `DELETE /api/v1/meal-plan/entries/:id`
+
+**Response `204 No Content`.** `404` — not an entry of the caller's plans.
+
+### `POST /api/v1/meal-plan/copy`
+
+```json
+{ "groupId": 4, "from": "2026-12-21", "to": "2026-12-27", "targetFrom": "2026-12-28" }
+```
+Copies the entries from `from` to `to` (both included, at most 31 days) of **one** plan (`groupId` or personal) so
+that `from` lands on `targetFrom`, keeping meal, order, text and servings. The copies are appended after entries
+already in the target days; the original stays as it is. Recipe entries that may no longer be planned in that plan
+(see the table above) are skipped. `createdBy` of the copies is the caller.
+
+**Response `200 OK`:** `{ "data": [new MealPlanEntry, …], "skipped": 1 }`
+
+**Errors:** `422` — more than 31 days or `to` before `from`; `404` — a group the caller is not in.
+
+---
+
+## Shopping Lists
+
+Shopping lists (Foodly-FE #659), personal or for a group. Items usually come from planned recipes; the FE sends the
+amounts already scaled to the planned servings (recipe amount × entry `servings` ÷ recipe size, the same logic as in
+the detail and cook mode). Checking off is shared between everyone on the list: the FE polls `GET /shopping-lists/:id`
+about every 5 s with `If-None-Match` (a WebSocket may follow later) and checks off offline through its queue.
+
+| List     | Who reads and writes it                    |
+|----------|--------------------------------------------|
+| Personal | only the user                              |
+| Group    | every person of the group (owner, members) |
+
+Everyone else gets `404` for the list, its items and the group id. A list goes with its group (or, personal, its
+user); a deleted recipe only removes its entries in `sources`, the item stays.
+
+**List** (`ShoppingList`, the answer of `GET /shopping-lists/:id` and of every write on a list, with its `ETag`):
+```json
+{
+  "id": 3, "groupId": 4, "name": "Wocheneinkauf", "version": 17, "createdBy": 2,
+  "updatedAt": "2026-12-16T18:00:00+00:00",
+  "items": [
+    {
+      "id": 41, "position": 0, "name": "Butter", "ingredientId": 12, "category": "milchprodukte_eier",
+      "amount": 500, "unit": "g", "note": null,
+      "checked": true, "checkedBy": 5, "checkedAt": "2026-12-16T18:00:00+00:00",
+      "createdBy": 2, "createdAt": "2026-12-16T17:00:00+00:00",
+      "sources": [
+        { "recipeId": 7, "recipeName": "Kuchen", "mealPlanEntryId": 12 },
+        { "recipeId": 9, "recipeName": null, "mealPlanEntryId": null }
+      ]
+    }
+  ]
+}
+```
+Items are ordered by `position`, then `id`. `category` is the catalog ingredient's category, `sonstiges` without one.
+`amount` has up to three decimals (whole values as JSON integers). `sources` are the recipes (and plan entries) an
+item was added for ("für A, B"; "Erstellt aus n Rezepten" = distinct `recipeId`s); `recipeName` is `null` without
+access to the recipe. `version` grows with every change of the list, its items or their sources, including cascades
+(a deleted recipe or ingredient, a renamed recipe); it can grow by more than one per request.
+
+### `GET /api/v1/shopping-lists`
+
+The caller's personal lists and the lists of all their groups, sorted by name (case-insensitive). Not paginated.
+
+**Response `200 OK`:**
+```json
+{ "data": [ { "id": 3, "groupId": 4, "name": "Wocheneinkauf", "openCount": 5, "totalCount": 12, "version": 17,
+              "updatedAt": "2026-12-16T18:00:00+00:00" } ] }
+```
+
+### `POST /api/v1/shopping-lists`
+
+`{ "name": "Wocheneinkauf", "groupId": 4 }` — `groupId` omitted or `null` = personal. `name` trimmed, 1–60
+characters (`422`). **Response `201 Created`:** the list. `404` — a group the caller is not in.
+
+### `GET /api/v1/shopping-lists/:id`
+
+**Response `200 OK`:** the list, with `ETag: "<version>"` and `Cache-Control: private, no-cache`. With a matching
+`If-None-Match`: **`304 Not Modified`** with the same `ETag` and no body, without building the list (the cheap path for
+polling). CORS allows `If-None-Match` and exposes `ETag` (#624). A reader's access to a source recipe does not move
+`version`; the name appears or disappears with the next change.
+
+### `PUT /api/v1/shopping-lists/:id`
+
+`{ "name": "…" }` (1–60 characters). **Response `200 OK`:** the list.
+
+### `DELETE /api/v1/shopping-lists/:id`
+
+**Response `204 No Content`**, with all items.
+
+### `POST /api/v1/shopping-lists/:id/items`
+
+```json
+{ "items": [ { "name": "Butter", "ingredientId": 12, "amount": 200, "unit": "g", "note": null,
+               "recipeId": 7, "mealPlanEntryId": 12 } ] }
+```
+Adds 1–200 items in order (a list holds at most 500). `name` 1–200 characters; `amount` > 0 and below 10⁹ (three
+decimals); `unit` (≤ 40) and `note` (≤ 500) trimmed, blank = `null`. `recipeId` must be a recipe the caller can see;
+`mealPlanEntryId` (needs `recipeId`) an entry of the caller's plans for that recipe. **Merging on the server:**
+
+- An **open** item with the same `ingredientId` and the same unit (case-insensitive; both without unit counts as the
+  same) is summed up, if both have an amount or both have none, and gets the new source.
+- Units of the same dimension are converted: mass (`g`, `kg`) and volume (`ml`, `l`); the sum is in the base unit
+  (`200 g` + `0.3 kg` = `500 g`, `0.5 l` + `250 ml` = `750 ml`).
+- Everything else becomes its own line: other units, pieces against grams, free text (no `ingredientId`), an amount
+  against none, or a checked existing item.
+- A sum that would exceed the amount limit stays a separate line.
+- Items of the same batch merge with each other too. Each write locks the list, so two people adding the same
+  ingredient at once still get one line.
+
+**Response `200 OK`:** the list. **Errors:** `422` for any invalid item (nothing of the batch is kept).
+
+### `PATCH /api/v1/shopping-lists/:id/items/:itemId`
+
+`{ "checked": true, "name": "…", "amount": 2, "unit": "kg", "note": "…", "position": 0 }`, every field optional;
+`null` clears `amount`, `unit` and `note`. `checked` **sets** the value, it does not toggle: repeating a request (the
+offline queue) changes nothing, not even the version. `checked: true` sets `checkedBy`/`checkedAt` (kept when it was
+checked already), `false` clears them. `position` moves the item to that index (0 = first, past the end = last) and
+numbers the list again. **Response `200 OK`:** the list. `404` — not an item of this list.
+
+### `DELETE /api/v1/shopping-lists/:id/items/:itemId`
+
+**Response `204 No Content`.**
+
+### `POST /api/v1/shopping-lists/:id/clear-checked`
+
+Deletes the checked items. **Response `200 OK`:** the list.
+
+---
+
+## Admin
+
+Admin API for the owners (Foodly-FE #602): see and fix users, groups and invite codes without database access.
+
+**Who is admin:** every user whose **current** email is in `ADMIN_EMAILS` (comma-separated, case-insensitive,
+default empty = nobody). The list is read at startup; the check runs on every request against the stored email
+(no JWT claim), so removing an address takes effect after a restart and changing a user's email moves the role at
+once. There is no endpoint to grant the role. `GET /users/me` reports it as `isAdmin`.
+
+Admin addresses are **reserved**: emails are not verified, so whoever holds a listed address is admin. Nobody can
+register with one or change their own email to one (`403 EMAIL_RESERVED`, case-insensitive); only an admin can give
+an account such an address (`PATCH /admin/users/:id`), or it is set in the database. To make an existing account an
+admin, add its current email to `ADMIN_EMAILS` and restart. For a fresh install: register first, then add the
+address.
+
+All routes are under `/api/v1/admin` and need authentication; every other user gets `403` with code `ADMIN_ONLY`.
+Lists use the usual paging (`page`, `limit`, `cursor`) and take `q`, a case-insensitive substring (`%` and `_` are
+literal). Not included: deleting users for good, managing recipes or their ownership.
+
+### Users
+
+`AdminUser`:
+```json
+{
+  "id": 2,
+  "name": "Anna",
+  "email": "anna@example.com",
+  "createdAt": "2026-12-01T10:00:00+00:00",
+  "disabledAt": null,
+  "recipeCount": 12,
+  "groupCount": 1,
+  "isAdmin": false
+}
+```
+`recipeCount` counts the recipes the user owns, `groupCount` the groups they own or belong to.
+
+- **`GET /admin/users?q=&page=&limit=`** — users by id; `q` matches name or email. Response `{ data: AdminUser[], cursor }`.
+- **`PATCH /admin/users/:id`** with `{ "name"?, "email"? }` — same validation as `PATCH /users/me` (`422`), but no
+  password, admin addresses allowed, and the user's sessions stay (use `reset-password` to end them). Email used by
+  someone else: `409`. Response: `AdminUser`.
+- **`POST /admin/users/:id/reset-password`** — sets a random 20-character password and ends all sessions of the
+  user (every refresh token revoked). Response `{ "temporaryPassword": "…" }`; it is shown only here.
+- **`POST /admin/users/:id/disable`** — sets `disabledAt` (a second call keeps the first date) and ends all sessions.
+  From then on login answers `401 ACCOUNT_DISABLED` (only after a correct password), refresh fails (`401`) and running
+  access tokens are rejected on every authenticated route (`401 ACCOUNT_DISABLED`). The user's data stays. An admin
+  cannot disable themselves (`422`). Response: `AdminUser`.
+- **`POST /admin/users/:id/enable`** — clears `disabledAt`; the user can log in again. Response: `AdminUser`.
+
+Unknown user id: `404`.
+
+### Groups
+
+`AdminGroup`: `{ "id": 4, "name": "WG", "ownerId": 2, "memberIds": [3, 5], "recipeCount": 7 }` (`memberIds` without
+the owner, `recipeCount` = recipes shared with the group).
+
+- **`GET /admin/groups?q=&page=&limit=`** — groups by name (case-insensitive) and id; `q` matches the name.
+- **`PUT /admin/groups/:id`** with `{ "name" }` — renames; same rules as `PUT /groups/:id` (1–60 characters, `422`).
+- **`PUT /admin/groups/:id/members`** with `{ "userIds" }` — replaces the members with the rules of `PUT /groups/:id`
+  (at most 50, known users, not the owner; otherwise `422`). The owner stays owner.
+- **`PUT /admin/groups/:id/owner`** with `{ "userId" }` — makes a member the owner; the previous owner becomes a
+  member whose access dates through the group's recipe shares stay as they were. Not a member (or already the
+  owner): `422`.
+- **`DELETE /admin/groups/:id`** — deletes the group; its recipe shares go with it. `204`.
+
+Each change returns the `AdminGroup`; unknown group id: `404`.
+
+### Invites
+
+`AdminInvite`: `{ "code": "K7M2QX9PLA", "note": "Familie", "createdAt": "…", "usedBy": 5, "usedAt": "…" }` (`usedBy`,
+`usedAt` are `null` while unused; `usedBy` is also `null` after that user was deleted).
+
+- **`GET /admin/invites`** — all codes, oldest first. Response `{ data: AdminInvite[] }`.
+- **`POST /admin/invites`** with `{ "count": 1–20, "note"? }` — creates codes with the same function as
+  `invite create`. `count` outside 1–20 or a note over 200 characters: `422`. Response `201 { data: AdminInvite[] }`.
+- **`DELETE /admin/invites/:code`** — deletes an **unused** code (any case). Used: `409`, unknown: `404`.
+
+### Ingredient analysis
+
+Aggregates for curating the ingredient catalog (Foodly-FE #703, part of #529), over all recipes of all users. Only
+counts and texts leave the server: no recipe ids, titles, users or amounts. Not paginated (bounded by the distinct
+free texts or catalog entries).
+
+- **`GET /admin/ingredient-texts`** — free-text ingredient lines (`ingredient_id` null, text not blank) grouped by
+  `key`. Response `{ data: AdminIngredientText[] }`, sorted by `lines` desc, then `key`:
+  ```json
+  { "key": "zauber pulver", "text": "zauber pulver", "lines": 4, "recipes": 3,
+    "units": [ { "unit": "el", "lines": 2 }, { "unit": "tl", "lines": 1 }, { "unit": null, "lines": 1 } ] }
+  ```
+  `key` = `lower(regexp_replace(btrim(text), '\s+', ' ', 'g'))`, computed in SQL only: the FE passes it on unchanged
+  into the catalog change list and the migrations match lines with the same expression. `text` is the most frequent
+  spelling (trimmed, spaces collapsed; ties by byte order, uppercase first), `recipes` the distinct recipes among the lines, `units`
+  the three most used units by lines (`lower(btrim(unit))` without one trailing `.`, blank = `null`; ties by unit,
+  `null` last).
+- **`GET /admin/ingredient-usage`** — lines and distinct recipes per linked catalog entry, only entries in use, sorted
+  by `ingredientId`. Response `{ data: [ { "ingredientId": 12, "lines": 40, "recipes": 31 } ] }`.
 
 ---
 
@@ -863,35 +1773,64 @@ Global, read-only catalogs. The frontend loads these once at startup (`CatalogPr
 
 ### `GET /api/v1/tags`
 
-List all tags.
+Without `q`: the **curated** tags (those with an icon) and the tags on recipes the user can see as owner, editor or
+viewer; tags only on other people's private recipes are not listed, so the list stays small. Unused tags without an
+icon drop out.
+
+With `q` (Foodly-FE #694, option A): a **search over all tags of all users**, visible or not, for the tag picker.
+`q` is normalized like a tag (trimmed, whitespace collapsed, one leading `#` removed) and matched case-insensitively
+against the normalized tag name: names that start with `q` come first, then names that contain it; within each, by
+`recipeCount` desc, then `id`. `limit` (default 10, 1–50, otherwise `422`) caps the results; `sort` is ignored. An
+empty `q` is the plain list. `limit` only applies to the search and `sort` only to the plain list (an invalid `sort`
+is `422` there). Unused tags without an icon are not found.
+
+**Query:** `q`, `limit` (see above); `sort` — `name` (default, by `id`) or `usage` (`ownCount` desc, then
+`recipeCount` desc, then `id`).
 
 **Response `200 OK`:**
 ```json
 {
   "data": [
-    { "id": "Hauptgericht", "svg": null },
-    { "id": "Vegan", "svg": "vegan" }
+    { "id": "Hauptgericht", "svg": null, "recipeCount": 12, "ownCount": 5 },
+    { "id": "Vegan", "svg": "vegan", "recipeCount": 0, "ownCount": 0 }
   ]
 }
 ```
 
-> `tag.id` **is** the display name (e.g. `"Hauptgericht"`). `svg` is a hash/filename of an optional icon SVG, or `null`.
+> `tag.id` **is** the display name (e.g. `"Hauptgericht"`), unique case-insensitively. `svg` is a hash/filename of an
+> optional icon SVG, or `null`. The numbers are global, like hashtags (Foodly-FE #694), in the list and the search:
+> `recipeCount` counts **all** recipes with this tag, whether or not the user can see them; `ownCount` the user's own
+> among them. Only names and numbers are shown, never which recipes or whose. Tags are created by recipe saves (see
+> [`POST /api/v1/recipes`](#post-apiv1recipes)) in the canonical spelling (#714); another spelling of an existing tag
+> (`"vegan"`, `" Vegan "`, `"#VEGAN"`) maps to it there, the existing spelling wins and no second tag is created.
 
 ---
 
 ### `GET /api/v1/ingredients`
 
-List the full ingredient catalog. Users cannot add to this — it's curated server-side.
+List the full ingredient catalog (unpaginated, a few hundred entries). Users cannot add to it, and there are no write
+endpoints: the catalog is maintained through migrations. Field reference: [Ingredient (Catalog)](03_Data_Models.md#ingredient-catalog).
 
 **Response `200 OK`:**
 ```json
 {
   "data": [
-    { "id": 1, "name": "Spaghetti" },
-    { "id": 2, "name": "Hackfleisch (Rind)" }
+    { "id": 12, "name": "Zwiebel", "plural": "Zwiebeln", "weightPlural": true, "category": "gemuese",
+      "aliases": ["Gemüsezwiebel"], "densityGPerMl": null, "pieceWeightG": 80,
+      "unitWeights": [{ "unit": "stück", "grams": 80 }],
+      "nutritionPer100g": { "kcal": 40, "fat": 0.1, "saturatedFat": 0.0, "carbs": 9.3, "sugar": 4.2, "protein": 1.1, "fiber": 1.7, "salt": 0.01 },
+      "nutritionSource": "USDA FDC 170000" },
+    { "id": 13, "name": "Salz", "plural": null, "weightPlural": null, "category": "gewuerze",
+      "aliases": [], "densityGPerMl": null, "pieceWeightG": null, "unitWeights": [],
+      "nutritionPer100g": null, "nutritionSource": null }
   ]
 }
 ```
+
+`null` always means "unknown", never 0. `nutritionPer100g` is `null` when every value is unknown; otherwise single
+unknown values are `null`. Entries are ordered by `id`, aliases in insertion order, unit weights by `unit`.
+
+**Caching:** `ETag` and `304 Not Modified` as described under *Conditional GET (ETag)*.
 
 ---
 
@@ -901,11 +1840,17 @@ Images are stored on the server's disk, addressed by content hash. The database 
 
 ### `POST /api/v1/images`
 
-Upload an image. **Requires authentication** (`Authorization: Bearer <token>`). The uploader is recorded as `owner_id`. Body is the raw image binary (`Content-Type: image/jpeg`, `image/png`, or `image/webp`) — not multipart. The format is detected from magic bytes, not the request header. Max body size: 8 MiB.
+Upload an image. **Requires authentication** (`Authorization: Bearer <token>`). The uploader is recorded as `owner_id`. Body is the raw image binary (`Content-Type: image/jpeg`, `image/png`, or `image/webp`) — not multipart. The format is detected from magic bytes, not the request header; SVG, HTML and anything else is `422`. Max body size: 8 MiB.
+
+Images live only while a recipe (main or gallery image) or a profile picture references them. An unreferenced
+image is deleted by the server's hourly cleanup once `IMAGE_ORPHAN_GRACE_HOURS` (default 24) have passed since
+its last upload and since a recipe or profile picture last dropped it. Re-uploading the bytes restarts the
+clock, so a client holding an image id longer than that (e.g. an old offline save) should re-upload before
+saving; a recipe save with a deleted image id gets `422`. Details: `04_Database_Layout.md`, `images`.
 
 **Response `201 Created`** for a new image, **`200 OK`** when re-uploading identical
 bytes (the content hash already exists, so the existing row is returned — the upload
-is idempotent):
+is idempotent; the owner stays, but the caller is recorded as an uploader and may use the image in recipes):
 ```json
 {
   "id": 7,
@@ -916,7 +1861,10 @@ is idempotent):
 
 **Errors:**
 - `401 Unauthorized` — missing or invalid access token.
+- `413 QUOTA_EXCEEDED` — the new bytes would take the caller's images (owned, incl. profile picture) over the
+  storage quota (`UPLOAD_QUOTA_MB`, default 200). Re-uploading known bytes takes no space and is always accepted.
 - `422 Unprocessable Entity` — empty body, or unsupported format (only JPEG, PNG, WEBP).
+- `429 TOO_MANY_REQUESTS` — more than 10 uploads in a burst / 1 per minute sustained per client IP.
 
 ---
 
@@ -931,6 +1879,8 @@ Retrieve an image by its content hash. **Public** — no authentication required
 Content-Type: image/jpeg
 ETag: "a3f8c2d1e5..."
 Cache-Control: public, max-age=31536000, immutable
+X-Content-Type-Options: nosniff
+Content-Security-Policy: sandbox; default-src 'none'
 ```
 
 > Because images are content-addressed (hash = filename), they are immutable — aggressive caching is safe.
@@ -947,7 +1897,7 @@ Delete an image by its content hash from both the database and the server's disk
 
 **Requires authentication** and the caller must be the uploader (owner). Non-owners receive `404` — the existence of someone else's image is never revealed (`404` rather than `403` is intentional).
 
-If the image is still referenced (a user's profile picture, a recipe main image, or a recipe gallery image), the image is kept: the row (including `owner_id`), the file, and the references stay untouched, so the owner can retry the delete once the last reference is gone.
+If the image is still referenced (a user's profile picture, a recipe main image, or a recipe gallery image), the image is kept: the row (including `owner_id`), the file, and the references stay untouched. Once the last reference is gone, the orphan cleanup deletes it after the grace period (see `POST /api/v1/images`); the owner may also retry the delete.
 
 **Response `204 No Content`**
 
@@ -967,22 +1917,57 @@ Retrieve a tag's SVG icon by tag ID. Returns the raw SVG. Only available for tag
 ```
 Content-Type: image/svg+xml
 Cache-Control: public, max-age=86400
+X-Content-Type-Options: nosniff
+Content-Security-Policy: sandbox; default-src 'none'
 ```
 
 **Errors:**
 - `404 Not Found` — tag has no icon.
 
+> Icons are global, so there is no upload endpoint: the operator sets them with the `tag-icon` CLI (see README).
+> `PUT /tags/:id/icon` answers `405` (`401` without a token).
+
 ---
 
-### `PUT /api/v1/tags/:id/icon`
+## URL Import
 
-Upload a new SVG icon for a tag. The body must be a valid SVG file.
+The server only **fetches** foreign content; the client parses the page itself (`schema.org/Recipe`). Both endpoints
+require authentication and are rate limited per user (10 per minute, burst 10; `429 TOO_MANY_REQUESTS` in the
+standard envelope; off when `RATE_LIMIT_MODE=disabled`).
 
-**Response `204 No Content`**
+Fetch rules (both endpoints): only `http`/`https`. Private, loopback, link-local, carrier-grade-NAT, multicast and
+other non-public addresses are refused — checked for the first URL and **after every redirect**, after DNS
+resolution, and again by the HTTP client's own resolver (so a name that resolves differently on the second lookup
+cannot reach an internal address). Max. 5 redirects, 10 s for the whole download, no system proxy.
+`IMPORT_ALLOW_PRIVATE_IPS` exempts single addresses (tests only; empty by default).
 
-**Errors:**
-- `422 Unprocessable Entity` — empty body or invalid SVG format.
-- `404 Not Found` — tag does not exist.
+Errors (standard envelope):
+
+| Status | `code`                | When                                                               |
+|--------|-----------------------|--------------------------------------------------------------------|
+| `422`  | `IMPORT_URL_INVALID`  | Not an absolute `http(s)` URL (also as a redirect target)          |
+| `422`  | `IMPORT_BLOCKED`      | The address (or a redirect target) is not public                   |
+| `422`  | `IMPORT_WRONG_TYPE`   | Page: not `text/html`. Image: `Content-Type` clearly not an image  |
+| `502`  | `IMPORT_FETCH_FAILED` | No answer, non-2xx status, too many redirects or timeout           |
+| `413`  | `IMPORT_TOO_LARGE`    | Page over 5 MiB, image over 8 MiB                                  |
+
+### `POST /api/v1/import/page`
+
+**Request:** `{ "url": "https://example.com/rezept" }`
+
+**Response `200 OK`:** `{ "url": "https://example.com/rezept/", "html": "<!doctype html>…" }` — `url` is the address
+after redirects. The body is decoded as UTF-8 unless the `Content-Type` (or, without a charset there, a
+`<meta charset>` in the first 2 KiB) names a Latin-1 / windows-1252 charset.
+
+---
+
+### `POST /api/v1/import/image`
+
+**Request:** `{ "url": "https://example.com/bild.jpg" }`
+
+Downloads the image under the rules above and stores it exactly like `POST /images` (owner = caller; only JPEG, PNG,
+WEBP by magic bytes, otherwise `422 UNPROCESSABLE`). **Response** `201 Created` / `200 OK` with `{ "id", "hash",
+"name" }`, as for `POST /images`.
 
 ---
 
@@ -1051,7 +2036,7 @@ server → client (event):    { type: string, payload?: unknown }   // no id
 | `recipes.list`     | request      | List accessible recipes (preview data)                                              |
 | `recipes.get`      | request      | Get full recipe by ID                                                               |
 | `categories.list`  | request      | List user's categories                                                              |
-| `tags.list`        | request      | List all tags                                                                       |
+| `tags.list`        | request      | List tags                                                                           |
 | `ingredients.list` | request      | List ingredient catalog                                                             |
 | `users.list`       | request      | List all users (for catalog/invite dropdown, deprecated in favor of `users.search`) |
 | `users.search`     | request      | Search users by name for invite dropdowns                                           |
@@ -1071,13 +2056,19 @@ server → client (event):    { type: string, payload?: unknown }   // no id
 | `PASSWORD_PEPPER`       | *(auto-generated)*           | Argon2id pepper. Generated on first boot if not set.                        |
 | `JWT_EXPIRY_MINUTES`    | `15`                        | Access-token lifetime in minutes. Refresh tokens rotate on use.             |
 | `REFRESH_TOKEN_EXPIRY_DAYS` | `30`                    | Refresh-token lifetime in days.                                            |
+| `REGISTRATION_MODE`     | `invite`                    | `invite` \| `open` \| `closed` — see `POST /auth/register`. Unknown value aborts startup. |
+| `ADMIN_EMAILS`          | *(empty = no admin)*        | Comma-separated admin emails, case-insensitive — see [Admin](#admin). Read at startup. |
 | `RATE_LIMIT_MODE`       | `direct`                    | `direct` \| `proxy` \| `disabled` — see below.                              |
 | `RATE_LIMIT_PER_SECOND` | `12`                        | Replenish interval in seconds per rate-limit slot (u32).                     |
 | `RATE_LIMIT_BURST_SIZE` | `5`                         | Maximum burst of requests before throttling (u32).                           |
 | `TRUSTED_PROXIES`       | *(empty)*                   | Comma-separated proxy IPs/CIDRs trusted in `proxy` mode.                    |
 | `CORS_ALLOWED_ORIGINS`  | `http://localhost:5173`     | Comma-separated allowed browser origins.                                    |
 | `IMAGE_STORAGE_PATH`    | *(app default)*             | Root directory for content-addressed image files.                           |
+| `UPLOAD_QUOTA_MB`       | `200`                       | Storage per user for owned images (MiB, > 0); above it uploads get `413`.    |
+| `IMAGE_ORPHAN_GRACE_HOURS` | `24`                     | Unreferenced images younger than this (hours, > 0) are kept by the cleanup. |
+| `IMAGE_CLEANUP`         | *(on)*                      | `off` disables the hourly orphaned-image cleanup (see 04, `images`).        |
 | `DATABASE_URL`          | *(required)*                | PostgreSQL connection string.                                               |
+| `IMPORT_ALLOW_PRIVATE_IPS` | *(empty)*                | Comma-separated IPs the URL import may fetch although non-public (tests only). |
 
 ### Rate limiting topology (`RATE_LIMIT_MODE`)
 
@@ -1103,7 +2094,9 @@ An unknown value fails fast at startup rather than silently choosing a topology.
 **Production must serve the API over HTTPS.** JWTs (access + refresh tokens) are
 bearer credentials; over plain HTTP anyone on the path can replay them.
 
-Recommended setup: TLS terminates at nginx, which proxies to the app on
+The shipped production stack (`deploy/`) terminates TLS in Caddy and runs the backend with
+`RATE_LIMIT_MODE=proxy` and `TRUSTED_PROXIES` set to Caddy's fixed compose address. Alternative
+setup: TLS terminates at nginx, which proxies to the app on
 `127.0.0.1`/localhost:
 
 ```nginx
@@ -1154,6 +2147,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 
 | Method   | Path                                  | Auth | Description                                      |
 |----------|---------------------------------------|------|--------------------------------------------------|
+| `GET`    | `/api/v1/health`                      | no   | Health check (DB reachable)                      |
 | `POST`   | `/api/v1/auth/register`               | no   | Create account                                   |
 | `POST`   | `/api/v1/auth/login`                  | no   | Login, get tokens                                |
 | `POST`   | `/api/v1/auth/refresh`               | no   | Refresh access token                             |
@@ -1164,10 +2158,12 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/users/me`                    | yes  | Replace own profile (name + email required)      |
 | `PUT`    | `/api/v1/users/me/profile-picture`    | yes  | Upload/replace profile picture                   |
 | `DELETE` | `/api/v1/users/me/profile-picture`    | yes  | Remove profile picture                           |
+| `GET`    | `/api/v1/users/me/units`              | yes  | Distinct units from own recipes                  |
 | `GET`    | `/api/v1/users/search?q=...`          | yes  | Search users by name (invite dropdown)           |
 | `GET`    | `/api/v1/users?ids=2,3,5`             | yes  | Bulk user lookup (id → name/picture)             |
 | `GET`    | `/api/v1/recipes`                     | yes  | List recipes (preview, paginated)                |
 | `POST`   | `/api/v1/recipes/search`              | yes  | Search/filter/sort recipes (preview, paginated)  |
+| `GET`    | `/api/v1/recipes/sync-state`          | yes  | `syncVersion`, `myRole`, `myAccessSince` of all accessible recipes |
 | `GET`    | `/api/v1/recipes/:id`                 | yes  | Get full recipe                                  |
 | `POST`   | `/api/v1/recipes`                     | yes  | Create recipe                                    |
 | `PUT`    | `/api/v1/recipes/:id`                 | yes  | Update recipe                                    |
@@ -1175,8 +2171,20 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `POST`   | `/api/v1/recipes/:id/copy`            | yes  | Copy recipe to own                               |
 | `PUT`    | `/api/v1/recipes/:id/editors`         | yes  | Set editor list                                  |
 | `PUT`    | `/api/v1/recipes/:id/viewers`         | yes  | Set viewer list                                  |
+| `PUT`    | `/api/v1/recipes/:id/groups`          | yes  | Set editor and viewer groups                     |
+| `DELETE` | `/api/v1/recipes/:id/members/me`      | yes  | Leave a recipe share (editor/viewer)             |
+| `PUT`    | `/api/v1/recipes/:id/owner`           | yes  | Transfer ownership to an editor                  |
+| `GET`    | `/api/v1/recipes/:id/public-links`    | yes  | List active public links (owner/editor)          |
+| `POST`   | `/api/v1/recipes/:id/public-links`    | yes  | Create public link (owner/editor)                |
+| `DELETE` | `/api/v1/recipes/:id/public-links/:lid` | yes | Revoke public link (owner/editor)               |
+| `GET`    | `/api/v1/public/recipes/:token`       | no   | Read recipe via public link (rate limited)       |
 | `PUT`    | `/api/v1/recipes/:id/ratings/me`      | yes  | Set own rating                                   |
 | `DELETE` | `/api/v1/recipes/:id/ratings/me`      | yes  | Remove own rating                                |
+| `GET`    | `/api/v1/recipes/:id/notes/me`        | yes  | Own private note                                 |
+| `PUT`    | `/api/v1/recipes/:id/notes/me`        | yes  | Set own note (empty text deletes it)             |
+| `GET`    | `/api/v1/recipes/:id/comments`        | yes  | List comments (oldest first, paginated)          |
+| `POST`   | `/api/v1/recipes/:id/comments`        | yes  | Add comment                                      |
+| `DELETE` | `/api/v1/recipes/:id/comments/:cid`   | yes  | Delete comment (author or recipe owner)          |
 | `GET`    | `/api/v1/categories`                  | yes  | List own categories                              |
 | `POST`   | `/api/v1/categories`                  | yes  | Create category                                  |
 | `PUT`    | `/api/v1/categories/:id`              | yes  | Update category metadata                         |
@@ -1184,13 +2192,46 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/categories/:id/recipes`      | yes  | Set recipes in category                          |
 | `PUT`    | `/api/v1/categories/order`            | yes  | Reorder categories                               |
 | `GET`    | `/api/v1/groups`                      | yes  | List own groups                                  |
+| `GET`    | `/api/v1/groups/:id`                  | yes  | Get one group                                    |
 | `POST`   | `/api/v1/groups`                      | yes  | Create group                                     |
 | `PUT`    | `/api/v1/groups/:id`                  | yes  | Update group                                     |
 | `DELETE` | `/api/v1/groups/:id`                  | yes  | Delete group                                     |
-| `GET`    | `/api/v1/tags`                        | yes  | List all tags                                    |
+| `DELETE` | `/api/v1/groups/:id/members/me`       | yes  | Leave a group (member)                           |
+| `GET`    | `/api/v1/meal-plan`                   | yes  | Plan entries of a date range                     |
+| `POST`   | `/api/v1/meal-plan/entries`           | yes  | Plan a recipe or a free text                     |
+| `PATCH`  | `/api/v1/meal-plan/entries/:id`       | yes  | Move or change an entry                          |
+| `DELETE` | `/api/v1/meal-plan/entries/:id`       | yes  | Delete an entry                                  |
+| `POST`   | `/api/v1/meal-plan/copy`              | yes  | Copy a date range within one plan                |
+| `GET`    | `/api/v1/shopping-lists`              | yes  | Own and group shopping lists with counts         |
+| `POST`   | `/api/v1/shopping-lists`              | yes  | Create a list                                    |
+| `GET`    | `/api/v1/shopping-lists/:id`          | yes  | List with items (ETag/304 for polling)           |
+| `PUT`    | `/api/v1/shopping-lists/:id`          | yes  | Rename a list                                    |
+| `DELETE` | `/api/v1/shopping-lists/:id`          | yes  | Delete a list                                    |
+| `POST`   | `/api/v1/shopping-lists/:id/items`    | yes  | Add items (merged on the server)                 |
+| `PATCH`  | `/api/v1/shopping-lists/:id/items/:itemId` | yes | Check, edit or move an item                  |
+| `DELETE` | `/api/v1/shopping-lists/:id/items/:itemId` | yes | Delete an item                               |
+| `POST`   | `/api/v1/shopping-lists/:id/clear-checked` | yes | Delete checked items                         |
+| `GET`    | `/api/v1/admin/users`                 | admin | List/search users                               |
+| `PATCH`  | `/api/v1/admin/users/:id`             | admin | Edit name/email                                 |
+| `POST`   | `/api/v1/admin/users/:id/reset-password` | admin | Temporary password, end sessions             |
+| `POST`   | `/api/v1/admin/users/:id/disable`     | admin | Disable account                                  |
+| `POST`   | `/api/v1/admin/users/:id/enable`      | admin | Enable account                                   |
+| `GET`    | `/api/v1/admin/groups`                | admin | List/search groups                               |
+| `PUT`    | `/api/v1/admin/groups/:id`            | admin | Rename group                                     |
+| `DELETE` | `/api/v1/admin/groups/:id`            | admin | Delete group                                     |
+| `PUT`    | `/api/v1/admin/groups/:id/members`    | admin | Replace members                                  |
+| `PUT`    | `/api/v1/admin/groups/:id/owner`      | admin | Make a member the owner                          |
+| `GET`    | `/api/v1/admin/invites`               | admin | List invite codes                                |
+| `POST`   | `/api/v1/admin/invites`               | admin | Create invite codes                              |
+| `DELETE` | `/api/v1/admin/invites/:code`         | admin | Delete unused invite code                        |
+| `GET`    | `/api/v1/admin/ingredient-texts`      | admin | Free-text ingredient lines, aggregated           |
+| `GET`    | `/api/v1/admin/ingredient-usage`      | admin | Lines and recipes per catalog entry              |
+| `GET`    | `/api/v1/tags`                        | yes  | List tags (or search all with `q`), global counts |
 | `GET`    | `/api/v1/tags/:id/icon`               | yes  | Get tag SVG icon                                 |
 | `GET`    | `/api/v1/ingredients`                 | yes  | List ingredient catalog                          |
 | `POST`   | `/api/v1/images`                      | yes  | Upload image (records owner)                     |
 | `GET`    | `/api/v1/images/:hash`                | no   | Get image by hash (public, cacheable)            |
 | `DELETE` | `/api/v1/images/:hash`                | yes  | Delete image (owner only; non-owner 404)         |
+| `POST`   | `/api/v1/import/page`                 | yes  | Fetch a foreign page for the URL import          |
+| `POST`   | `/api/v1/import/image`                | yes  | Fetch and store a foreign image (like upload)    |
 | `POST`   | `/api/v1/sync`                        | yes  | Submit offline change backlog                    |

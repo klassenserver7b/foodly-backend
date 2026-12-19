@@ -4,7 +4,7 @@
 //! refresh, logout, and session management using JWT access tokens
 //! and opaque refresh tokens stored as SHA-256 hashes.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use argon2::{
     Argon2, PasswordHash,
@@ -95,10 +95,63 @@ pub fn verify_password(password: &str, hash: &str) -> anyhow::Result<bool> {
     }
 }
 
+/// Caps concurrent argon2 runs at the number of CPU cores, so a burst of
+/// logins queues instead of starving the blocking pool and the runtime.
+static ARGON2_PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+
+fn argon2_permits() -> Arc<tokio::sync::Semaphore> {
+    ARGON2_PERMITS
+        .get_or_init(|| {
+            let cores = std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get);
+            Arc::new(tokio::sync::Semaphore::new(cores))
+        })
+        .clone()
+}
+
+/// [`hash_password`] on the blocking pool, limited by the argon2 semaphore.
+/// Use this from async handlers: argon2 takes tens of milliseconds of CPU.
+pub async fn hash_password_async(password: String) -> anyhow::Result<String> {
+    let permit = argon2_permits().acquire_owned().await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        hash_password(&password)
+    })
+    .await?
+}
+
+/// [`verify_password`] on the blocking pool, limited by the argon2 semaphore.
+pub async fn verify_password_async(password: String, hash: String) -> anyhow::Result<bool> {
+    let permit = argon2_permits().acquire_owned().await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        verify_password(&password, &hash)
+    })
+    .await?
+}
+
 /// Generate a random refresh token (32 bytes, hex-encoded).
 #[must_use]
 pub fn generate_refresh_token() -> String {
     let mut bytes = [0u8; 32];
+    if SysRng.try_fill_bytes(&mut bytes).is_err() {
+        rng().fill(&mut bytes);
+    }
+    hex::encode(bytes)
+}
+
+/// Absolute lifetime of a refresh-token family (one login): after this a new
+/// login is required, however often the token was rotated.
+pub const REFRESH_FAMILY_MAX_DAYS: i64 = 90;
+
+/// A used refresh token replayed within this window is answered with 401 but
+/// does not revoke its family: two tabs refreshing at the same moment is not
+/// theft.
+pub const REFRESH_REUSE_GRACE_SECS: i64 = 10;
+
+/// Random id of a refresh-token family (16 bytes, hex-encoded).
+#[must_use]
+pub fn generate_family_id() -> String {
+    let mut bytes = [0u8; 16];
     if SysRng.try_fill_bytes(&mut bytes).is_err() {
         rng().fill(&mut bytes);
     }

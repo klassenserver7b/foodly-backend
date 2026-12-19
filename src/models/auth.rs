@@ -10,6 +10,9 @@ pub struct RegisterPayload {
     pub name: String,
     pub email: String,
     pub password: String,
+    /// Required when `REGISTRATION_MODE=invite`, ignored otherwise.
+    #[serde(rename = "inviteCode", default)]
+    pub invite_code: Option<String>,
 }
 
 /// POST /api/v1/auth/login request body.
@@ -24,6 +27,14 @@ pub struct LoginPayload {
 pub struct RefreshPayload {
     #[serde(rename = "refreshToken")]
     pub refresh_token: String,
+}
+
+/// POST /api/v1/auth/password request body.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangePasswordPayload {
+    pub current_password: String,
+    pub new_password: String,
 }
 
 /// Response for register/login: user + access token + refresh token.

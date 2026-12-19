@@ -1,0 +1,16 @@
+# Runs the one-shot backup container. Installed and explained in deploy/BACKUP.md.
+# Adjust WorkingDirectory/User if the repo is not cloned to /home/ubuntu/foodly-backend.
+# User must be in the docker group (docs/deployment.md: usermod -aG docker ubuntu).
+[Unit]
+Description=Foodly nightly backup to Cloudflare R2 (restic)
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+# Also covers failures before backup.sh runs (image build, Postgres, Docker daemon).
+OnFailure=foodly-backup-notify.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/foodly-backend/deploy
+ExecStart=/usr/bin/docker compose -f docker-compose.prod.yml --env-file .env.prod --profile backup run --rm --build backup
+TimeoutStartSec=2h

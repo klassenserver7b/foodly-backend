@@ -44,6 +44,16 @@ to step 3
 - Bug-fix: `bug/your-bugfix`
 - Documentation: `docs/your-doc-changes`
 
+### Local checks (mandatory before every PR)
+
+There is no CI. Run all three checks locally and only open a PR when they pass:
+
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test            # needs Postgres: `docker compose up -d`
+
+`scripts/check.sh` runs them in this order and stops at the first failure.
+
 ### Publishing to the repo
 
 If your contribution is finished and tested working on your forked repo branch it is time to open a pr against this

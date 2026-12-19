@@ -2,17 +2,26 @@
 //!
 //! Provides handlers for listing, creating, reading, updating, deleting,
 //! and copying recipes using PostgreSQL via `diesel-async`.
+mod comments;
 mod helpers;
+mod notes;
+mod public_links;
+mod sharing;
+
+pub use public_links::{PUBLIC_RATE_LIMIT_BURST, public_router};
 
 use crate::models::recipe::{
     CreateRecipe, ImageRef, Order, Recipe, RecipeAccessRights, RecipeFilters, RecipePreview,
-    RecipeSearchQuery, RecipeShareState,
+    RecipeRole, RecipeSearchQuery, RecipeShareState, RecipeSyncState, SetRating, UserRating,
+    rating_to_quarters,
 };
 use crate::{AppState, error::AppError};
 use axum::{
     Extension, Json, Router,
+    body::Bytes,
     extract::{Path, Query, State},
-    routing::{get, post},
+    http::StatusCode,
+    routing::{delete, get, post, put},
 };
 use diesel::prelude::*;
 use diesel::result::OptionalExtension;
@@ -22,8 +31,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::schema::{
-    images, recipe_editors, recipe_images, recipe_tags, recipe_viewers, recipes,
-    user_category_recipes,
+    images, recipe_access, recipe_editors, recipe_groups, recipe_tags, recipe_viewers, recipes,
+    user_category_recipes, user_ratings,
 };
 
 /// Dynamically composed WHERE condition over `recipes` for the search query.
@@ -40,12 +49,14 @@ type RecipeRow = (
     Option<String>,
     Option<i32>,
     Option<i32>,
-    Option<i32>,
+    Option<f64>,
+    Option<String>,
     Option<String>,
     Vec<Option<String>>,
     Option<i64>,
     DateTime<Utc>,
     DateTime<Utc>,
+    i64,
 );
 
 /// Configures and returns the Axum router for recipe endpoints.
@@ -53,11 +64,41 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_recipes).post(create_recipe))
         .route("/search", post(search_recipes))
+        .route("/sync-state", get(sync_state))
         .route(
             "/{id}",
             get(get_recipe).put(update_recipe).delete(delete_recipe),
         )
         .route("/{id}/copy", post(copy_recipe))
+        .route(
+            "/{id}/ratings/me",
+            axum::routing::put(set_my_rating).delete(delete_my_rating),
+        )
+        .route(
+            "/{id}/notes/me",
+            get(notes::get_my_note).put(notes::put_my_note),
+        )
+        .route(
+            "/{id}/comments",
+            get(comments::list_comments).post(comments::add_comment),
+        )
+        .route(
+            "/{id}/comments/{comment_id}",
+            delete(comments::delete_comment),
+        )
+        .route("/{id}/editors", put(sharing::set_editors))
+        .route("/{id}/viewers", put(sharing::set_viewers))
+        .route("/{id}/groups", put(sharing::set_groups))
+        .route("/{id}/members/me", delete(sharing::leave_recipe))
+        .route("/{id}/owner", put(sharing::transfer_ownership))
+        .route(
+            "/{id}/public-links",
+            get(public_links::list_links).post(public_links::create_link),
+        )
+        .route(
+            "/{id}/public-links/{link_id}",
+            delete(public_links::revoke_link),
+        )
 }
 
 /// Hard ceiling for the `page` query parameter. `offset = (page - 1) * limit`
@@ -75,6 +116,9 @@ pub struct PaginationQuery {
 pub struct PaginatedResponse<T> {
     pub data: Vec<T>,
     pub cursor: Option<String>,
+    /// Number of matches across all pages; only the recipe list/search sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
 }
 
 /// Column tuple shared by the recipe metadata queries (matches `RecipeRow`).
@@ -88,12 +132,14 @@ macro_rules! recipe_cols {
             recipes::time_display,
             recipes::work_minutes,
             recipes::overall_minutes,
-            recipes::size_number,
+            helpers::size_number_f64(),
             recipes::size_text,
+            recipes::size_note,
             recipes::notes,
             recipes::main_image_id,
             recipes::created_at,
             recipes::updated_at,
+            recipes::sync_version,
         )
     };
 }
@@ -107,10 +153,10 @@ async fn get_recipe(
 
     let mut conn = state.pool.get().await?;
 
-    let rec = recipes::table
+    let (rec, nutrition) = recipes::table
         .filter(recipes::id.eq(r_id))
-        .select(recipe_cols!())
-        .first::<RecipeRow>(&mut conn)
+        .select((recipe_cols!(), recipes::nutrition))
+        .first::<(RecipeRow, Option<serde_json::Value>)>(&mut conn)
         .await
         .optional()?
         .ok_or_else(|| AppError::NotFound("Recipe not found".into()))?;
@@ -125,10 +171,12 @@ async fn get_recipe(
         overall_minutes,
         size_number,
         size_text,
+        size_note,
         notes,
         main_image_id,
         created_at,
         updated_at,
+        sync_version,
     ) = rec;
 
     let editors: Vec<i64> = recipe_editors::table
@@ -143,93 +191,136 @@ async fn get_recipe(
         .load(&mut conn)
         .await?;
 
-    if owner_id != u_id && !editors.contains(&u_id) && !viewers.contains(&u_id) {
-        return Err(AppError::Forbidden);
-    }
+    let (my_role, my_access_since): (String, DateTime<Utc>) = recipe_access::table
+        .filter(recipe_access::recipe_id.eq(r_id))
+        .filter(recipe_access::user_id.eq(u_id))
+        .select((recipe_access::role, recipe_access::since))
+        .first(&mut conn)
+        .await
+        .optional()?
+        .ok_or(AppError::Forbidden)?;
 
-    // `myAccessSince` reflects when *this* user got access; the owner's
-    // access starts when the recipe was created. Editor beats viewer when a
-    // user somehow appears in both lists.
-    let my_access_since = if owner_id == u_id {
-        Some(created_at.to_rfc3339())
-    } else {
-        let editor_since: Option<DateTime<Utc>> = recipe_editors::table
-            .filter(recipe_editors::recipe_id.eq(r_id))
-            .filter(recipe_editors::user_id.eq(u_id))
-            .select(recipe_editors::added_at)
-            .first(&mut conn)
-            .await
-            .optional()?;
-        let viewer_since: Option<DateTime<Utc>> = recipe_viewers::table
-            .filter(recipe_viewers::recipe_id.eq(r_id))
-            .filter(recipe_viewers::user_id.eq(u_id))
-            .select(recipe_viewers::added_at)
-            .first(&mut conn)
-            .await
-            .optional()?;
-        editor_since.or(viewer_since).map(|ts| ts.to_rfc3339())
-    };
-
-    let tags: Vec<String> = recipe_tags::table
-        .filter(recipe_tags::recipe_id.eq(r_id))
-        .order(recipe_tags::position.asc())
-        .select(recipe_tags::tag_id)
+    let groups: Vec<(i64, String)> = recipe_groups::table
+        .filter(recipe_groups::recipe_id.eq(r_id))
+        .order(recipe_groups::group_id.asc())
+        .select((recipe_groups::group_id, recipe_groups::role))
         .load(&mut conn)
         .await?;
+    let (editor_groups, viewer_groups) = split_group_roles(groups);
 
-    let main_image: Option<ImageRef> = match main_image_id {
-        Some(image_id) => images::table
-            .filter(images::id.eq(image_id))
-            .select((images::id, images::hash, images::name))
-            .first::<(i64, String, Option<String>)>(&mut conn)
-            .await
-            .optional()?
-            .map(|(id, hash, name)| ImageRef { id, hash, name }),
-        None => None,
-    };
-
-    let gallery_images: Vec<ImageRef> = recipe_images::table
-        .inner_join(images::table)
-        .filter(recipe_images::recipe_id.eq(r_id))
-        .order(recipe_images::position.asc())
-        .select((images::id, images::hash, images::name))
-        .load(&mut conn)
-        .await?
-        .into_iter()
-        .map(|(id, hash, name)| ImageRef { id, hash, name })
-        .collect();
+    let tags = helpers::fetch_tags(r_id, &mut conn).await?;
+    let (main_image, gallery_images) =
+        helpers::fetch_images(r_id, main_image_id, &mut conn).await?;
 
     let sections = helpers::fetch_sections(r_id, &mut conn).await?;
+
+    let rating: Vec<UserRating> = user_ratings::table
+        .filter(user_ratings::recipe_id.eq(r_id))
+        .order(user_ratings::user_id.asc())
+        .select((user_ratings::user_id, user_ratings::rating_quarters))
+        .load::<(i64, i16)>(&mut conn)
+        .await?
+        .into_iter()
+        .map(|(user, quarters)| UserRating::from_quarters(user, quarters))
+        .collect();
 
     let recipe = Recipe {
         id,
         owner: owner_id,
         editors,
         viewers,
+        editor_groups,
+        viewer_groups,
         name,
         tags,
         source,
-        rating: vec![],
+        rating,
         time: time_display,
         work_minutes,
         overall_minutes,
         size_number,
         size_text,
+        size_note,
         notes: notes.into_iter().flatten().collect(),
         main_image,
         images: gallery_images,
         sections,
+        nutrition: helpers::nutrition_from_json(nutrition),
         created_at: Some(created_at.to_rfc3339()),
         updated_at: Some(updated_at.to_rfc3339()),
-        my_access_since,
+        sync_version,
+        my_access_since: Some(my_access_since.to_rfc3339()),
+        my_role: RecipeRole::from_db(&my_role),
     };
     Ok(Json(recipe))
+}
+
+#[derive(Serialize)]
+struct SyncStateResponse {
+    data: Vec<RecipeSyncState>,
+}
+
+/// `GET /recipes/sync-state`: every recipe the caller can read (owner, direct
+/// and group shares, via `recipe_access`), ordered by id and not paginated, so
+/// a client can diff its whole cache in one request.
+async fn sync_state(
+    State(state): State<AppState>,
+    Extension(u_id): Extension<i64>,
+) -> Result<Json<SyncStateResponse>, AppError> {
+    let mut conn = state.pool.get().await?;
+    let rows: Vec<(i64, i64, String, DateTime<Utc>)> = recipe_access::table
+        .inner_join(recipes::table.on(recipes::id.eq(recipe_access::recipe_id)))
+        .filter(recipe_access::user_id.eq(u_id))
+        .order(recipes::id.asc())
+        .select((
+            recipes::id,
+            recipes::sync_version,
+            recipe_access::role,
+            recipe_access::since,
+        ))
+        .load(&mut conn)
+        .await?;
+    let data = rows
+        .into_iter()
+        .map(|(id, sync_version, role, since)| RecipeSyncState {
+            id,
+            sync_version,
+            my_role: RecipeRole::from_db(&role),
+            my_access_since: since.to_rfc3339(),
+        })
+        .collect();
+    Ok(Json(SyncStateResponse { data }))
+}
+
+/// Splits `(group_id, role)` rows into editor and viewer group ids.
+fn split_group_roles(rows: Vec<(i64, String)>) -> (Vec<i64>, Vec<i64>) {
+    let (editors, viewers): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|(_, role)| role == "editor");
+    (
+        editors.into_iter().map(|(id, _)| id).collect(),
+        viewers.into_iter().map(|(id, _)| id).collect(),
+    )
 }
 
 async fn create_recipe(
     State(state): State<AppState>,
     Extension(user_id): Extension<i64>,
-    Json(payload): Json<CreateRecipe>,
+    Json(mut payload): Json<CreateRecipe>,
+) -> Result<Json<Recipe>, AppError> {
+    helpers::validate_recipe_limits(&payload)?;
+    let mut conn = state.pool.get().await?;
+    helpers::link_ingredient_lines(&mut payload.sections, &mut conn).await?;
+    drop(conn);
+    insert_recipe(state, user_id, payload, None).await
+}
+
+/// Creates a recipe owned by `user_id`. `copied_from` is the source recipe of
+/// a copy: its images may be reused even if they belong to someone else.
+async fn insert_recipe(
+    state: AppState,
+    user_id: i64,
+    mut payload: CreateRecipe,
+    copied_from: Option<i64>,
 ) -> Result<Json<Recipe>, AppError> {
     if payload.name.is_empty() {
         return Err(AppError::Unprocessable("Name cannot be empty".into()));
@@ -241,6 +332,10 @@ async fn create_recipe(
 
     let rec_id = conn
         .transaction::<_, AppError, _>(async move |conn| {
+            let attached_to: Vec<i64> = copied_from.into_iter().collect();
+            helpers::check_image_refs(u_id, &payload, &attached_to, conn).await?;
+            let tag_ids = helpers::resolve_tags(&payload.tags, conn).await?;
+            helpers::rewrite_payload_tag_tokens(&mut payload, conn).await?;
             let rec_id: i64 = diesel::insert_into(recipes::table)
                 .values((
                     recipes::owner_id.eq(u_id),
@@ -249,16 +344,20 @@ async fn create_recipe(
                     recipes::time_display.eq(payload.time.clone()),
                     recipes::work_minutes.eq(payload.work_minutes),
                     recipes::overall_minutes.eq(payload.overall_minutes),
-                    recipes::size_number.eq(payload.size_number),
+                    recipes::size_number.eq(helpers::size_number_value(payload.size_number)),
                     recipes::size_text.eq(payload.size_text.clone()),
+                    recipes::size_note.eq(payload.size_note.clone()),
                     recipes::notes.eq(payload.notes.clone()),
                     recipes::main_image_id.eq(payload.main_image),
+                    recipes::nutrition.eq(helpers::nutrition_json(
+                        payload.nutrition.as_ref().and_then(Option::as_ref),
+                    )?),
                 ))
                 .returning(recipes::id)
                 .get_result(conn)
                 .await?;
 
-            helpers::insert_recipe_tags(rec_id, payload.tags.clone(), conn).await?;
+            helpers::insert_recipe_tags(rec_id, tag_ids, conn).await?;
             helpers::insert_recipe_images(rec_id, payload.images.clone(), conn).await?;
 
             for (s_pos, sec) in payload.sections.into_iter().enumerate() {
@@ -276,12 +375,13 @@ async fn update_recipe(
     State(state): State<AppState>,
     Extension(user_id): Extension<i64>,
     Path(r_id): Path<i64>,
-    Json(payload): Json<CreateRecipe>,
+    Json(mut payload): Json<CreateRecipe>,
 ) -> Result<Json<Recipe>, AppError> {
     if payload.name.is_empty() {
         return Err(AppError::Unprocessable("Name cannot be empty".into()));
     }
     helpers::validate_recipe_limits(&payload)?;
+    let base_updated_at = helpers::parse_base_updated_at(payload.base_updated_at.as_ref())?;
 
     let u_id = user_id;
 
@@ -289,10 +389,18 @@ async fn update_recipe(
 
     conn.transaction::<_, AppError, _>(async move |conn| {
         helpers::check_can_edit(r_id, u_id, conn).await?;
+        if let Some(base) = base_updated_at {
+            helpers::check_not_stale(r_id, base, conn).await?;
+        }
+        helpers::check_image_refs(u_id, &payload, &[r_id], conn).await?;
+        helpers::link_ingredient_lines(&mut payload.sections, conn).await?;
+        let tag_ids = helpers::resolve_tags(&payload.tags, conn).await?;
+        helpers::rewrite_payload_tag_tokens(&mut payload, conn).await?;
         helpers::update_recipe_metadata(r_id, &payload, conn).await?;
-        helpers::replace_recipe_tags(r_id, payload.tags.clone(), conn).await?;
+        helpers::replace_recipe_tags(r_id, tag_ids, conn).await?;
         helpers::replace_recipe_images(r_id, payload.images.clone(), conn).await?;
-        helpers::replace_recipe_sections(r_id, payload.sections.clone(), conn).await?;
+        let sections = std::mem::take(&mut payload.sections);
+        helpers::replace_recipe_sections(r_id, sections, conn).await?;
         Ok(())
     })
     .await?;
@@ -333,36 +441,139 @@ async fn delete_recipe(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
+/// `POST /recipes/{id}/copy`: creates a copy of `{id}` owned by the caller.
+///
+/// With an empty body the source is copied 1:1 with " (Copy)" appended to its
+/// name. With a `CreateRecipe` body, the recipe from the body is created as
+/// is, e.g. the source edited in the client before saving; it may reuse the
+/// source's images. Either way the caller needs read access to `{id}`.
 async fn copy_recipe(
     State(state): State<AppState>,
     Extension(user_id): Extension<i64>,
     Path(id): Path<i64>,
+    body: Bytes,
 ) -> Result<Json<Recipe>, AppError> {
-    let original = get_recipe(State(state.clone()), Extension(user_id), Path(id))
-        .await?
-        .0;
+    // An empty body counts as "no body" whatever the `Content-Type`, so
+    // clients that send a JSON header on every POST keep the 1:1 copy.
+    let create_payload = if body.is_empty() {
+        let original = get_recipe(State(state.clone()), Extension(user_id), Path(id))
+            .await?
+            .0;
+        helpers::create_recipe_copy(original)
+    } else {
+        let mut conn = state.pool.get().await?;
+        helpers::check_can_read(id, user_id, &mut conn).await?;
+        let mut payload = Json::<CreateRecipe>::from_bytes(&body)
+            .map_err(|rejection| match rejection.status() {
+                StatusCode::UNPROCESSABLE_ENTITY => AppError::Unprocessable(rejection.body_text()),
+                status => AppError::Coded(status, "BAD_REQUEST", rejection.body_text()),
+            })?
+            .0;
+        helpers::validate_recipe_limits(&payload)?;
+        helpers::link_ingredient_lines(&mut payload.sections, &mut conn).await?;
+        payload
+    };
 
-    let create_payload = helpers::create_recipe_copy(original);
-
-    create_recipe(State(state), Extension(user_id), Json(create_payload)).await
+    insert_recipe(state, user_id, create_payload, Some(id)).await
 }
 
-/// Build the visibility guard: owner, editor, or viewer.
-fn visibility_guard(u_id: i64) -> Cond<'static> {
-    Box::new(
-        recipes::owner_id
-            .eq(u_id)
-            .or(diesel::dsl::exists(
-                recipe_editors::table
-                    .filter(recipe_editors::recipe_id.eq(recipes::id))
-                    .filter(recipe_editors::user_id.eq(u_id)),
-            ))
-            .or(diesel::dsl::exists(
-                recipe_viewers::table
-                    .filter(recipe_viewers::recipe_id.eq(recipes::id))
-                    .filter(recipe_viewers::user_id.eq(u_id)),
-            )),
+/// `PUT /recipes/{id}/ratings/me`: sets or replaces the caller's rating.
+/// Any access level may rate; ratings live outside `recipes`, so the
+/// recipe's `updated_at` stays untouched.
+async fn set_my_rating(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<i64>,
+    Path(r_id): Path<i64>,
+    Json(payload): Json<SetRating>,
+) -> Result<Json<UserRating>, AppError> {
+    let mut conn = state.pool.get().await?;
+    helpers::check_can_read(r_id, user_id, &mut conn).await?;
+
+    let quarters = rating_to_quarters(payload.rating).ok_or_else(|| {
+        AppError::Unprocessable("rating must be between 1 and 5 in steps of 0.25".into())
+    })?;
+
+    diesel::insert_into(user_ratings::table)
+        .values((
+            user_ratings::recipe_id.eq(r_id),
+            user_ratings::user_id.eq(user_id),
+            user_ratings::rating_quarters.eq(quarters),
+        ))
+        .on_conflict((user_ratings::recipe_id, user_ratings::user_id))
+        .do_update()
+        .set(user_ratings::rating_quarters.eq(quarters))
+        .execute(&mut conn)
+        .await?;
+
+    Ok(Json(UserRating::from_quarters(user_id, quarters)))
+}
+
+/// `DELETE /recipes/{id}/ratings/me`: 204 whether or not a rating existed.
+async fn delete_my_rating(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<i64>,
+    Path(r_id): Path<i64>,
+) -> Result<axum::http::StatusCode, AppError> {
+    let mut conn = state.pool.get().await?;
+    helpers::check_can_read(r_id, user_id, &mut conn).await?;
+
+    diesel::delete(
+        user_ratings::table
+            .filter(user_ratings::recipe_id.eq(r_id))
+            .filter(user_ratings::user_id.eq(user_id)),
     )
+    .execute(&mut conn)
+    .await?;
+
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// Recipes the user may see: any role in `recipe_access`.
+fn visibility_guard(u_id: i64) -> Cond<'static> {
+    Box::new(diesel::dsl::exists(
+        recipe_access::table
+            .filter(recipe_access::recipe_id.eq(recipes::id))
+            .filter(recipe_access::user_id.eq(u_id)),
+    ))
+}
+
+/// Recipes whose effective role for the user is `role`.
+fn role_guard(u_id: i64, role: &'static str) -> Cond<'static> {
+    Box::new(diesel::dsl::exists(
+        recipe_access::table
+            .filter(recipe_access::recipe_id.eq(recipes::id))
+            .filter(recipe_access::user_id.eq(u_id))
+            .filter(recipe_access::role.eq(role)),
+    ))
+}
+
+/// Recipes with a direct or group share in `role` (`editor` or `viewer`).
+fn shared_as_guard(role: &'static str) -> Cond<'static> {
+    let direct: Cond = if role == "editor" {
+        Box::new(diesel::dsl::exists(
+            recipe_editors::table.filter(recipe_editors::recipe_id.eq(recipes::id)),
+        ))
+    } else {
+        Box::new(diesel::dsl::exists(
+            recipe_viewers::table.filter(recipe_viewers::recipe_id.eq(recipes::id)),
+        ))
+    };
+    Box::new(
+        direct.or(diesel::dsl::exists(
+            recipe_groups::table
+                .filter(recipe_groups::recipe_id.eq(recipes::id))
+                .filter(recipe_groups::role.eq(role)),
+        )),
+    )
+}
+
+/// Recipes shared with group `g_id`, in either role.
+fn group_share_guard(g_id: i64) -> Cond<'static> {
+    Box::new(diesel::dsl::exists(
+        recipe_groups::table
+            .filter(recipe_groups::recipe_id.eq(recipes::id))
+            .filter(recipe_groups::group_id.eq(g_id)),
+    ))
 }
 
 fn nonempty<T>(opt: &Option<Vec<T>>) -> Option<&Vec<T>> {
@@ -429,6 +640,10 @@ const SORT_FIELDS: &[&str] = &[
     "total_time",
     "rating",
     "accessSince",
+    "createdAt",
+    "created_at",
+    "updatedAt",
+    "updated_at",
 ];
 
 /// Rejects unknown `sort.field` values instead of silently ordering by id,
@@ -448,34 +663,18 @@ fn unsupported_sort_field(field: &str) -> AppError {
     ))
 }
 
-async fn fetch_recipes(
-    state: &AppState,
-    user_id: i64,
-    pagination: PaginationQuery,
-    query: RecipeSearchQuery,
-) -> Result<PaginatedResponse<RecipePreview>, AppError> {
-    let u_id = user_id;
-    let limit = pagination.limit.unwrap_or(20).min(100);
-    let page = pagination.page.unwrap_or(1).clamp(1, MAX_PAGE);
-    let offset = (page - 1) * limit;
-
-    // Reject oversized filter arrays before building the (EXISTS-per-value) SQL.
-    if let Some(f) = &query.filters {
-        validate_filter_limits(f)?;
-    }
-
-    if let Some(s) = &query.sort {
-        validate_sort_field(&s.field)?;
-    }
-
-    let mut conn = state.pool.get().await?;
-
-    let mut q = recipes::table.select(recipe_cols!()).into_boxed();
-
+/// The WHERE condition of a search: visibility plus the requested filters.
+/// Built once for the page query and once for `total`, so both always match.
+fn search_condition(u_id: i64, filters: Option<&RecipeFilters>) -> Cond<'static> {
     // Visibility guard is always applied.
-    q = q.filter(visibility_guard(u_id));
+    let mut guard = visibility_guard(u_id);
 
-    if let Some(f) = &query.filters {
+    if let Some(f) = filters {
+        // The group's visibility (404) is checked by the caller, which has the connection.
+        if let Some(g_id) = f.group {
+            guard = and(guard, group_share_guard(g_id));
+        }
+
         let has_access = nonempty(&f.access_rights).is_some();
         let has_shares = nonempty(&f.share_states).is_some();
 
@@ -491,16 +690,8 @@ async fn fetch_recipes(
                 for a in accs.iter().filter(|a| seen.insert(*a)) {
                     let branch: Cond = match a {
                         RecipeAccessRights::Owner => Box::new(recipes::owner_id.eq(u_id)),
-                        RecipeAccessRights::Editor => Box::new(diesel::dsl::exists(
-                            recipe_editors::table
-                                .filter(recipe_editors::recipe_id.eq(recipes::id))
-                                .filter(recipe_editors::user_id.eq(u_id)),
-                        )),
-                        RecipeAccessRights::Viewer => Box::new(diesel::dsl::exists(
-                            recipe_viewers::table
-                                .filter(recipe_viewers::recipe_id.eq(recipes::id))
-                                .filter(recipe_viewers::user_id.eq(u_id)),
-                        )),
+                        RecipeAccessRights::Editor => role_guard(u_id, "editor"),
+                        RecipeAccessRights::Viewer => role_guard(u_id, "viewer"),
                     };
                     or_cond = Box::new(or_cond.or(branch));
                 }
@@ -513,27 +704,17 @@ async fn fetch_recipes(
                         RecipeShareState::Private => Box::new(
                             recipes::owner_id
                                 .eq(u_id)
-                                .and(diesel::dsl::not(diesel::dsl::exists(
-                                    recipe_editors::table
-                                        .filter(recipe_editors::recipe_id.eq(recipes::id)),
-                                )))
-                                .and(diesel::dsl::not(diesel::dsl::exists(
-                                    recipe_viewers::table
-                                        .filter(recipe_viewers::recipe_id.eq(recipes::id)),
-                                ))),
+                                .and(diesel::dsl::not(shared_as_guard("editor")))
+                                .and(diesel::dsl::not(shared_as_guard("viewer"))),
                         ),
-                        RecipeShareState::Shared => Box::new(diesel::dsl::exists(
-                            recipe_viewers::table.filter(recipe_viewers::recipe_id.eq(recipes::id)),
-                        )),
-                        RecipeShareState::Collaborative => Box::new(diesel::dsl::exists(
-                            recipe_editors::table.filter(recipe_editors::recipe_id.eq(recipes::id)),
-                        )),
+                        RecipeShareState::Shared => shared_as_guard("viewer"),
+                        RecipeShareState::Collaborative => shared_as_guard("editor"),
                     };
                     or_cond = Box::new(or_cond.or(branch));
                 }
             }
 
-            q = q.filter(or_cond);
+            guard = and(guard, or_cond);
         }
 
         // AND-filters: every requested value must be present on the recipe.
@@ -552,7 +733,7 @@ async fn fetch_recipes(
                     )) as Cond),
                 );
             }
-            q = q.filter(cond);
+            guard = and(guard, cond);
         }
 
         if let Some(tags) = nonempty(&f.tags) {
@@ -570,7 +751,7 @@ async fn fetch_recipes(
                     )) as Cond),
                 );
             }
-            q = q.filter(cond);
+            guard = and(guard, cond);
         }
 
         if let Some(ings) = nonempty(&f.ingredients) {
@@ -590,13 +771,61 @@ async fn fetch_recipes(
                     )) as Cond),
                 );
             }
-            q = q.filter(cond);
+            guard = and(guard, cond);
         }
 
         if let Some(max_time) = f.max_work_time {
-            q = q.filter(Box::new(recipes::work_minutes.assume_not_null().le(max_time)) as Cond);
+            guard = and(
+                guard,
+                Box::new(recipes::work_minutes.assume_not_null().le(max_time)) as Cond,
+            );
         }
     }
+
+    guard
+}
+
+fn and(a: Cond<'static>, b: Cond<'static>) -> Cond<'static> {
+    Box::new(a.and(b))
+}
+
+async fn fetch_recipes(
+    state: &AppState,
+    user_id: i64,
+    pagination: PaginationQuery,
+    query: RecipeSearchQuery,
+) -> Result<PaginatedResponse<RecipePreview>, AppError> {
+    let u_id = user_id;
+    let limit = pagination.limit.unwrap_or(20).clamp(1, 100);
+    let page = pagination.page.unwrap_or(1).clamp(1, MAX_PAGE);
+    let offset = (page - 1) * limit;
+
+    // Reject oversized filter arrays before building the (EXISTS-per-value) SQL.
+    if let Some(f) = &query.filters {
+        validate_filter_limits(f)?;
+    }
+
+    if let Some(s) = &query.sort {
+        validate_sort_field(&s.field)?;
+    }
+
+    let mut conn = state.pool.get().await?;
+
+    if let Some(g_id) = query.filters.as_ref().and_then(|f| f.group) {
+        crate::api::rest::groups::visible_group(&mut conn, g_id, u_id).await?;
+    }
+
+    let total: i64 = recipes::table
+        .into_boxed()
+        .filter(search_condition(u_id, query.filters.as_ref()))
+        .count()
+        .get_result(&mut conn)
+        .await?;
+
+    let mut q = recipes::table
+        .select(recipe_cols!())
+        .into_boxed()
+        .filter(search_condition(u_id, query.filters.as_ref()));
 
     // Sorting
     if let Some(s) = &query.sort {
@@ -624,24 +853,36 @@ async fn fetch_recipes(
                 }
             }
             "rating" => {
-                // COALESCE makes the value non-null, so NULLS LAST is moot.
+                // No COALESCE: unrated recipes have a NULL average and NULLS
+                // LAST keeps them at the end in both directions. (`AVG` is numeric;
+                // the declared SQL type is irrelevant inside ORDER BY.)
                 let dir = if desc { "DESC" } else { "ASC" };
                 q = q.then_order_by(diesel::dsl::sql::<diesel::sql_types::Double>(&format!(
-                    "(SELECT COALESCE(AVG(rating), 0.0) FROM user_ratings WHERE recipe_id = recipes.id) {dir} NULLS LAST"
+                    "(SELECT AVG(rating_quarters) / 4.0 FROM user_ratings WHERE recipe_id = recipes.id) {dir} NULLS LAST"
                 )));
             }
+            "createdAt" | "created_at" => {
+                if desc {
+                    q = q.then_order_by(recipes::created_at.desc());
+                } else {
+                    q = q.then_order_by(recipes::created_at.asc());
+                }
+            }
+            "updatedAt" | "updated_at" => {
+                if desc {
+                    q = q.then_order_by(recipes::updated_at.desc());
+                } else {
+                    q = q.then_order_by(recipes::updated_at.asc());
+                }
+            }
             "accessSince" => {
-                // Mirrors the per-row `myAccessSince` computation: owner uses
-                // the recipe's creation time, everyone else their join-table
-                // `added_at` (editor before viewer).
+                // Same value as the per-row `myAccessSince`: the earliest
+                // access over all paths (`recipe_access.since`).
                 let expr = diesel::dsl::sql::<diesel::sql_types::Timestamptz>(
-                    "CASE WHEN recipes.owner_id = ")
-                    .bind::<diesel::sql_types::BigInt, _>(u_id)
-                    .sql(" THEN recipes.created_at ELSE COALESCE((SELECT added_at FROM recipe_editors WHERE recipe_id = recipes.id AND user_id = ")
-                    .bind::<diesel::sql_types::BigInt, _>(u_id)
-                    .sql("), (SELECT added_at FROM recipe_viewers WHERE recipe_id = recipes.id AND user_id = ")
-                    .bind::<diesel::sql_types::BigInt, _>(u_id)
-                    .sql("), recipes.created_at) END");
+                    "(SELECT since FROM recipe_access WHERE recipe_id = recipes.id AND user_id = ",
+                )
+                .bind::<diesel::sql_types::BigInt, _>(u_id)
+                .sql(")");
                 if desc {
                     q = q.then_order_by(expr.desc());
                 } else {
@@ -694,30 +935,37 @@ async fn fetch_recipes(
             .await?
     };
 
-    // When the current user was added as editor/viewer, keyed by recipe.
-    let my_editor_since: HashMap<i64, DateTime<Utc>> = if ids.is_empty() {
-        HashMap::new()
+    let group_shares: Vec<(i64, i64, String)> = if ids.is_empty() {
+        vec![]
     } else {
-        recipe_editors::table
-            .filter(recipe_editors::recipe_id.eq_any(&ids))
-            .filter(recipe_editors::user_id.eq(u_id))
-            .select((recipe_editors::recipe_id, recipe_editors::added_at))
-            .load::<(i64, DateTime<Utc>)>(&mut conn)
+        recipe_groups::table
+            .filter(recipe_groups::recipe_id.eq_any(&ids))
+            .order(recipe_groups::group_id.asc())
+            .select((
+                recipe_groups::recipe_id,
+                recipe_groups::group_id,
+                recipe_groups::role,
+            ))
+            .load(&mut conn)
             .await?
-            .into_iter()
-            .collect()
     };
 
-    let my_viewer_since: HashMap<i64, DateTime<Utc>> = if ids.is_empty() {
+    // The current user's effective role and access date, keyed by recipe.
+    let my_access: HashMap<i64, (String, DateTime<Utc>)> = if ids.is_empty() {
         HashMap::new()
     } else {
-        recipe_viewers::table
-            .filter(recipe_viewers::recipe_id.eq_any(&ids))
-            .filter(recipe_viewers::user_id.eq(u_id))
-            .select((recipe_viewers::recipe_id, recipe_viewers::added_at))
-            .load::<(i64, DateTime<Utc>)>(&mut conn)
+        recipe_access::table
+            .filter(recipe_access::recipe_id.eq_any(&ids))
+            .filter(recipe_access::user_id.eq(u_id))
+            .select((
+                recipe_access::recipe_id,
+                recipe_access::role,
+                recipe_access::since,
+            ))
+            .load::<(i64, String, DateTime<Utc>)>(&mut conn)
             .await?
             .into_iter()
+            .map(|(id, role, since)| (id, (role, since)))
             .collect()
     };
 
@@ -732,8 +980,23 @@ async fn fetch_recipes(
             .await?
     };
 
+    let ratings: Vec<(i64, i64, i16)> = if ids.is_empty() {
+        vec![]
+    } else {
+        user_ratings::table
+            .filter(user_ratings::recipe_id.eq_any(&ids))
+            .order(user_ratings::user_id.asc())
+            .select((
+                user_ratings::recipe_id,
+                user_ratings::user_id,
+                user_ratings::rating_quarters,
+            ))
+            .load(&mut conn)
+            .await?
+    };
+
     // Batch-load the main images for the page (join via recipes.main_image_id).
-    let main_image_ids: Vec<i64> = records.iter().filter_map(|r| r.10).collect();
+    let main_image_ids: Vec<i64> = records.iter().filter_map(|r| r.11).collect();
     let main_images: Vec<(i64, String, Option<String>)> = if main_image_ids.is_empty() {
         vec![]
     } else {
@@ -760,10 +1023,12 @@ async fn fetch_recipes(
             overall_minutes,
             size_number,
             size_text,
+            size_note,
             _notes,
             main_image_id,
             created_at,
             updated_at,
+            sync_version,
         ) = rec;
 
         let rec_editors: Vec<i64> = editors
@@ -776,39 +1041,51 @@ async fn fetch_recipes(
             .filter(|(rid, _)| *rid == id)
             .map(|(_, uid)| *uid)
             .collect();
+        let (editor_groups, viewer_groups) = split_group_roles(
+            group_shares
+                .iter()
+                .filter(|(rid, _, _)| *rid == id)
+                .map(|(_, gid, role)| (*gid, role.clone()))
+                .collect(),
+        );
         let rec_tags: Vec<String> = tags
             .iter()
             .filter(|(rid, _)| *rid == id)
             .map(|(_, tag)| tag.clone())
             .collect();
 
-        let my_access_since = if owner_id == u_id {
-            Some(created_at.to_rfc3339())
-        } else {
-            my_editor_since
-                .get(&id)
-                .or_else(|| my_viewer_since.get(&id))
-                .map(chrono::DateTime::to_rfc3339)
-        };
+        let (my_role, my_access_since) = my_access
+            .get(&id)
+            .map(|(role, since)| (RecipeRole::from_db(role), Some(since.to_rfc3339())))
+            .unwrap_or_default();
 
         data.push(RecipePreview {
             id,
             owner: owner_id,
             editors: rec_editors,
             viewers: rec_viewers,
+            editor_groups,
+            viewer_groups,
             name,
             tags: rec_tags,
             source,
-            rating: vec![],
+            rating: ratings
+                .iter()
+                .filter(|(rid, _, _)| *rid == id)
+                .map(|&(_, user, quarters)| UserRating::from_quarters(user, quarters))
+                .collect(),
             time: time_display,
             work_minutes,
             overall_minutes,
             size_number,
             size_text,
+            size_note,
             main_image: main_image_id.and_then(|id| image_map.get(&id).cloned()),
             created_at: Some(created_at.to_rfc3339()),
             updated_at: Some(updated_at.to_rfc3339()),
+            sync_version,
             my_access_since,
+            my_role,
         });
     }
 
@@ -820,7 +1097,11 @@ async fn fetch_recipes(
         None
     };
 
-    Ok(PaginatedResponse { data, cursor })
+    Ok(PaginatedResponse {
+        data,
+        cursor,
+        total: Some(total),
+    })
 }
 
 async fn list_recipes(

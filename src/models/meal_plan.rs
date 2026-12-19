@@ -1,0 +1,131 @@
+//! Meal planner (Foodly-FE #658): entries per calendar day and meal, in the
+//! caller's personal plan or in a group's plan.
+use chrono::NaiveDate;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
+
+use crate::models::recipe::{ImageRef, present, serialize_size_number};
+
+/// The meal of a day an entry belongs to, in the order of the day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Meal {
+    Breakfast,
+    Lunch,
+    Dinner,
+}
+
+impl Meal {
+    #[must_use]
+    pub const fn as_db(self) -> &'static str {
+        match self {
+            Self::Breakfast => "breakfast",
+            Self::Lunch => "lunch",
+            Self::Dinner => "dinner",
+        }
+    }
+
+    #[must_use]
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "breakfast" => Some(Self::Breakfast),
+            "lunch" => Some(Self::Lunch),
+            "dinner" => Some(Self::Dinner),
+            _ => None,
+        }
+    }
+}
+
+/// A planned recipe as the caller may see it: without access (any more) only
+/// the id, `name` and `mainImage` are `null` ("Kein Zugriff").
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MealPlanRecipe {
+    pub id: i64,
+    pub name: Option<String>,
+    pub main_image: Option<ImageRef>,
+}
+
+/// One entry of a plan: a recipe (`recipe`) or a free text (`text`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MealPlanEntry {
+    pub id: i64,
+    /// `null` = the caller's personal plan.
+    pub group_id: Option<i64>,
+    pub date: NaiveDate,
+    pub meal: Meal,
+    pub position: i32,
+    #[serde(serialize_with = "serialize_size_number")]
+    pub servings: Option<f64>,
+    pub text: Option<String>,
+    pub created_by: Option<i64>,
+    pub recipe: Option<MealPlanRecipe>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MealPlanList {
+    pub data: Vec<MealPlanEntry>,
+}
+
+/// Response of `POST /meal-plan/copy`: the new entries and how many were left
+/// out because their recipe is not visible to the plan.
+#[derive(Debug, Serialize)]
+pub struct MealPlanCopyResult {
+    pub data: Vec<MealPlanEntry>,
+    pub skipped: usize,
+}
+
+/// Query of `GET /meal-plan`. Without `groupId`/`personal` the personal plan
+/// and the plans of all the caller's groups.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MealPlanQuery {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub group_id: Option<i64>,
+    #[serde(default)]
+    pub personal: bool,
+}
+
+/// Body of `POST /meal-plan/entries`; exactly one of `recipeId` and `text`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateMealPlanEntry {
+    pub group_id: Option<i64>,
+    pub date: NaiveDate,
+    pub meal: Meal,
+    pub recipe_id: Option<i64>,
+    pub text: Option<String>,
+    pub servings: Option<f64>,
+}
+
+/// Body of `PATCH /meal-plan/entries/{id}`: absent fields stay, `servings: null`
+/// clears. Plan, recipe and kind are fixed; the fields that would change them
+/// are only read to reject them with a clear message.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateMealPlanEntry {
+    pub date: Option<NaiveDate>,
+    pub meal: Option<Meal>,
+    #[serde(default, deserialize_with = "present")]
+    pub servings: Option<Option<f64>>,
+    pub text: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub group_id: Option<Option<IgnoredAny>>,
+    #[serde(default, deserialize_with = "present")]
+    pub personal: Option<Option<IgnoredAny>>,
+    #[serde(default, deserialize_with = "present")]
+    pub recipe_id: Option<Option<IgnoredAny>>,
+}
+
+/// Body of `POST /meal-plan/copy`: copies `from`..=`to` of one plan so that
+/// `from` lands on `targetFrom`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyMealPlan {
+    pub group_id: Option<i64>,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub target_from: NaiveDate,
+}

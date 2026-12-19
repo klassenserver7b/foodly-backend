@@ -35,7 +35,14 @@ struct ReorderedRow {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/", get(list_categories).post(create_category))
+        .route(
+            "/",
+            get(list_categories)
+                .layer(axum::middleware::from_fn(
+                    crate::api::rest::etag::conditional_get,
+                ))
+                .post(create_category),
+        )
         .route("/order", put(reorder_categories))
         .route("/{id}", put(update_category).delete(delete_category))
         .route("/{id}/recipes", put(update_category_recipes))
@@ -47,7 +54,7 @@ async fn list_categories(
     Query(pagination): Query<PaginationQuery>,
 ) -> Result<Json<PaginatedResponse<Category>>, AppError> {
     let u_id = user_id;
-    let limit = pagination.limit.unwrap_or(20).min(100);
+    let limit = pagination.limit.unwrap_or(20).clamp(1, 100);
     let page = pagination.page.unwrap_or(1).clamp(1, MAX_PAGE);
     let offset = (page - 1) * limit;
 
@@ -125,7 +132,32 @@ async fn list_categories(
         None
     };
 
-    Ok(Json(PaginatedResponse { data, cursor }))
+    Ok(Json(PaginatedResponse {
+        data,
+        cursor,
+        total: None,
+    }))
+}
+
+/// Non-empty name and color; name and colors at most
+/// [`MAX_TITLE_CHARS`](crate::services::validation::MAX_TITLE_CHARS) characters.
+fn validate_category(payload: &CreateCategory) -> Result<(), AppError> {
+    use crate::services::validation::{MAX_TITLE_CHARS, check_max_chars, check_opt_max_chars};
+
+    if payload.name.is_empty() {
+        return Err(AppError::Unprocessable("Name cannot be empty".into()));
+    }
+    if payload.color.is_empty() {
+        return Err(AppError::Unprocessable("Color cannot be empty".into()));
+    }
+    check_max_chars("name", &payload.name, MAX_TITLE_CHARS)?;
+    check_max_chars("color", &payload.color, MAX_TITLE_CHARS)?;
+    check_opt_max_chars(
+        "colorLight",
+        payload.color_light.as_deref(),
+        MAX_TITLE_CHARS,
+    )?;
+    check_opt_max_chars("colorDark", payload.color_dark.as_deref(), MAX_TITLE_CHARS)
 }
 
 async fn create_category(
@@ -133,12 +165,7 @@ async fn create_category(
     Extension(user_id): Extension<i64>,
     Json(payload): Json<CreateCategory>,
 ) -> Result<Json<Category>, AppError> {
-    if payload.name.is_empty() {
-        return Err(AppError::Unprocessable("Name cannot be empty".into()));
-    }
-    if payload.color.is_empty() {
-        return Err(AppError::Unprocessable("Color cannot be empty".into()));
-    }
+    validate_category(&payload)?;
 
     let u_id = user_id;
     let mut conn = state.pool.get().await?;
@@ -175,12 +202,7 @@ async fn update_category(
     Path(id): Path<i64>,
     Json(payload): Json<CreateCategory>,
 ) -> Result<Json<Category>, AppError> {
-    if payload.name.is_empty() {
-        return Err(AppError::Unprocessable("Name cannot be empty".into()));
-    }
-    if payload.color.is_empty() {
-        return Err(AppError::Unprocessable("Color cannot be empty".into()));
-    }
+    validate_category(&payload)?;
 
     let u_id = user_id;
     let mut conn = state.pool.get().await?;
@@ -263,7 +285,7 @@ async fn update_category_recipes(
     // must not leave the category emptied.
     let category = conn
         .transaction::<_, AppError, _>(async |conn| {
-            // Verify user has access to all recipes (owner, editor, or viewer).
+            // Verify user has access to all recipes (any role in `recipe_access`).
             // Must run inside this transaction so a share revoked concurrently
             // cannot slip a mapping row in between the check and the INSERT.
             if !payload.recipe_ids.is_empty() {
@@ -271,12 +293,9 @@ async fn update_category_recipes(
 
                 let count = diesel::sql_query(
                     r"
-                    SELECT COUNT(DISTINCT r.id) AS count
-                    FROM recipes r
-                    LEFT JOIN recipe_editors e ON r.id = e.recipe_id
-                    LEFT JOIN recipe_viewers v ON r.id = v.recipe_id
-                    WHERE r.id = ANY($1)
-                      AND (r.owner_id = $2 OR e.user_id = $2 OR v.user_id = $2)
+                    SELECT COUNT(DISTINCT a.recipe_id) AS count
+                    FROM recipe_access a
+                    WHERE a.recipe_id = ANY($1) AND a.user_id = $2
                     ",
                 )
                 .bind::<diesel::sql_types::Array<diesel::sql_types::BigInt>, _>(&r_ids)
