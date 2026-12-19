@@ -116,6 +116,37 @@ CREATE TABLE tags (
 > `recipe_ingredients.text`/`amount`/`amount_prefix`/`unit`/`display_name` and `recipe_notes.text`. Changed rows
 > bump the recipe's `sync_version` (025 triggers; for personal notes, which have no trigger, the step bumps it
 > itself); `updated_at` of recipes and notes stays. The log names the number of changed rows per column.
+>
+> **032 (tag aliases, Foodly-FE #764):** the SQL file creates `tag_aliases` (below). The data part is a one-off in Rust
+> after 030 (`migrate_legacy_tags` in `src/db/mod.rs`, claim `032_tag_aliases`), in one transaction:
+> 1. Every tag with an operator SVG (a SHA-256 hash) and no icon becomes `Name~svg:<hash>` (name normalized:
+>    whitespace, leading `#`). A tag whose name holds a `~` and already looks like a variant (normalized name, then a
+>    creatable ref: `X~lucide:leaf`, which the FE shows as a variant anyway) keeps its id and gets `name`/`icon` set.
+>    Any other `~` becomes `-` (`A~b` → `A-b`). Tags with an `svg` that is no hash keep their id (logged). Renames
+>    cascade to `recipe_tags` (and bump the recipes' `sync_version` through its triggers); if the new id already exists
+>    (case-insensitively) or is an alias of an earlier rename, the tag is merged into that tag as in 029. Each step is
+>    logged.
+> 2. Each old id of a renamed or merged tag goes into `tag_aliases`.
+> 3. All tag tokens are rewritten as in 030, now with the aliases (`{Portionen}` → `{Portionen~svg:<hash>}`). The log
+>    names the renamed tags and the changed rows per column.
+>
+> `TAG_MIGRATION_DRY_RUN=1` on a start runs and logs all of it, then rolls it back including the claim (dry run); the
+> next start without it migrates. Once 032 is claimed, a dry run does nothing and logs nothing. The `tag-icon` CLI is gone: icons come with the variant, `svg:` variants only from
+> this migration.
+
+### `tag_aliases`
+
+```sql
+CREATE TABLE tag_aliases (
+    old_id_lower TEXT PRIMARY KEY,   -- old id as tag_token_key: normalized, lowercased in Rust
+    new_id TEXT NOT NULL REFERENCES tags(id) ON DELETE RESTRICT ON UPDATE CASCADE
+);
+```
+
+> Old ids of renamed tags (032, later #696). Recipe saves replace a `tags` entry whose key is an alias by `new_id`
+> before resolving it, and the token rewrite maps alias keys to `new_id` (an alias wins over a tag with the same key).
+> `GET /tags/:id/icon` falls back to the alias for an old id. A rename of the target follows by cascade; deleting a
+> target is refused, so a merge moves its aliases first (`merge_tags`).
 
 ---
 
@@ -768,6 +799,11 @@ erDiagram
         text svg
     }
 
+    tag_aliases {
+        text old_id_lower PK
+        text new_id FK
+    }
+
     images {
         bigint id PK
         text hash UK
@@ -832,6 +868,7 @@ erDiagram
 
     recipes ||--o{ sections : "contains"
     recipes }o--o{ tags : "tagged (recipe_tags)"
+    tag_aliases }o--|| tags : "renamed to"
     recipes }o--o{ images : "gallery (recipe_images)"
     recipes }o--o{ users : "editors (recipe_editors)"
     recipes }o--o{ users : "viewers (recipe_viewers)"
@@ -927,7 +964,9 @@ src/db/migrations/
 ├── 026_recipe_size_decimal.sql    -- recipes.size_number INT → NUMERIC(6,2) + check > 0 (once), recipes.size_note
 ├── 027_meal_plan.sql             -- meal_plan_entries (personal and group plans) + checks and indexes
 ├── 028_shopping_lists.sql        -- shopping_lists, items, sources + version triggers
-└── 029_canonical_tags.sql        -- recipe_tags FK ON UPDATE CASCADE; tag renaming as a one-off in Rust (#714)
+├── 029_canonical_tags.sql        -- recipe_tags FK ON UPDATE CASCADE; tag renaming as a one-off in Rust (#714)
+├── 031_tag_variants.sql          -- tags.name, tags.icon + CHECK, trigger deriving them from the id (#763; 030 is Rust only)
+└── 032_tag_aliases.sql           -- tag_aliases; legacy tags to variants and token rewrite as a one-off in Rust (#764)
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every

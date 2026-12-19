@@ -83,15 +83,9 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exe
 
 Locally: `cargo run --bin invite -- create`. The FE accepts links like `https://<domain>/register?code=K7M2QX9PAB`.
 
-Tag icons are global and therefore not editable over the API. Set or remove them with the `tag-icon` CLI (the SVG is
-read from stdin with `-`):
-
-```bash
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec -T backend tag-icon set Hauptgericht - < hauptgericht.svg
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec backend tag-icon clear Hauptgericht
-```
-
-Locally: `cargo run --bin tag-icon -- set Hauptgericht path/to/icon.svg`.
+Tag icons are chosen per tag variant in the app (`Name~lucide:leaf`, Foodly-FE #763). The operator SVG icons of
+earlier versions became the variants `Name~svg:<hash>` (migration 032, Foodly-FE #764); there is no CLI for icons any
+more. Set `TAG_MIGRATION_DRY_RUN=1` for one start to see in the log what 032 would rename and rewrite, without keeping it.
 
 Nightly encrypted backups to Cloudflare R2 and the restore procedure: [`deploy/BACKUP.md`](deploy/BACKUP.md).
 

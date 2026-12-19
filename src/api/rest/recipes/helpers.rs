@@ -349,18 +349,6 @@ async fn lookup_tags(
     .await?)
 }
 
-/// Icon refs a save may create (#763); `svg:` variants exist only from the operator's icons.
-fn is_creatable_icon_ref(icon: &str) -> bool {
-    let Some((set, name)) = icon.split_once(':') else {
-        return false;
-    };
-    matches!(set, "lucide" | "tabler" | "fluent")
-        && (1..=64).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
 /// The id a new tag gets: the name in the spelling of an existing variant, else canonical, plus `~icon`. 422 for an
 /// empty name, a `~` in the name, an invalid or `svg:` icon, or a new name over [`MAX_TAG_CHARS`].
 ///
@@ -386,7 +374,9 @@ fn check_new_tag(entry: &TagEntry, spelling: Option<String>) -> Result<String, A
         Some(icon) if icon.starts_with("svg:") => Err(AppError::Unprocessable(
             "tags: svg: icons cannot be created".into(),
         )),
-        Some(icon) if icon.contains('~') || !is_creatable_icon_ref(icon) => {
+        Some(icon)
+            if icon.contains('~') || !crate::services::validation::is_creatable_icon_ref(icon) =>
+        {
             Err(AppError::Unprocessable(format!(
                 "tags: {:?} is not a valid tag: \"~\" is not allowed in a tag name and only separates an icon \
                  matching ^(lucide|tabler|fluent):[a-z0-9-]{{1,64}}$",
@@ -397,13 +387,39 @@ fn check_new_tag(entry: &TagEntry, spelling: Option<String>) -> Result<String, A
     }
 }
 
+/// Replaces every entry that is an old id of a renamed tag (`tag_aliases`, matched by
+/// [`tag_token_key`], #764) with the tag's id, so an old client cannot bring the old tag back.
+///
+/// [`tag_token_key`]: crate::services::tag_tokens::tag_token_key
+async fn apply_tag_aliases(
+    tags: &[String],
+    conn: &mut AsyncPgConnection,
+) -> Result<Vec<String>, AppError> {
+    use crate::schema::tag_aliases;
+    use crate::services::tag_tokens::tag_token_key;
+    let keys: Vec<String> = tags.iter().map(|t| tag_token_key(t)).collect();
+    let aliases: HashMap<String, String> = tag_aliases::table
+        .filter(tag_aliases::old_id_lower.eq_any(&keys))
+        .select((tag_aliases::old_id_lower, tag_aliases::new_id))
+        .load::<(String, String)>(conn)
+        .await?
+        .into_iter()
+        .collect();
+    Ok(tags
+        .iter()
+        .zip(&keys)
+        .map(|(tag, key)| aliases.get(key).unwrap_or(tag).clone())
+        .collect())
+}
+
 /// Maps the entries of a recipe's `tags` to tag ids, creating the unknown ones (#763, #714).
 ///
 /// An entry that is an existing id (case-insensitively) keeps it, even with a `~`. Otherwise it is split at the first
 /// `~` into name and icon ref; the name is normalized ([`normalize_tag`]) and matched case-insensitively together with
 /// the icon, so an existing variant keeps its spelling. A new variant takes the name spelling of an existing variant
 /// with the same name, else the [`canonical_tag_name`] spelling, and gets the id `name` or `name~icon`. Returns the ids
-/// in input order without duplicates. 422: see [`check_new_tag`].
+/// in input order without duplicates. 422: see [`check_new_tag`]. Old ids of renamed tags are mapped first
+/// ([`apply_tag_aliases`]).
 ///
 /// [`normalize_tag`]: crate::services::validation::normalize_tag
 /// [`canonical_tag_name`]: crate::services::validation::canonical_tag_name
@@ -419,6 +435,7 @@ pub(super) async fn resolve_tags(
     if tags.is_empty() {
         return Ok(Vec::new());
     }
+    let tags = apply_tag_aliases(tags, conn).await?;
     let entries: Vec<TagEntry> = tags.iter().map(|t| TagEntry::parse(t)).collect();
 
     let mut resolved = lookup_tags(&entries, &[], conn).await?;
@@ -463,15 +480,12 @@ pub(super) async fn resolve_tags(
     Ok(ids)
 }
 
-/// The existing tag ids as a [`tag_token_lookup`].
-///
-/// [`tag_token_lookup`]: crate::services::tag_tokens::tag_token_lookup
+/// The existing tag ids and the aliases of renamed tags as a token lookup, see
+/// [`crate::db::load_tag_token_lookup`].
 pub(super) async fn load_tag_token_lookup(
     conn: &mut AsyncPgConnection,
 ) -> Result<HashMap<String, String>, AppError> {
-    use crate::schema::tags;
-    let ids: Vec<String> = tags::table.select(tags::id).load(conn).await?;
-    Ok(crate::services::tag_tokens::tag_token_lookup(ids))
+    Ok(crate::db::load_tag_token_lookup(conn).await?)
 }
 
 /// Rewrites the tag tokens in every text field of `payload` that the editor allows them in to the

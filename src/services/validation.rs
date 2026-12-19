@@ -19,6 +19,20 @@ pub const MAX_RECIPE_TAGS: usize = 100;
 /// Limit for tags created by a recipe save; existing longer tags stay usable.
 pub const MAX_TAG_CHARS: usize = 40;
 
+/// Icon refs a recipe save may create (Foodly-FE #763): `^(lucide|tabler|fluent):[a-z0-9-]{1,64}$`.
+/// `svg:` variants exist only from the operator icons of earlier versions (migration 032).
+#[must_use]
+pub fn is_creatable_icon_ref(icon: &str) -> bool {
+    let Some((set, name)) = icon.split_once(':') else {
+        return false;
+    };
+    matches!(set, "lucide" | "tabler" | "fluent")
+        && (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// Rejects `value` if it is longer than `max` characters (not bytes).
 pub fn check_max_chars(field: &str, value: &str, max: usize) -> Result<(), AppError> {
     if value.chars().count() > max {

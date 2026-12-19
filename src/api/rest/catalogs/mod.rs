@@ -18,7 +18,7 @@ use diesel_async::RunQueryDsl;
 use serde::Deserialize;
 use std::collections::HashMap;
 
-use crate::schema::{ingredient_aliases, tags};
+use crate::schema::{ingredient_aliases, tag_aliases, tags};
 
 /// Configures and returns the Axum router for tags.
 pub fn tags_router() -> Router<AppState> {
@@ -29,7 +29,7 @@ pub fn tags_router() -> Router<AppState> {
                 crate::api::rest::etag::conditional_get,
             )),
         )
-        // Icons are maintained with the `tag-icon` CLI, not over the API.
+        // Only the operator SVGs of `svg:` variants (#764); there is no upload.
         .route("/{id}/icon", get(get_tag_icon))
 }
 
@@ -296,8 +296,13 @@ async fn get_tag_icon(
 ) -> Result<Response, AppError> {
     let mut conn = state.pool.get().await?;
 
+    // Old clients still ask by the old id of a renamed tag (#764).
+    let alias = tag_aliases::table
+        .find(crate::services::tag_tokens::tag_token_key(&tag_id))
+        .select(tag_aliases::new_id);
     let tag = tags::table
-        .find(tag_id)
+        .filter(tags::id.eq(&tag_id).or(tags::id.eq_any(alias)))
+        .order(tags::id.eq(&tag_id).desc())
         .select(tags::svg)
         .first::<Option<String>>(&mut conn)
         .await

@@ -813,6 +813,11 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > `422` for a new variant whose ref does not match `^(lucide|tabler|fluent):[a-z0-9-]{1,64}$`, for an `svg:` ref
 > (those exist only from operator icons), and for a `~` in the name (`Foo~bar` and `a~b~lucide:leaf` when they are not
 > existing ids). There is no icon catalog in the backend: a ref is only checked syntactically.
+>
+> **Aliases** (Foodly-FE #764): before step 1, an entry that is the old id of a renamed tag (`tag_aliases`, matched
+> normalized and case-insensitively) is replaced by the tag's current id, so old clients, the offline queue and drafts
+> cannot bring a renamed tag back: `"Portionen"` stores `"Portionen~svg:<hash>"` after migration 032, no new
+> `Portionen` is created. Since 032 no id contains a `~` other than the icon separator.
 
 > **Tag tokens in texts** (create, update and copy, Foodly-FE #762): the FE renders `{Tag}` and `{!Tag}` in TagText
 > fields as tag chips and matches the id exactly. A save therefore rewrites every token whose name matches **exactly
@@ -822,7 +827,9 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > `sizeNote`, each of `notes`, and per section `name`, `steps`, and per ingredient `text`, `amount`, `amountPrefix`,
 > `unit`, `displayName`; the response shows the rewritten texts. Personal notes (`PUT /notes/me`) are rewritten the same
 > way. Migration 030 rewrote the stored texts once (see `04_Database_Layout.md`). Token syntax as in the FE:
-> `\{(!?)([^{}]+)\}`; the function is `rewrite_tag_tokens` in `src/services/tag_tokens.rs`.
+> `\{(!?)([^{}]+)\}`; the function is `rewrite_tag_tokens` in `src/services/tag_tokens.rs`. Old ids of renamed tags
+> (`tag_aliases`, #764) are rewritten to the new id: `{Portionen}` → `{Portionen~svg:<hash>}`; an alias wins over a tag
+> with the same key (normalized, case-insensitive id). Migration 032 rewrote the stored texts with the aliases once more.
 
 ---
 
@@ -1787,8 +1794,8 @@ Global, read-only catalogs. The frontend loads these once at startup (`CatalogPr
 
 ### `GET /api/v1/tags`
 
-Without `q`: the tags with an operator SVG (`svg`, always listed, because texts such as `{Portionen}` use them without
-a recipe tag) and the tags on recipes the user can see as owner, editor or viewer; tags only on other people's private
+Without `q`: the tags with an operator SVG (`svg`, the `svg:` variants since migration 032, always listed, because
+texts such as `{Portionen~svg:…}` use them without a recipe tag) and the tags on recipes the user can see as owner, editor or viewer; tags only on other people's private
 recipes are not listed, so the list stays small. Unused tags without an SVG drop out. Every variant (#763) is its own
 entry.
 
@@ -1809,13 +1816,13 @@ Unused tags are not found, also those with an SVG (since #763).
   "data": [
     { "id": "Hauptgericht", "name": "Hauptgericht", "icon": null, "svg": null, "recipeCount": 12, "ownCount": 5 },
     { "id": "Vegan~fluent:1f331", "name": "Vegan", "icon": "fluent:1f331", "svg": null, "recipeCount": 3, "ownCount": 1 },
-    { "id": "Portionen", "name": "Portionen", "icon": null, "svg": "ab12…", "recipeCount": 0, "ownCount": 0 }
+    { "id": "Portionen~svg:ab12…", "name": "Portionen", "icon": "svg:ab12…", "svg": "ab12…", "recipeCount": 0, "ownCount": 0 }
   ]
 }
 ```
 
 > `tag.id` is `name` or `name~icon` (#763), unique case-insensitively. Show, search and compare `name`, never the id.
-> `icon` is the ref (`lucide:…`, `tabler:…`, `fluent:…`, later `svg:…`) or `null`. `svg` is a hash/filename of an
+> `icon` is the ref (`lucide:…`, `tabler:…`, `fluent:…`, `svg:…` for the operator icons, #764) or `null`. `svg` is a hash/filename of an
 > operator icon SVG (`GET /tags/:id/icon`), or `null`. The numbers are global, like hashtags (Foodly-FE #694), in the list and the search:
 > `recipeCount` counts **all** recipes with this tag, whether or not the user can see them; `ownCount` the user's own
 > among them. Only names and numbers are shown, never which recipes or whose. Tags are created by recipe saves (see
@@ -1942,7 +1949,11 @@ Content-Security-Policy: sandbox; default-src 'none'
 **Errors:**
 - `404 Not Found` — tag has no icon.
 
-> Icons are global, so there is no upload endpoint: the operator sets them with the `tag-icon` CLI (see README).
+> An old id of a renamed tag (`tag_aliases`, #764) serves the icon of the tag it became, so `/tags/Portionen/icon`
+> from an old client still works after migration 032.
+
+> Only the `svg:` variants (the operator icons of earlier versions, migration 032) have a file; there is no upload
+> endpoint, and other variants carry their icon in the id (`lucide:`, `tabler:`, `fluent:`).
 > `PUT /tags/:id/icon` answers `405` (`401` without a token).
 
 ---

@@ -38,6 +38,16 @@ where
         .collect()
 }
 
+/// Adds tag aliases (`old_id_lower` → `new_id`, Foodly-FE #764) to a [`tag_token_lookup`], so tokens
+/// with an old id are rewritten to the tag it was renamed to. An alias wins over an id with the
+/// same key, as on recipe saves (an alias key names a tag that no longer exists under it).
+pub fn add_tag_aliases<I>(lookup: &mut HashMap<String, String>, aliases: I)
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    lookup.extend(aliases);
+}
+
 /// Rewrites every token `{X}` / `{!X}` (FE regex `\{(!?)([^{}]+)\}`) whose [`tag_token_key`] is in
 /// `lookup` to `{id}` / `{!id}`; unknown tokens and all text outside tokens stay unchanged.
 ///
@@ -151,6 +161,25 @@ mod tests {
         assert_eq!(
             rewrite_tag_tokens("{äpfel} {wip}", &lookup),
             "{äpfel} {Wip}"
+        );
+    }
+
+    #[test]
+    fn aliases_map_old_ids_to_their_new_id() {
+        let mut lookup = tag_token_lookup(["Portionen~svg:ab", "Eigene kreation", "Portionen"]);
+        add_tag_aliases(
+            &mut lookup,
+            [
+                ("portionen".to_string(), "Portionen~svg:ab".to_string()),
+                ("a~b".to_string(), "A-b".to_string()),
+            ],
+        );
+        assert_eq!(
+            rewrite_tag_tokens(
+                "{Portionen} {!portionen} {A~B} {eigene kreation} {x}",
+                &lookup
+            ),
+            "{Portionen~svg:ab} {!Portionen~svg:ab} {A-b} {Eigene kreation} {x}"
         );
     }
 

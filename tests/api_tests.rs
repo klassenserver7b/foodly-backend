@@ -13554,3 +13554,385 @@ mod tag_variants {
         assert_eq!(json["notes"], serde_json::json!(["{Vegan~fluent:1f331}"]));
     }
 }
+
+/// Foodly-FE #764: migration 032 turns legacy tags into variants (`Name~svg:<hash>`, `~` → `-`),
+/// keeps the old ids as aliases and rewrites the tokens; saves map old ids through the aliases.
+mod legacy_tags {
+    use super::*;
+    use diesel::sql_types::Text;
+    use diesel_async::RunQueryDsl;
+
+    const HASH: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";
+
+    fn portionen() -> String {
+        format!("Portionen~svg:{HASH}")
+    }
+
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = Text)]
+        a: String,
+        #[diesel(sql_type = Text)]
+        b: String,
+    }
+
+    async fn rows(state: &AppState, sql: &str) -> Vec<(String, String)> {
+        let mut conn = state.pool.get().await.unwrap();
+        diesel::sql_query(sql)
+            .load::<Row>(&mut conn)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.a, r.b))
+            .collect()
+    }
+
+    async fn sync_version(state: &AppState, id: i64) -> String {
+        rows(
+            state,
+            &format!(
+                "SELECT sync_version::text AS a, updated_at::text AS b FROM recipes WHERE id = {id}"
+            ),
+        )
+        .await
+        .remove(0)
+        .0
+    }
+
+    fn recipe_body(step: &str, tags: &[&str]) -> Value {
+        serde_json::json!({
+            "name": "R", "tags": tags, "source": null, "time": null,
+            "workMinutes": null, "overallMinutes": null, "sizeNumber": null,
+            "sizeText": null, "notes": [], "mainImage": null, "images": [],
+            "sections": [{"name": null, "ingredients": [], "steps": [step]}]
+        })
+    }
+
+    async fn rerun_032(state: &AppState) {
+        exec_sql(
+            state,
+            "DELETE FROM data_migrations WHERE name = '032_tag_aliases'",
+        )
+        .await;
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+    }
+
+    /// Legacy tags as a database from before #764 holds them: operator SVGs without icon, ids with `~` (`name = id`
+    /// as 031 left them), one whose new id is taken. Returns (token, recipe id, untouched recipe id).
+    async fn legacy_setup(state: &AppState, app: &axum::Router) -> (String, i64, i64) {
+        let (token, _) = register_test_user(app, "A", "a@example.com", "password123").await;
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let (status, json) = send_json(
+                app,
+                "POST",
+                "/api/v1/recipes",
+                Some(&token),
+                Some(recipe_body("Rühren", &[])),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            ids.push(json["id"].as_i64().unwrap());
+        }
+        let (id, clean) = (ids[0], ids[1]);
+        exec_sql(
+            state,
+            &format!(
+                "INSERT INTO tags (id, svg) VALUES ('Portionen', '{HASH}'), ('BBQ  & Grill', '{HASH}'), \
+                     ('Kaputt', 'keinhash'), ('E-f', '{HASH}'); \
+                 INSERT INTO tags (id, name) VALUES ('A~b', 'A~b'), ('X~lucide:leaf', 'X~lucide:leaf'), \
+                     ('C~d', 'C~d'), ('E~f', 'E~f'); \
+                 INSERT INTO tags (id) VALUES ('Eigene kreation'), ('C-d'), ('Vegan~fluent:1f331'); \
+                 INSERT INTO recipe_tags (recipe_id, tag_id, position) VALUES \
+                     ({id}, 'Portionen', 0), ({id}, 'A~b', 1), ({id}, 'C~d', 2), ({id}, 'C-d', 3); \
+                 UPDATE recipes SET name = '{{Eigene Kreation}} für {{portionen}}', \
+                     notes = ARRAY['{{!PORTIONEN}}', 'ohne', '{{a~B}} {{x~lucide:leaf}}'] WHERE id = {id}; \
+                 UPDATE steps SET text = '{{Portionen}} {{!Portionen}} {{bbq & grill}} {{Gibtsnicht}} {{c~d}}' \
+                     WHERE section_id IN (SELECT id FROM sections WHERE recipe_id = {id}); \
+                 UPDATE recipes SET name = '{{Vegan~fluent:1f331}} {{Kaputt}}' WHERE id = {clean};"
+            ),
+        )
+        .await;
+        let (status, _) = send_json(
+            app,
+            "PUT",
+            &format!("/api/v1/recipes/{id}/notes/me"),
+            Some(&token),
+            Some(serde_json::json!({"text": "Notiz"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        exec_sql(
+            state,
+            &format!("UPDATE recipe_notes SET text = 'Für {{Portionen}}' WHERE recipe_id = {id}"),
+        )
+        .await;
+        (token, id, clean)
+    }
+
+    /// The acceptance tests of #764 on the migration: variants, renames, a merge, aliases, all token columns, the
+    /// `!`, unknown tokens, `notes[]` per element, the personal note, sync versions, and a second run changing nothing.
+    #[tokio::test]
+    async fn migration_032_turns_legacy_tags_into_variants() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, id, clean) = legacy_setup(&state, &app).await;
+        let version = sync_version(&state, id).await;
+        let clean_version = sync_version(&state, clean).await;
+        let updated_at = get_recipe_json(&app, &token, id).await["updatedAt"].clone();
+
+        rerun_032(&state).await;
+
+        let mut tags = rows(
+            &state,
+            "SELECT id AS a, coalesce(icon, '-') AS b FROM tags ORDER BY id",
+        )
+        .await;
+        tags.sort();
+        let bbq = format!("BBQ & Grill~svg:{HASH}");
+        let svg = format!("svg:{HASH}");
+        let ef = format!("E-f~svg:{HASH}");
+        let mut expected: Vec<(String, String)> = [
+            ("A-b", "-"),
+            (bbq.as_str(), svg.as_str()),
+            ("C-d", "-"),
+            (ef.as_str(), svg.as_str()),
+            ("Eigene kreation", "-"),
+            ("Kaputt", "-"),
+            (portionen().as_str(), svg.as_str()),
+            ("Vegan~fluent:1f331", "fluent:1f331"),
+            // Looks like a variant already, so it becomes one under its id, without an alias.
+            ("X~lucide:leaf", "lucide:leaf"),
+        ]
+        .iter()
+        .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+        .collect();
+        expected.sort();
+        assert_eq!(tags, expected);
+        assert_eq!(
+            rows(
+                &state,
+                "SELECT name AS a, id AS b FROM tags WHERE id = 'X~lucide:leaf'"
+            )
+            .await,
+            [("X".to_string(), "X~lucide:leaf".to_string())]
+        );
+        let aliases = rows(
+            &state,
+            "SELECT old_id_lower AS a, new_id AS b FROM tag_aliases ORDER BY 1",
+        )
+        .await;
+        assert_eq!(
+            aliases,
+            [
+                ("a~b", "A-b"),
+                ("bbq & grill", bbq.as_str()),
+                ("c~d", "C-d"),
+                // `E-f` became the SVG variant first, so `E~f` → `E-f` follows that alias instead of
+                // bringing `E-f` back.
+                ("e-f", ef.as_str()),
+                ("e~f", ef.as_str()),
+                ("portionen", portionen().as_str()),
+            ]
+            .iter()
+            .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+            .collect::<Vec<_>>()
+        );
+
+        let json = get_recipe_json(&app, &token, id).await;
+        assert_eq!(json["tags"], serde_json::json!([portionen(), "A-b", "C-d"]));
+        assert_eq!(
+            json["name"],
+            format!("{{Eigene kreation}} für {{{}}}", portionen())
+        );
+        assert_eq!(
+            json["notes"],
+            serde_json::json!([
+                format!("{{!{}}}", portionen()),
+                "ohne",
+                "{A-b} {X~lucide:leaf}"
+            ])
+        );
+        assert_eq!(
+            json["sections"][0]["steps"],
+            serde_json::json!([format!(
+                "{{{p}}} {{!{p}}} {{{bbq}}} {{Gibtsnicht}} {{C-d}}",
+                p = portionen()
+            )])
+        );
+        let (_, note) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/recipes/{id}/notes/me"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(note["text"], format!("Für {{{}}}", portionen()));
+        assert_eq!(json["updatedAt"], updated_at);
+        let bumped = sync_version(&state, id).await;
+        assert_ne!(bumped, version);
+        assert_eq!(sync_version(&state, clean).await, clean_version);
+        assert_eq!(
+            get_recipe_json(&app, &token, clean).await["name"],
+            "{Vegan~fluent:1f331} {Kaputt}"
+        );
+
+        // Second run: nothing left to rename or rewrite.
+        rerun_032(&state).await;
+        assert_eq!(get_recipe_json(&app, &token, id).await, json);
+        assert_eq!(sync_version(&state, id).await, bumped);
+        assert_eq!(
+            rows(
+                &state,
+                "SELECT old_id_lower AS a, new_id AS b FROM tag_aliases ORDER BY 1"
+            )
+            .await,
+            aliases
+        );
+    }
+
+    /// A dry run logs and rolls back everything, the claim too, so the next start migrates.
+    #[tokio::test]
+    async fn dry_run_changes_nothing() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, id, _) = legacy_setup(&state, &app).await;
+        let before = get_recipe_json(&app, &token, id).await;
+        let version = sync_version(&state, id).await;
+        exec_sql(
+            &state,
+            "DELETE FROM data_migrations WHERE name = '032_tag_aliases'",
+        )
+        .await;
+        {
+            let mut conn = state.pool.get().await.unwrap();
+            foodly_backend::db::migrate_legacy_tags(&mut conn, true)
+                .await
+                .unwrap();
+        }
+        assert_eq!(get_recipe_json(&app, &token, id).await, before);
+        assert_eq!(sync_version(&state, id).await, version);
+        assert!(
+            rows(
+                &state,
+                "SELECT old_id_lower AS a, new_id AS b FROM tag_aliases"
+            )
+            .await
+            .is_empty()
+        );
+        assert!(
+            rows(
+                &state,
+                "SELECT name AS a, name AS b FROM data_migrations WHERE name = '032_tag_aliases'"
+            )
+            .await
+            .is_empty()
+        );
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_recipe_json(&app, &token, id).await["tags"][0],
+            portionen()
+        );
+    }
+
+    /// Saves after 032: an old id in `tags` or in a token maps to the new id instead of creating the old tag again.
+    #[tokio::test]
+    async fn saves_map_old_ids_through_the_aliases() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, id, _) = legacy_setup(&state, &app).await;
+        rerun_032(&state).await;
+
+        let (status, json) = send_json(
+            &app,
+            "PUT",
+            &format!("/api/v1/recipes/{id}"),
+            Some(&token),
+            Some(recipe_body(
+                "{Portionen} {!a~b} {bbq  & GRILL} {Neu}",
+                &["Portionen", "#a~B", "bbq & grill", "Portionen~lucide:users"],
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let bbq = format!("BBQ & Grill~svg:{HASH}");
+        assert_eq!(
+            json["tags"],
+            serde_json::json!([portionen(), "A-b", bbq, "Portionen~lucide:users"])
+        );
+        assert_eq!(
+            json["sections"][0]["steps"],
+            serde_json::json!([format!("{{{}}} {{!A-b}} {{{bbq}}} {{Neu}}", portionen())])
+        );
+        let plain = rows(
+            &state,
+            "SELECT id AS a, id AS b FROM tags WHERE lower(id) IN ('portionen', 'a~b', 'bbq & grill')",
+        )
+        .await;
+        assert!(plain.is_empty(), "{plain:?}");
+
+        // Personal notes follow the aliases too.
+        let (status, note) = send_json(
+            &app,
+            "PUT",
+            &format!("/api/v1/recipes/{id}/notes/me"),
+            Some(&token),
+            Some(serde_json::json!({"text": "{portionen}"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(note["text"], format!("{{{}}}", portionen()));
+    }
+
+    /// `GET /tags/:id/icon` with the old id of an `svg:` variant still serves its icon.
+    #[tokio::test]
+    async fn icon_by_old_id() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" id=\"legacy-764\"/>";
+        let hash = foodly_backend::services::storage::save_image(&state.image_storage_path, svg)
+            .await
+            .unwrap();
+        exec_sql(
+            &state,
+            &format!("INSERT INTO tags (id, svg) VALUES ('Logo', '{hash}')"),
+        )
+        .await;
+        rerun_032(&state).await;
+        for path in [
+            "/api/v1/tags/Logo/icon".to_string(),
+            "/api/v1/tags/logo/icon".to_string(),
+            format!("/api/v1/tags/Logo~svg:{hash}/icon"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(&path)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(&body[..], &svg[..], "{path}");
+        }
+        let (status, _) = send_json(
+            &app,
+            "GET",
+            "/api/v1/tags/Gibtsnicht/icon",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}

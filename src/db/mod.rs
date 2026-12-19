@@ -65,6 +65,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/028_shopping_lists.sql"),
     include_str!("migrations/029_canonical_tags.sql"),
     include_str!("migrations/031_tag_variants.sql"),
+    include_str!("migrations/032_tag_aliases.sql"),
 ];
 
 /// Initializes the diesel-async connection pool and applies pending migrations.
@@ -99,6 +100,8 @@ pub async fn run_migrations(pool: &DbPool) -> anyhow::Result<()> {
     }
     canonicalize_tags(&mut conn).await?;
     rewrite_stored_tag_tokens(&mut conn).await?;
+    let dry_run = env::var("TAG_MIGRATION_DRY_RUN").is_ok_and(|v| v == "1");
+    migrate_legacy_tags(&mut conn, dry_run).await?;
     Ok(())
 }
 
@@ -215,8 +218,8 @@ pub async fn canonicalize_tags(conn: &mut AsyncPgConnection) -> anyhow::Result<(
     Ok(())
 }
 
-/// Moves the recipes of the tags `from` to `into` (smallest position per recipe, as in 018) and
-/// deletes `from`.
+/// Moves the recipes and aliases (`tag_aliases`, which forbid deleting their target) of the tags
+/// `from` to `into` (smallest position per recipe, as in 018) and deletes `from`.
 async fn merge_tags(
     conn: &mut AsyncPgConnection,
     from: &[String],
@@ -234,6 +237,11 @@ async fn merge_tags(
     .bind::<Text, _>(into)
     .execute(conn)
     .await?;
+    diesel::sql_query("UPDATE tag_aliases SET new_id = $2 WHERE new_id = ANY($1)")
+        .bind::<Array<Text>, _>(from)
+        .bind::<Text, _>(into)
+        .execute(conn)
+        .await?;
     // Cascades to their recipe_tags rows.
     diesel::sql_query("DELETE FROM tags WHERE id = ANY($1)")
         .bind::<Array<Text>, _>(from)
@@ -252,8 +260,6 @@ async fn merge_tags(
 ///
 /// [`rewrite_tag_tokens`]: crate::services::tag_tokens::rewrite_tag_tokens
 pub async fn rewrite_stored_tag_tokens(conn: &mut AsyncPgConnection) -> anyhow::Result<()> {
-    use crate::services::tag_tokens::tag_token_lookup;
-    use diesel::QueryDsl;
     use diesel_async::AsyncConnection;
 
     let counts = conn
@@ -267,35 +273,279 @@ pub async fn rewrite_stored_tag_tokens(conn: &mut AsyncPgConnection) -> anyhow::
             if claimed == 0 {
                 return Ok(None);
             }
-            let ids: Vec<String> = crate::schema::tags::table
-                .select(crate::schema::tags::id)
-                .load(conn)
-                .await?;
-            let lookup = tag_token_lookup(ids);
-            let mut counts: Vec<(&'static str, usize)> = Vec::new();
-            rewrite_recipe_row_tokens(conn, &lookup, &mut counts).await?;
-            for (table, column, label) in [
-                ("sections", "name", "sections.name"),
-                ("steps", "text", "steps.text"),
-            ] {
-                counts.push((
-                    label,
-                    rewrite_column_tokens(conn, &lookup, table, column).await?,
-                ));
-            }
-            rewrite_ingredient_tokens(conn, &lookup, &mut counts).await?;
-            counts.push((
-                "recipe_notes.text",
-                rewrite_note_tokens(conn, &lookup).await?,
-            ));
+            let lookup = load_tag_token_lookup(conn).await?;
+            let counts = rewrite_all_tag_tokens(conn, &lookup).await?;
             Ok(Some(counts))
         })
         .await?;
     if let Some(counts) = counts {
-        let summary: Vec<String> = counts.iter().map(|(c, n)| format!("{c} {n}")).collect();
-        eprintln!("030_tag_tokens: changed rows: {}", summary.join(", "));
+        eprintln!("030_tag_tokens: changed rows: {}", count_summary(&counts));
     }
     Ok(())
+}
+
+/// The tag ids as a [`tag_token_lookup`], plus the aliases of renamed tags
+/// ([`add_tag_aliases`]): what recipe saves and the token migrations rewrite tokens with.
+///
+/// [`tag_token_lookup`]: crate::services::tag_tokens::tag_token_lookup
+/// [`add_tag_aliases`]: crate::services::tag_tokens::add_tag_aliases
+pub async fn load_tag_token_lookup(
+    conn: &mut AsyncPgConnection,
+) -> diesel::QueryResult<std::collections::HashMap<String, String>> {
+    use crate::schema::{tag_aliases, tags};
+    use crate::services::tag_tokens::{add_tag_aliases, tag_token_lookup};
+    use diesel::QueryDsl;
+
+    let ids: Vec<String> = tags::table.select(tags::id).load(conn).await?;
+    let aliases: Vec<(String, String)> = tag_aliases::table
+        .select((tag_aliases::old_id_lower, tag_aliases::new_id))
+        .load(conn)
+        .await?;
+    let mut lookup = tag_token_lookup(ids);
+    add_tag_aliases(&mut lookup, aliases);
+    Ok(lookup)
+}
+
+/// Rewrites the tag tokens in every column the editor allows them in (see 030) with `lookup`;
+/// returns the number of changed rows per column.
+async fn rewrite_all_tag_tokens(
+    conn: &mut AsyncPgConnection,
+    lookup: &std::collections::HashMap<String, String>,
+) -> diesel::QueryResult<Vec<(&'static str, usize)>> {
+    let mut counts: Vec<(&'static str, usize)> = Vec::new();
+    rewrite_recipe_row_tokens(conn, lookup, &mut counts).await?;
+    for (table, column, label) in [
+        ("sections", "name", "sections.name"),
+        ("steps", "text", "steps.text"),
+    ] {
+        counts.push((
+            label,
+            rewrite_column_tokens(conn, lookup, table, column).await?,
+        ));
+    }
+    rewrite_ingredient_tokens(conn, lookup, &mut counts).await?;
+    counts.push((
+        "recipe_notes.text",
+        rewrite_note_tokens(conn, lookup).await?,
+    ));
+    Ok(counts)
+}
+
+fn count_summary(counts: &[(&str, usize)]) -> String {
+    counts
+        .iter()
+        .map(|(column, n)| format!("{column} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `svg` holds the SHA-256 hex digest of the icon file (`storage::hash_bytes`); only such a value
+/// forms the readable ref `svg:<64 hex>`.
+fn is_svg_hash(svg: &str) -> bool {
+    svg.len() == 64
+        && svg
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What a legacy tag (no icon yet) becomes in 032.
+#[derive(Debug, PartialEq, Eq)]
+enum LegacyTarget {
+    /// Stays as it is.
+    Keep,
+    /// Keeps its id and becomes the variant it already looks like: the FE splits `X~lucide:leaf`
+    /// into name and icon anyway, so renaming it would only break the tokens new clients write.
+    Variant { name: String, icon: String },
+    /// Gets a new id from `name` and `icon`.
+    Rename { name: String, icon: Option<String> },
+}
+
+/// An operator SVG (valid hash) makes the tag `Name~svg:<hash>`; otherwise a name with a `~`
+/// (now the icon separator) whose part after the first `~` is a creatable ref and whose part
+/// before it is a normalized name becomes that variant, any other `~` turns into `-`. Renamed
+/// names are [`normalize_tag`]ged.
+///
+/// [`normalize_tag`]: crate::services::validation::normalize_tag
+fn legacy_tag_target(name: &str, svg: Option<&str>) -> LegacyTarget {
+    use crate::services::validation::{is_creatable_icon_ref, normalize_tag};
+    let renamed = normalize_tag(&name.replace('~', "-"));
+    if let Some(hash) = svg.filter(|s| is_svg_hash(s)) {
+        if renamed.is_empty() {
+            return LegacyTarget::Keep;
+        }
+        return LegacyTarget::Rename {
+            name: renamed,
+            icon: Some(format!("svg:{hash}")),
+        };
+    }
+    let Some((prefix, icon)) = name.split_once('~') else {
+        return LegacyTarget::Keep;
+    };
+    if is_creatable_icon_ref(icon) && !prefix.is_empty() && normalize_tag(prefix) == prefix {
+        return LegacyTarget::Variant {
+            name: prefix.to_string(),
+            icon: icon.to_string(),
+        };
+    }
+    if renamed.is_empty() {
+        return LegacyTarget::Keep;
+    }
+    LegacyTarget::Rename {
+        name: renamed,
+        icon: None,
+    }
+}
+
+/// One-off data migration 032 (Foodly-FE #764, claim `032_tag_aliases`): legacy tags become
+/// variants (#763) and the texts follow.
+///
+/// - A tag with an operator SVG (formerly "curated") becomes `Name~svg:<hash>`, its name
+///   normalized; a tag whose name still holds a `~` (from before `~` separated the icon) becomes
+///   the variant it looks like or gets `-` instead (see [`legacy_tag_target`]). Renames cascade to
+///   `recipe_tags`; should the new id already exist (case-insensitively) or be an alias, the tag
+///   is merged into that tag as in 029.
+/// - Every old id is kept in `tag_aliases`, so saves map it to the new id from now on.
+/// - Then all tag tokens are rewritten with the ids and the aliases, as in 030.
+///
+/// Each rename and the changed rows per column are logged. Changed recipes bump their
+/// `sync_version` through the triggers of 025 (personal notes here, see
+/// [`rewrite_stored_tag_tokens`]); `updated_at` stays. With `dry_run` (env
+/// `TAG_MIGRATION_DRY_RUN=1` on start) everything is done and logged, then rolled back including
+/// the claim, so the next normal start migrates.
+pub async fn migrate_legacy_tags(
+    conn: &mut AsyncPgConnection,
+    dry_run: bool,
+) -> anyhow::Result<()> {
+    use crate::services::tag_tokens::tag_token_key;
+    use diesel::OptionalExtension;
+    use diesel::sql_types::{Nullable, Text};
+    use diesel_async::AsyncConnection;
+
+    #[derive(diesel::QueryableByName)]
+    struct Legacy {
+        #[diesel(sql_type = Text)]
+        id: String,
+        #[diesel(sql_type = Text)]
+        name: String,
+        #[diesel(sql_type = Nullable<Text>)]
+        svg: Option<String>,
+    }
+    #[derive(diesel::QueryableByName)]
+    struct Holder {
+        #[diesel(sql_type = Text)]
+        id: String,
+    }
+
+    let log = if dry_run {
+        "032_tag_aliases (dry run, rolled back)"
+    } else {
+        "032_tag_aliases"
+    };
+    let result = conn
+        .transaction::<_, diesel::result::Error, _>(async move |conn| {
+            let claimed = diesel::sql_query(
+                "INSERT INTO data_migrations (name) VALUES ('032_tag_aliases') \
+                 ON CONFLICT (name) DO NOTHING",
+            )
+            .execute(conn)
+            .await?;
+            if claimed == 0 {
+                return Ok(());
+            }
+            let legacy: Vec<Legacy> = diesel::sql_query(
+                "SELECT id, name, svg FROM tags \
+                 WHERE icon IS NULL AND (svg IS NOT NULL OR strpos(name, '~') > 0) ORDER BY id",
+            )
+            .load(conn)
+            .await?;
+            let mut renamed = 0_usize;
+            for tag in legacy {
+                let (name, icon) = match legacy_tag_target(&tag.name, tag.svg.as_deref()) {
+                    LegacyTarget::Keep => {
+                        eprintln!("{log}: tag {:?} keeps its id (svg {:?})", tag.id, tag.svg);
+                        continue;
+                    }
+                    LegacyTarget::Variant { name, icon } => {
+                        eprintln!(
+                            "{log}: {:?} is now the variant {name:?} with icon {icon:?}",
+                            tag.id
+                        );
+                        diesel::sql_query("UPDATE tags SET name = $2, icon = $3 WHERE id = $1")
+                            .bind::<Text, _>(&tag.id)
+                            .bind::<Text, _>(&name)
+                            .bind::<Text, _>(&icon)
+                            .execute(conn)
+                            .await?;
+                        continue;
+                    }
+                    LegacyTarget::Rename { name, icon } => (name, icon),
+                };
+                let new_id = icon
+                    .as_ref()
+                    .map_or_else(|| name.clone(), |icon| format!("{name}~{icon}"));
+                // An earlier rename may have left the new id as an alias (`A-b` with an SVG became
+                // `A-b~svg:…`, then `A~b` → `A-b`): follow it, so no tag lives under an alias key.
+                let holder: Option<Holder> = diesel::sql_query(
+                    "SELECT new_id AS id FROM tag_aliases WHERE old_id_lower = $1 \
+                     UNION ALL \
+                     (SELECT id FROM tags WHERE lower(id) = lower($2) AND id <> $3 LIMIT 1) \
+                     LIMIT 1",
+                )
+                .bind::<Text, _>(tag_token_key(&new_id))
+                .bind::<Text, _>(&new_id)
+                .bind::<Text, _>(&tag.id)
+                .get_result(conn)
+                .await
+                .optional()?;
+                let target = match holder {
+                    Some(holder) => {
+                        eprintln!("{log}: {:?} merged into {:?}", tag.id, holder.id);
+                        merge_tags(conn, std::slice::from_ref(&tag.id), &holder.id).await?;
+                        holder.id
+                    }
+                    None => {
+                        eprintln!("{log}: {:?} renamed to {new_id:?}", tag.id);
+                        diesel::sql_query(
+                            "UPDATE tags SET id = $2, name = $3, icon = $4 WHERE id = $1",
+                        )
+                        .bind::<Text, _>(&tag.id)
+                        .bind::<Text, _>(&new_id)
+                        .bind::<Text, _>(&name)
+                        .bind::<Nullable<Text>, _>(&icon)
+                        .execute(conn)
+                        .await?;
+                        new_id
+                    }
+                };
+                renamed += 1;
+                let inserted = diesel::sql_query(
+                    "INSERT INTO tag_aliases (old_id_lower, new_id) VALUES ($1, $2) \
+                     ON CONFLICT (old_id_lower) DO NOTHING",
+                )
+                .bind::<Text, _>(tag_token_key(&tag.id))
+                .bind::<Text, _>(&target)
+                .execute(conn)
+                .await?;
+                if inserted == 0 {
+                    eprintln!("{log}: no alias for {:?}, its key is taken", tag.id);
+                }
+            }
+            let lookup = load_tag_token_lookup(conn).await?;
+            let counts = rewrite_all_tag_tokens(conn, &lookup).await?;
+            eprintln!(
+                "{log}: tags renamed or merged: {renamed}; changed rows: {}",
+                count_summary(&counts)
+            );
+            if dry_run {
+                return Err(diesel::result::Error::RollbackTransaction);
+            }
+            Ok(())
+        })
+        .await;
+    match result {
+        Err(diesel::result::Error::RollbackTransaction) if dry_run => Ok(()),
+        other => Ok(other?),
+    }
 }
 
 /// Rows of the one-text-column tables in [`rewrite_column_tokens`].
@@ -577,4 +827,63 @@ async fn rewrite_note_tokens(
     .execute(conn)
     .await?;
     Ok(texts.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn rename(name: &str, icon: Option<&str>) -> LegacyTarget {
+        LegacyTarget::Rename {
+            name: name.to_string(),
+            icon: icon.map(ToString::to_string),
+        }
+    }
+
+    #[test]
+    fn legacy_tag_targets() {
+        let svg = format!("svg:{HASH}");
+        assert_eq!(
+            legacy_tag_target("Portionen", Some(HASH)),
+            rename("Portionen", Some(&svg))
+        );
+        assert_eq!(
+            legacy_tag_target("BBQ  & Grill", Some(HASH)),
+            rename("BBQ & Grill", Some(&svg))
+        );
+        assert_eq!(
+            legacy_tag_target("A~lucide:leaf", Some(HASH)),
+            rename("A-lucide:leaf", Some(&svg))
+        );
+        assert_eq!(legacy_tag_target("A~b", None), rename("A-b", None));
+        assert_eq!(legacy_tag_target("A~b~c", None), rename("A-b-c", None));
+        assert_eq!(legacy_tag_target("~", None), rename("-", None));
+        assert_eq!(
+            legacy_tag_target("X~lucide:leaf", None),
+            LegacyTarget::Variant {
+                name: "X".to_string(),
+                icon: "lucide:leaf".to_string()
+            }
+        );
+        // Not a normalized name, not a creatable ref, or no name: renamed instead.
+        assert_eq!(
+            legacy_tag_target("X ~lucide:leaf", None),
+            rename("X -lucide:leaf", None)
+        );
+        assert_eq!(
+            legacy_tag_target("X~svg:ab", None),
+            rename("X-svg:ab", None)
+        );
+        assert_eq!(
+            legacy_tag_target("~lucide:leaf", None),
+            rename("-lucide:leaf", None)
+        );
+        assert_eq!(
+            legacy_tag_target("Kaputt", Some("keinhash")),
+            LegacyTarget::Keep
+        );
+        assert_eq!(legacy_tag_target("Plain", None), LegacyTarget::Keep);
+    }
 }

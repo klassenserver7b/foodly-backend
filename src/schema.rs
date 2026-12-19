@@ -22,6 +22,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    /// Old tag ids (as `tag_token_key`) mapped to the tag they were renamed to (Foodly-FE #764).
+    tag_aliases (old_id_lower) {
+        old_id_lower -> Text,
+        new_id -> Text,
+    }
+}
+
+diesel::table! {
     ingredients (id) {
         id -> BigInt,
         name -> Text,
@@ -366,6 +374,7 @@ diesel::joinable!(ingredient_unit_weights -> ingredients (ingredient_id));
 diesel::allow_tables_to_appear_in_same_query!(
     users,
     tags,
+    tag_aliases,
     ingredients,
     ingredient_aliases,
     ingredient_unit_weights,
