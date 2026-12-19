@@ -269,108 +269,193 @@ pub(super) async fn fetch_sections(
     Ok(result)
 }
 
-#[derive(QueryableByName)]
-struct ResolvedTag {
-    #[diesel(sql_type = diesel::sql_types::Text)]
+/// One entry of a recipe's `tags`, split for the lookup (Foodly-FE #763): the name part before the first `~`,
+/// normalized and canonical, and the icon ref after it (unchecked here, see [`check_new_tag`]).
+struct TagEntry {
+    raw: String,
     name: String,
-    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Text>)]
-    id: Option<String>,
+    canonical: String,
+    icon: Option<String>,
 }
 
-/// Looks up each `(raw, normalized, canonical)` triple case-insensitively,
-/// preferring a tag that matches the raw entry: curated tags need not be
-/// normalized (`"BBQ  & Grill"`), and a client sending such an id back must
-/// keep it. The canonical form is matched too because `lower()` follows the
-/// database's locale, which may leave `Ä` and `ä` apart.
+impl TagEntry {
+    fn parse(raw: &str) -> Self {
+        use crate::services::validation::{canonical_tag_name, normalize_tag};
+        let (name, icon) = match raw.split_once('~') {
+            Some((name, icon)) => (name, Some(icon.to_string())),
+            None => (raw, None),
+        };
+        Self {
+            raw: raw.to_string(),
+            name: normalize_tag(name),
+            canonical: canonical_tag_name(name),
+            icon,
+        }
+    }
+}
+
+#[derive(QueryableByName)]
+struct ResolvedTag {
+    /// The matching tag.
+    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+    id: Option<String>,
+    /// The name of an existing variant with the same name (any icon), which a new variant takes over.
+    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+    spelling: Option<String>,
+}
+
+/// Looks up each entry case-insensitively. First the whole entry as an id, so an existing id is kept as is: curated
+/// tags need not be normalized (`"BBQ  & Grill"`), legacy ids may contain `~`. Then the variant with the same name
+/// (normalized or canonical, because `lower()` follows the database's locale, which may leave `Ä` and `ä` apart) and
+/// the same icon. `created` (after the insert) are the ids [`check_new_tag`] built; they are matched as ids too, because
+/// a legacy id such as `Foo~lucide:leaf` (from before #763, `name = id`) holds the id without matching name and icon.
 async fn lookup_tags(
-    raw: &[String],
-    names: &[String],
-    canonical: &[String],
+    entries: &[TagEntry],
+    created: &[Option<String>],
     conn: &mut AsyncPgConnection,
 ) -> Result<Vec<ResolvedTag>, AppError> {
+    use diesel::sql_types::{Array, Nullable, Text};
+    let raw: Vec<&str> = entries.iter().map(|e| e.raw.as_str()).collect();
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    let canonical: Vec<&str> = entries.iter().map(|e| e.canonical.as_str()).collect();
+    let icons: Vec<Option<&str>> = entries.iter().map(|e| e.icon.as_deref()).collect();
+    let created: Vec<Option<&str>> = (0..entries.len())
+        .map(|i| created.get(i).and_then(Option::as_deref))
+        .collect();
     Ok(diesel::sql_query(
-        "SELECT n.name, t.id \
-         FROM unnest($1::text[], $2::text[], $3::text[]) \
-              WITH ORDINALITY AS n(raw, name, canonical, ord) \
+        "SELECT t.id, s.name AS spelling \
+         FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) \
+              WITH ORDINALITY AS n(raw, name, canonical, icon, created, ord) \
          LEFT JOIN LATERAL ( \
              SELECT id FROM tags \
-             WHERE lower(id) IN (lower(n.raw), lower(n.name), lower(n.canonical)) \
-             ORDER BY lower(id) = lower(n.raw) DESC, lower(id) = lower(n.name) DESC LIMIT 1 \
+             WHERE lower(id) = lower(n.raw) OR lower(id) = lower(n.created) \
+                OR (lower(tags.name) IN (lower(n.name), lower(n.canonical)) \
+                    AND tags.icon IS NOT DISTINCT FROM n.icon) \
+             ORDER BY lower(id) = lower(n.raw) DESC, lower(tags.name) = lower(n.name) DESC LIMIT 1 \
          ) t ON true \
+         LEFT JOIN LATERAL ( \
+             SELECT tags.name FROM tags \
+             WHERE lower(tags.name) IN (lower(n.name), lower(n.canonical)) \
+             ORDER BY lower(tags.name) = lower(n.name) DESC, tags.icon IS NULL DESC, tags.name LIMIT 1 \
+         ) s ON true \
          ORDER BY n.ord",
     )
-    .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(raw)
-    .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(names)
-    .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(canonical)
+    .bind::<Array<Text>, _>(raw)
+    .bind::<Array<Text>, _>(names)
+    .bind::<Array<Text>, _>(canonical)
+    .bind::<Array<Nullable<Text>>, _>(icons)
+    .bind::<Array<Nullable<Text>>, _>(created)
     .load(conn)
     .await?)
 }
 
-/// Maps user-entered tags to tag ids, creating the unknown ones.
+/// Icon refs a save may create (#763); `svg:` variants exist only from the operator's icons.
+fn is_creatable_icon_ref(icon: &str) -> bool {
+    let Some((set, name)) = icon.split_once(':') else {
+        return false;
+    };
+    matches!(set, "lucide" | "tabler" | "fluent")
+        && (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The id a new tag gets: the name in the spelling of an existing variant, else canonical, plus `~icon`. 422 for an
+/// empty name, a `~` in the name, an invalid or `svg:` icon, or a new name over [`MAX_TAG_CHARS`].
 ///
-/// Each tag is normalized ([`normalize_tag`]) and matched case-insensitively,
-/// so an existing tag keeps its spelling; a new one is created in its
-/// [`canonical_tag_name`] spelling (#714). Returns the ids in input order
-/// without duplicates. 422 for a tag that is empty after normalizing, or new
-/// and longer than [`MAX_TAG_CHARS`].
+/// [`MAX_TAG_CHARS`]: crate::services::validation::MAX_TAG_CHARS
+fn check_new_tag(entry: &TagEntry, spelling: Option<String>) -> Result<String, AppError> {
+    use crate::services::validation::MAX_TAG_CHARS;
+    if entry.name.is_empty() {
+        return Err(AppError::Unprocessable("tags cannot be empty".into()));
+    }
+    let name = match spelling {
+        Some(existing) => existing,
+        None => {
+            if entry.canonical.chars().count() > MAX_TAG_CHARS {
+                return Err(AppError::Unprocessable(format!(
+                    "tags must be at most {MAX_TAG_CHARS} characters"
+                )));
+            }
+            entry.canonical.clone()
+        }
+    };
+    match entry.icon.as_deref() {
+        None => Ok(name),
+        Some(icon) if icon.starts_with("svg:") => Err(AppError::Unprocessable(
+            "tags: svg: icons cannot be created".into(),
+        )),
+        Some(icon) if icon.contains('~') || !is_creatable_icon_ref(icon) => {
+            Err(AppError::Unprocessable(format!(
+                "tags: {:?} is not a valid tag: \"~\" is not allowed in a tag name and only separates an icon \
+                 matching ^(lucide|tabler|fluent):[a-z0-9-]{{1,64}}$",
+                entry.raw
+            )))
+        }
+        Some(icon) => Ok(format!("{name}~{icon}")),
+    }
+}
+
+/// Maps the entries of a recipe's `tags` to tag ids, creating the unknown ones (#763, #714).
+///
+/// An entry that is an existing id (case-insensitively) keeps it, even with a `~`. Otherwise it is split at the first
+/// `~` into name and icon ref; the name is normalized ([`normalize_tag`]) and matched case-insensitively together with
+/// the icon, so an existing variant keeps its spelling. A new variant takes the name spelling of an existing variant
+/// with the same name, else the [`canonical_tag_name`] spelling, and gets the id `name` or `name~icon`. Returns the ids
+/// in input order without duplicates. 422: see [`check_new_tag`].
 ///
 /// [`normalize_tag`]: crate::services::validation::normalize_tag
 /// [`canonical_tag_name`]: crate::services::validation::canonical_tag_name
-/// [`MAX_TAG_CHARS`]: crate::services::validation::MAX_TAG_CHARS
 pub(super) async fn resolve_tags(
     tags: &[String],
     conn: &mut AsyncPgConnection,
 ) -> Result<Vec<String>, AppError> {
-    use crate::services::validation::{MAX_TAG_CHARS, canonical_tag_name, normalize_tag};
+    use crate::services::validation::normalize_tag;
 
-    let names: Vec<String> = tags.iter().map(|t| normalize_tag(t)).collect();
-    let canonical: Vec<String> = tags.iter().map(|t| canonical_tag_name(t)).collect();
-    if names.iter().any(String::is_empty) {
+    if tags.iter().any(|t| normalize_tag(t).is_empty()) {
         return Err(AppError::Unprocessable("tags cannot be empty".into()));
     }
-    if names.is_empty() {
+    if tags.is_empty() {
         return Ok(Vec::new());
     }
+    let entries: Vec<TagEntry> = tags.iter().map(|t| TagEntry::parse(t)).collect();
 
-    let mut resolved = lookup_tags(tags, &names, &canonical, conn).await?;
-    let missing: Vec<String> = resolved
-        .iter()
-        .zip(&canonical)
-        .filter(|(r, _)| r.id.is_none())
-        .map(|(_, c)| c.clone())
-        .collect();
+    let mut resolved = lookup_tags(&entries, &[], conn).await?;
+    let mut created: Vec<Option<String>> = Vec::with_capacity(entries.len());
+    for (entry, r) in entries.iter().zip(&mut resolved) {
+        created.push(match r.id {
+            Some(_) => None,
+            None => Some(check_new_tag(entry, r.spelling.take())?),
+        });
+    }
+    let missing: Vec<String> = created.iter().flatten().cloned().collect();
     if !missing.is_empty() {
-        if missing.iter().any(|m| m.chars().count() > MAX_TAG_CHARS) {
-            return Err(AppError::Unprocessable(format!(
-                "tags must be at most {MAX_TAG_CHARS} characters"
-            )));
-        }
-        // All new names are canonical, so spellings of one tag in the payload
-        // are the same string; rows go in in a fixed order
-        // so two saves creating the same tags cannot deadlock. ON CONFLICT
-        // covers the unique index on lower(id) when a concurrent save created
-        // the tag first; read committed lets the second lookup see it.
+        // Spellings of one variant in the payload got the same id; rows go in in a fixed order so two saves creating
+        // the same tags cannot deadlock. ON CONFLICT covers the unique index on lower(id) when a concurrent save
+        // created the tag first; read committed lets the second lookup see it.
         diesel::sql_query(
-            "INSERT INTO tags (id) \
-             SELECT name FROM ( \
-                 SELECT DISTINCT ON (lower(name)) name \
-                 FROM unnest($1::text[]) WITH ORDINALITY AS n(name, ord) \
-                 ORDER BY lower(name), ord \
-             ) firsts ORDER BY lower(name) \
+            "INSERT INTO tags (id, name, icon) \
+             SELECT id, split_part(id, '~', 1), nullif(substr(id, length(split_part(id, '~', 1)) + 2), '') \
+             FROM ( \
+                 SELECT DISTINCT ON (lower(id)) id \
+                 FROM unnest($1::text[]) WITH ORDINALITY AS n(id, ord) \
+                 ORDER BY lower(id), ord \
+             ) firsts ORDER BY lower(id) \
              ON CONFLICT DO NOTHING",
         )
         .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(&missing)
         .execute(conn)
         .await?;
-        resolved = lookup_tags(tags, &names, &canonical, conn).await?;
+        resolved = lookup_tags(&entries, &created, conn).await?;
     }
 
     let mut seen = HashSet::new();
     let mut ids = Vec::with_capacity(resolved.len());
-    for r in resolved {
-        let id = r
-            .id
-            .ok_or_else(|| AppError::Internal(anyhow::anyhow!("tag {:?} not created", r.name)))?;
+    for (entry, r) in entries.iter().zip(resolved) {
+        let id = r.id.ok_or_else(|| {
+            AppError::Internal(anyhow::anyhow!("tag {:?} not created", entry.raw))
+        })?;
         if seen.insert(id.clone()) {
             ids.push(id);
         }

@@ -58,6 +58,10 @@ pub const TAG_SEARCH_MAX_LIMIT: i64 = 50;
 struct TagRow {
     #[diesel(sql_type = Text)]
     id: String,
+    #[diesel(sql_type = Text)]
+    name: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    icon: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     svg: Option<String>,
     #[diesel(sql_type = BigInt)]
@@ -66,10 +70,11 @@ struct TagRow {
     own_count: i64,
 }
 
-/// Without `q`: curated tags (with an icon) and tags on recipes the user can
-/// see, as before #694, so the list stays small. With `q`: a search over all
-/// tags of all users (Foodly-FE #694, option A), prefix matches first, then
-/// by use. Either way the numbers are global like hashtags: `recipeCount`
+/// Without `q`: tags with an operator SVG and tags on recipes the user can
+/// see, as before #694, so the list stays small. With `q`: a search over the
+/// names of all used tags of all users (Foodly-FE #694, option A), every
+/// variant (#763) on its own, never over the icon ref; prefix matches first,
+/// then by use. Either way the numbers are global like hashtags: `recipeCount`
 /// counts all recipes with the tag, whoever can see them, `ownCount` the
 /// user's own. Only names and numbers are shown, never which recipes.
 async fn list_tags(
@@ -103,7 +108,7 @@ async fn list_tags(
     let mut conn = state.pool.get().await?;
 
     // Counts over all recipes; `visible_count` only decides what the plain list shows.
-    let counts = "SELECT t.id, t.svg, \
+    let counts = "SELECT t.id, t.name, t.icon, t.svg, \
                 count(r.id) AS recipe_count, \
                 count(r.id) FILTER (WHERE r.owner_id = $1) AS own_count, \
                 count(r.id) FILTER (WHERE EXISTS ( \
@@ -112,15 +117,15 @@ async fn list_tags(
          FROM tags t \
          LEFT JOIN recipe_tags rt ON rt.tag_id = t.id \
          LEFT JOIN recipes r ON r.id = rt.recipe_id \
-         GROUP BY t.id, t.svg";
+         GROUP BY t.id, t.name, t.icon, t.svg";
     let rows = if let Some(search) = search {
         // The same normalization as `normalize_tag`, so legacy spellings like
-        // "Low  Carb" are found by "low c".
+        // "Low  Carb" are found by "low c". Only the name: "fluent" finds no icon.
         diesel::sql_query(format!(
-            "SELECT id, svg, recipe_count, own_count FROM ( \
-                 SELECT c.*, lower(regexp_replace(btrim(regexp_replace(btrim(c.id), '^#', '')), '\\s+', ' ', 'g')) AS n \
+            "SELECT id, name, icon, svg, recipe_count, own_count FROM ( \
+                 SELECT c.*, lower(regexp_replace(btrim(regexp_replace(btrim(c.name), '^#', '')), '\\s+', ' ', 'g')) AS n \
                  FROM ({counts}) c \
-                 WHERE c.svg IS NOT NULL OR c.recipe_count > 0 \
+                 WHERE c.recipe_count > 0 \
              ) m \
              WHERE strpos(m.n, lower($2)) > 0 \
              ORDER BY strpos(m.n, lower($2)) = 1 DESC, recipe_count DESC, id \
@@ -133,7 +138,7 @@ async fn list_tags(
         .await?
     } else {
         diesel::sql_query(format!(
-            "SELECT id, svg, recipe_count, own_count FROM ({counts}) t \
+            "SELECT id, name, icon, svg, recipe_count, own_count FROM ({counts}) t \
              WHERE t.svg IS NOT NULL OR t.visible_count > 0 \
              ORDER BY {order}"
         ))
@@ -146,6 +151,8 @@ async fn list_tags(
         .into_iter()
         .map(|row| Tag {
             id: row.id,
+            name: row.name,
+            icon: row.icon,
             svg: row.svg,
             recipe_count: row.recipe_count,
             own_count: row.own_count,

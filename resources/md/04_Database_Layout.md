@@ -80,8 +80,11 @@ CREATE INDEX idx_refresh_tokens_family ON refresh_tokens(family_id);
 
 ```sql
 CREATE TABLE tags (
-    id  TEXT PRIMARY KEY,    -- the display name IS the id (e.g. 'Hauptgericht')
-    svg TEXT                 -- hash/filename of optional SVG icon; NULL = no icon
+    id   TEXT PRIMARY KEY,   -- name, or name~icon for a variant (e.g. 'Vegan~fluent:1f331', 031)
+    svg  TEXT,               -- hash/filename of an operator SVG icon; NULL = none
+    name TEXT NOT NULL,      -- 031: what is shown and searched
+    icon TEXT,               -- 031: icon ref (lucide:/tabler:/fluent:/svg:) or NULL
+    CHECK (id = name || coalesce('~' || icon, ''))   -- 031
 );
 ```
 
@@ -99,6 +102,12 @@ CREATE TABLE tags (
 > database's `lower()` (locales differ from Rust's lowercase), the tag is merged into that one instead of failing the
 > start. Two curated tags that differ only in whitespace or a leading `#` are merged like this too; the
 > loser's icon is dropped and logged.
+>
+> **031 (tag variants, Foodly-FE #763):** adds `name` and `icon`; existing rows get `name = id`, no icon, so every id
+> stays (also legacy ids with `~`). The CHECK ties id, name and icon together; the unique index on `lower(id)` stays.
+> A `BEFORE INSERT OR UPDATE` trigger derives `name`/`icon` from the id when a writer sets only the id (an insert
+> without `name`, or a rename of `id` alone, e.g. 029): split at the first `~` if a valid ref follows, otherwise the
+> whole id is the name. Recipe saves set all three columns.
 >
 > **030 (tag tokens, Foodly-FE #762):** no SQL file; a one-off in Rust after 029 (`rewrite_stored_tag_tokens` in
 > `src/db/mod.rs`, claim `030_tag_tokens`). 029 renamed the tags but not the tokens `{Tag}`/`{!Tag}` in recipe texts,

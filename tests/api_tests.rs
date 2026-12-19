@@ -8517,7 +8517,10 @@ mod free_tags {
         );
         let (_, json) = send_json(&app, "GET", "/api/v1/tags?q=geh", Some(&token_b), None).await;
         let keys: Vec<&String> = json["data"][0].as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["id", "ownCount", "recipeCount", "svg"]);
+        assert_eq!(
+            keys,
+            ["icon", "id", "name", "ownCount", "recipeCount", "svg"]
+        );
 
         // Shared with B: now in B's list. B's own recipe counts as own, for A too globally.
         add_recipe_member(&state, "recipe_viewers", private, uid_b).await;
@@ -8580,14 +8583,11 @@ mod free_tags {
             assert_eq!(save(&app, &token_b, id, &tags).await.0, StatusCode::OK);
         }
 
-        // Prefix matches first (by count, then id), then the rest.
+        // Prefix matches first (by count, then id), then the rest. An unused tag with an operator SVG is not found
+        // since #763 (it stays in the plain list).
         assert_eq!(
             list(&app, &token_a, "?q=%20%23VEG").await,
-            [
-                ("Vegan".into(), 2, 0),
-                ("Vegetarisch".into(), 0, 0),
-                ("Kaum vegan".into(), 1, 0),
-            ]
+            [("Vegan".into(), 2, 0), ("Kaum vegan".into(), 1, 0),]
         );
         assert_eq!(
             list(&app, &token_a, "?q=veg&limit=1").await,
@@ -8605,9 +8605,13 @@ mod free_tags {
         // Umlauts match case-insensitively; `limit` only counts for the search,
         // an unknown `sort` only for the plain list.
         exec_sql(&state, "INSERT INTO tags (id, svg) VALUES ('Äpfel', 'abc')").await;
+        let id = create_test_recipe(&app, &token_b, "R").await["id"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(save(&app, &token_b, id, &["äpfel"]).await.0, StatusCode::OK);
         assert_eq!(
             list(&app, &token_a, "?q=%C3%A4p").await,
-            [("Äpfel".into(), 0, 0)]
+            [("Äpfel".into(), 1, 0)]
         );
         assert_eq!(list(&app, &token_a, "?q=veg&sort=x&limit=1").await.len(), 1);
         assert_eq!(list(&app, &token_a, "?limit=100").await.len(), 2);
@@ -13235,5 +13239,318 @@ mod tag_tokens {
         assert_eq!(status, StatusCode::OK, "{json}");
         assert_eq!(json["text"], "Wie {Eigene kreation}");
         assert_eq!(get_note(&app, &token, id).await, "Wie {Eigene kreation}");
+    }
+}
+
+/// Foodly-FE #763: tag variants (name + icon, id `name~icon`), created by recipe saves.
+mod tag_variants {
+    use super::*;
+
+    async fn save(app: &axum::Router, token: &str, id: i64, tags: &[&str]) -> (StatusCode, Value) {
+        send_json(
+            app,
+            "PUT",
+            &format!("/api/v1/recipes/{id}"),
+            Some(token),
+            Some(serde_json::json!({
+                "name": "R", "tags": tags, "source": null, "time": null,
+                "workMinutes": null, "overallMinutes": null, "sizeNumber": null,
+                "sizeText": null, "notes": [], "mainImage": null, "images": [], "sections": []
+            })),
+        )
+        .await
+    }
+
+    async fn setup() -> (AppState, axum::Router, String, i64) {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let id = create_test_recipe(&app, &token, "R").await["id"]
+            .as_i64()
+            .unwrap();
+        (state, app, token, id)
+    }
+
+    async fn search(app: &axum::Router, token: &str, q: &str) -> Vec<Value> {
+        let (status, json) = send_json(
+            app,
+            "GET",
+            &format!("/api/v1/tags?q={q}&limit=50"),
+            Some(token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        json["data"].as_array().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn saves_create_variants() {
+        let (state, app, token, id) = setup().await;
+        exec_sql(
+            &state,
+            "INSERT INTO tags (id) VALUES ('A~b'), ('Vegan'); \
+             INSERT INTO tags (id, svg) VALUES ('BBQ & Grill', 'abc')",
+        )
+        .await;
+        let name40 = "a".repeat(40);
+        let ref64 = format!("lucide:{}", "x".repeat(64));
+        let long = format!("{name40}~{ref64}");
+        let expected_long = format!("A{}~{ref64}", "a".repeat(39));
+        for (input, expected) in [
+            // An existing id is kept as is, even with a `~` (legacy).
+            ("A~b", "A~b"),
+            ("a~B", "A~b"),
+            ("123~lucide:leaf", "123~lucide:leaf"),
+            ("#vegan~fluent:1f331", "Vegan~fluent:1f331"),
+            // The spelling of an existing variant with the same name wins.
+            ("bbq  &  grill~tabler:flame", "BBQ & Grill~tabler:flame"),
+            ("🌶~tabler:pepper", "🌶~tabler:pepper"),
+            (long.as_str(), expected_long.as_str()),
+        ] {
+            let (status, json) = save(&app, &token, id, &[input]).await;
+            assert_eq!(status, StatusCode::OK, "{input}: {json}");
+            assert_eq!(json["tags"], serde_json::json!([expected]), "{input}");
+        }
+        // Spellings of one variant in one payload: one tag; an existing variant is matched by name and icon.
+        let (status, json) = save(
+            &app,
+            &token,
+            id,
+            &[
+                "vegan~fluent:1f331",
+                "VEGAN~fluent:1f331",
+                "Vegan",
+                "veGAN~lucide:leaf",
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(
+            json["tags"],
+            serde_json::json!(["Vegan~fluent:1f331", "Vegan", "Vegan~lucide:leaf"])
+        );
+
+        let (_, json) = send_json(&app, "GET", "/api/v1/tags", Some(&token), None).await;
+        let tags: Vec<(String, Value, Value)> = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["id"].as_str().unwrap().into(),
+                    t["name"].clone(),
+                    t["icon"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            tags,
+            [
+                ("BBQ & Grill".into(), "BBQ & Grill".into(), Value::Null),
+                ("Vegan".into(), "Vegan".into(), Value::Null),
+                (
+                    "Vegan~fluent:1f331".into(),
+                    "Vegan".into(),
+                    "fluent:1f331".into()
+                ),
+                (
+                    "Vegan~lucide:leaf".into(),
+                    "Vegan".into(),
+                    "lucide:leaf".into()
+                ),
+            ]
+        );
+        let (_, json) = send_json(&app, "GET", "/api/v1/tags?q=a~b", Some(&token), None).await;
+        assert!(json["data"].as_array().unwrap().is_empty());
+        let (_, json) = send_json(&app, "GET", "/api/v1/tags?q=123", Some(&token), None).await;
+        assert!(json["data"].as_array().unwrap().is_empty(), "unused since");
+    }
+
+    #[tokio::test]
+    async fn invalid_variants_are_rejected() {
+        let (_state, app, token, id) = setup().await;
+        let long = format!("{}~lucide:leaf", "a".repeat(41));
+        let long_ref = format!("Vegan~lucide:{}", "x".repeat(65));
+        let svg = format!("Vegan~svg:{}", "a".repeat(64));
+        for input in [
+            "Vegan~lucide:Leaf",
+            "Vegan~emoji:leaf",
+            "Vegan~lucide:",
+            "Vegan~",
+            "Vegan~lucide:leaf ",
+            long_ref.as_str(),
+            svg.as_str(),
+            // `~` in the name.
+            "Foo~bar",
+            "a~b~lucide:leaf",
+            long.as_str(),
+            "~lucide:leaf",
+        ] {
+            let (status, json) = save(&app, &token, id, &[input]).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{input}: {json}");
+        }
+        let (_, json) = send_json(&app, "GET", "/api/v1/tags", Some(&token), None).await;
+        assert!(json["data"].as_array().unwrap().is_empty(), "{json}");
+    }
+
+    /// The search runs over the name: every variant with its count, never over the ref.
+    #[tokio::test]
+    async fn search_finds_variants_by_name() {
+        let (_state, app, token, id) = setup().await;
+        let (other, _) = register_test_user(&app, "B", "b@example.com", "password123").await;
+        let second = create_test_recipe(&app, &other, "S").await["id"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(
+            save(&app, &token, id, &["Vegan", "Vegan~fluent:1f331"])
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            save(
+                &app,
+                &other,
+                second,
+                &["vegan~fluent:1f331", "Vegetarisch~lucide:leaf"]
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let found: Vec<(Value, Value, Value, i64)> = search(&app, &other, "veg")
+            .await
+            .iter()
+            .map(|t| {
+                (
+                    t["id"].clone(),
+                    t["name"].clone(),
+                    t["icon"].clone(),
+                    t["recipeCount"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "Vegan~fluent:1f331".into(),
+                    "Vegan".into(),
+                    "fluent:1f331".into(),
+                    2
+                ),
+                ("Vegan".into(), "Vegan".into(), Value::Null, 1),
+                (
+                    "Vegetarisch~lucide:leaf".into(),
+                    "Vegetarisch".into(),
+                    "lucide:leaf".into(),
+                    1
+                ),
+            ]
+        );
+        for q in ["fluent", "leaf", "1f331", "~"] {
+            assert!(search(&app, &token, q).await.is_empty(), "{q}");
+        }
+    }
+
+    /// Existing tags keep their ids; name and icon are derived from the id, and the CHECK holds them together.
+    #[tokio::test]
+    async fn existing_tags_keep_their_ids() {
+        let (state, app, token, id) = setup().await;
+        exec_sql(
+            &state,
+            "INSERT INTO tags (id) VALUES ('A~b'), ('Low  carb'); \
+             INSERT INTO tags (id, svg) VALUES ('BBQ & Grill', 'abc')",
+        )
+        .await;
+        assert_eq!(
+            save(&app, &token, id, &["A~b", "Low  carb", "BBQ & Grill"])
+                .await
+                .0,
+            StatusCode::OK
+        );
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        let (_, json) = send_json(&app, "GET", "/api/v1/tags", Some(&token), None).await;
+        let tags: Vec<(Value, Value, Value)> = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["id"].clone(), t["name"].clone(), t["icon"].clone()))
+            .collect();
+        assert_eq!(
+            tags,
+            [
+                ("A~b".into(), "A~b".into(), Value::Null),
+                ("BBQ & Grill".into(), "BBQ & Grill".into(), Value::Null),
+                ("Low  carb".into(), "Low  carb".into(), Value::Null),
+            ]
+        );
+        assert_eq!(
+            get_recipe_json(&app, &token, id).await["tags"],
+            serde_json::json!(["A~b", "Low  carb", "BBQ & Grill"])
+        );
+        assert!(
+            try_exec_sql(&state, "INSERT INTO tags (id, name) VALUES ('X', 'Y')")
+                .await
+                .is_err()
+        );
+        // Renaming by id (as 029 does) carries name and icon along.
+        exec_sql(
+            &state,
+            "UPDATE tags SET id = 'Low carb' WHERE id = 'Low  carb'; \
+             INSERT INTO tags (id) VALUES ('Reis~lucide:wheat')",
+        )
+        .await;
+        let (_, json) = send_json(&app, "GET", "/api/v1/tags?q=low", Some(&token), None).await;
+        assert_eq!(json["data"][0]["name"], "Low carb");
+    }
+
+    /// A legacy id that looks like a variant (backfilled `name = id`, no icon) is reused, not a 500; spellings come
+    /// from existing variants (also umlauts); tokens with a variant id follow its spelling (#762).
+    #[tokio::test]
+    async fn legacy_ids_spellings_and_tokens() {
+        let (state, app, token, id) = setup().await;
+        exec_sql(
+            &state,
+            "INSERT INTO tags (id, name) VALUES ('Foo~lucide:leaf', 'Foo~lucide:leaf'); \
+             INSERT INTO tags (id) VALUES ('Äpfel~fluent:1f34e'), ('Reis~lucide:wheat')",
+        )
+        .await;
+        let (status, json) = save(&app, &token, id, &["#foo ~lucide:leaf"]).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["tags"], serde_json::json!(["Foo~lucide:leaf"]));
+        let (status, json) = save(
+            &app,
+            &token,
+            id,
+            &["#foo~lucide:leaf", "äpfel~lucide:apple", "REIS"],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(
+            json["tags"],
+            serde_json::json!(["Foo~lucide:leaf", "Äpfel~lucide:apple", "Reis"])
+        );
+
+        let body = serde_json::json!({
+            "name": "{reis~lucide:wheat} {!äpfel~lucide:apple}", "tags": ["vegan~fluent:1f331"],
+            "source": null, "time": null, "workMinutes": null, "overallMinutes": null,
+            "sizeNumber": null, "sizeText": null, "notes": ["{VEGAN~fluent:1f331}"],
+            "mainImage": null, "images": [], "sections": []
+        });
+        let (status, json) = send_json(
+            &app,
+            "PUT",
+            &format!("/api/v1/recipes/{id}"),
+            Some(&token),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["name"], "{Reis~lucide:wheat} {!Äpfel~lucide:apple}");
+        assert_eq!(json["notes"], serde_json::json!(["{Vegan~fluent:1f331}"]));
     }
 }

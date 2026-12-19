@@ -168,8 +168,10 @@ the `name` (so the frontend can render without fetching the catalog).
 
 | Field         | Type             | Notes                                                                        |
 |---------------|------------------|------------------------------------------------------------------------------|
-| `id`          | `TagId` (string) | The tag name **is** the ID (e.g. `"Hauptgericht"`), unique case-insensitively. |
-| `svg`         | `Hash \| null`   | Hash/filename of an optional SVG icon. `null` = no icon. A tag with an icon is *curated*. |
+| `id`          | `TagId` (string) | `name` without an icon, `name~icon` with one (#763, e.g. `"Vegan~fluent:1f331"`), unique case-insensitively. Ids from before #763 stay as they were. |
+| `name`        | `string`         | What is shown, searched and compared (`"Vegan"`). Contains no `~` for tags created since #763. |
+| `icon`        | `string \| null` | Icon ref: `lucide:<name>`, `tabler:<name>`, `fluent:<codepoints>`, `svg:<64 hex>` (operator icons only), or `null`. |
+| `svg`         | `Hash \| null`   | Hash/filename of an operator SVG icon (`GET /tags/:id/icon`). `null` = none. Such tags are always listed. |
 | `recipeCount` | `number`         | API only: all recipes with this tag, of all users (global like hashtags, #694). |
 | `ownCount`    | `number`         | API only: the requesting user's own recipes among them.                      |
 
@@ -178,6 +180,11 @@ the `name` (so the frontend can render without fetching the catalog).
 > a unique index on `lower(id)` (migration 018, which merged colliding spellings into the curated, else the smallest
 > id). Migration 029 (#714) renamed the tags without an icon to the canonical spelling once; curated tags keep the
 > admin's name.
+>
+> **Variants** (#763, #695): „Vegan“, „Vegan 🌱“ and „Vegan 🥦“ are separate tags with the same `name`. The id is
+> derived from name and icon, so the FE can build a variant offline. A variant's icon never changes; switching icons
+> means switching to another variant. The database holds them together with `CHECK (id = name || coalesce('~' || icon,
+> ''))` (migration 031).
 
 > **Important:** Because `tagId = name`, renaming a tag changes its id. In the database `recipe_tags` follows
 > (`ON UPDATE CASCADE`, 029), but clients holding the old id only see the new one with the recipe's next sync. If tags

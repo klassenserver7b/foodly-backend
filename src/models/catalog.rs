@@ -6,7 +6,13 @@ use serde::Serialize;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tag {
+    /// `name`, or `name~icon` for a variant with an icon (#763).
     pub id: String,
+    /// What is shown, searched and compared.
+    pub name: String,
+    /// Icon ref (`lucide:…`, `tabler:…`, `fluent:…`, `svg:…`) or `None`.
+    pub icon: Option<String>,
+    /// Hash of an operator SVG (`GET /tags/{id}/icon`).
     pub svg: Option<String>,
     /// All recipes with this tag, of all users (global like hashtags, #694).
     pub recipe_count: i64,

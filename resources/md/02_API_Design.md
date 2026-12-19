@@ -800,6 +800,20 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > renamed every existing tag without an icon to its canonical spelling once (see `04_Database_Layout.md`), so after it
 > every tag is canonical or curated.
 
+> **Tag variants** (Foodly-FE #763, #695): a tag is a name plus an optional icon, its id is `name` or `name~icon`
+> (`"Vegan~fluent:1f331"`). `tags` takes ids; each entry is resolved like this:
+> 1. An entry that is an **existing id** (case-insensitively) keeps that id as is, even one with a `~` from before #763.
+> 2. Otherwise it is split at the first `~` into name and icon ref. Normalizing, canonical spelling and the 40-character
+>    limit apply to the **name only**; the ref is kept unchanged.
+> 3. An existing variant with the same name (case-insensitively) and the same icon is used.
+> 4. Otherwise a new variant is created. Its name takes the exact spelling of an existing variant with the same name,
+>    otherwise the canonical spelling: `vegan~fluent:1f331` with an existing `Vegan` → `Vegan~fluent:1f331`,
+>    `#vegan~fluent:1f331` → `Vegan~fluent:1f331`, `123~lucide:leaf` stays.
+>
+> `422` for a new variant whose ref does not match `^(lucide|tabler|fluent):[a-z0-9-]{1,64}$`, for an `svg:` ref
+> (those exist only from operator icons), and for a `~` in the name (`Foo~bar` and `a~b~lucide:leaf` when they are not
+> existing ids). There is no icon catalog in the backend: a ref is only checked syntactically.
+
 > **Tag tokens in texts** (create, update and copy, Foodly-FE #762): the FE renders `{Tag}` and `{!Tag}` in TagText
 > fields as tag chips and matches the id exactly. A save therefore rewrites every token whose name matches **exactly
 > one** existing tag (normalized and case-insensitive as above) to that tag's id: `{eigene  kreation}` →
@@ -1773,16 +1787,18 @@ Global, read-only catalogs. The frontend loads these once at startup (`CatalogPr
 
 ### `GET /api/v1/tags`
 
-Without `q`: the **curated** tags (those with an icon) and the tags on recipes the user can see as owner, editor or
-viewer; tags only on other people's private recipes are not listed, so the list stays small. Unused tags without an
-icon drop out.
+Without `q`: the tags with an operator SVG (`svg`, always listed, because texts such as `{Portionen}` use them without
+a recipe tag) and the tags on recipes the user can see as owner, editor or viewer; tags only on other people's private
+recipes are not listed, so the list stays small. Unused tags without an SVG drop out. Every variant (#763) is its own
+entry.
 
 With `q` (Foodly-FE #694, option A): a **search over all tags of all users**, visible or not, for the tag picker.
 `q` is normalized like a tag (trimmed, whitespace collapsed, one leading `#` removed) and matched case-insensitively
-against the normalized tag name: names that start with `q` come first, then names that contain it; within each, by
-`recipeCount` desc, then `id`. `limit` (default 10, 1–50, otherwise `422`) caps the results; `sort` is ignored. An
-empty `q` is the plain list. `limit` only applies to the search and `sort` only to the plain list (an invalid `sort`
-is `422` there). Unused tags without an icon are not found.
+against the normalized tag `name`, never the icon ref (`fluent` finds nothing): names that start with `q` come first,
+then names that contain it; within each, by `recipeCount` desc, then `id`. All variants of a name are found, each with
+its own counts. `limit` (default 10, 1–50, otherwise `422`) caps the results; `sort` is ignored. An empty `q` is the
+plain list. `limit` only applies to the search and `sort` only to the plain list (an invalid `sort` is `422` there).
+Unused tags are not found, also those with an SVG (since #763).
 
 **Query:** `q`, `limit` (see above); `sort` — `name` (default, by `id`) or `usage` (`ownCount` desc, then
 `recipeCount` desc, then `id`).
@@ -1791,14 +1807,16 @@ is `422` there). Unused tags without an icon are not found.
 ```json
 {
   "data": [
-    { "id": "Hauptgericht", "svg": null, "recipeCount": 12, "ownCount": 5 },
-    { "id": "Vegan", "svg": "vegan", "recipeCount": 0, "ownCount": 0 }
+    { "id": "Hauptgericht", "name": "Hauptgericht", "icon": null, "svg": null, "recipeCount": 12, "ownCount": 5 },
+    { "id": "Vegan~fluent:1f331", "name": "Vegan", "icon": "fluent:1f331", "svg": null, "recipeCount": 3, "ownCount": 1 },
+    { "id": "Portionen", "name": "Portionen", "icon": null, "svg": "ab12…", "recipeCount": 0, "ownCount": 0 }
   ]
 }
 ```
 
-> `tag.id` **is** the display name (e.g. `"Hauptgericht"`), unique case-insensitively. `svg` is a hash/filename of an
-> optional icon SVG, or `null`. The numbers are global, like hashtags (Foodly-FE #694), in the list and the search:
+> `tag.id` is `name` or `name~icon` (#763), unique case-insensitively. Show, search and compare `name`, never the id.
+> `icon` is the ref (`lucide:…`, `tabler:…`, `fluent:…`, later `svg:…`) or `null`. `svg` is a hash/filename of an
+> operator icon SVG (`GET /tags/:id/icon`), or `null`. The numbers are global, like hashtags (Foodly-FE #694), in the list and the search:
 > `recipeCount` counts **all** recipes with this tag, whether or not the user can see them; `ownCount` the user's own
 > among them. Only names and numbers are shown, never which recipes or whose. Tags are created by recipe saves (see
 > [`POST /api/v1/recipes`](#post-apiv1recipes)) in the canonical spelling (#714); another spelling of an existing tag
@@ -2036,7 +2054,7 @@ server → client (event):    { type: string, payload?: unknown }   // no id
 | `recipes.list`     | request      | List accessible recipes (preview data)                                              |
 | `recipes.get`      | request      | Get full recipe by ID                                                               |
 | `categories.list`  | request      | List user's categories                                                              |
-| `tags.list`        | request      | List tags                                                                           |
+| `tags.list`        | request      | List tags (same fields and rules as `GET /tags`: `name`, `icon`, `svg`, #763)       |
 | `ingredients.list` | request      | List ingredient catalog                                                             |
 | `users.list`       | request      | List all users (for catalog/invite dropdown, deprecated in favor of `users.search`) |
 | `users.search`     | request      | Search users by name for invite dropdowns                                           |
