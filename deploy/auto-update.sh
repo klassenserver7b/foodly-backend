@@ -38,6 +38,26 @@ pre_deploy_backup() {
   compose --profile backup run --rm --build backup
 }
 
+# Keeps the VM's disk from filling up with every release (old Rust base layers ~1.7 GB each, Foodly-FE #779): build cache
+# down to 1500 MB, dangling images gone. Never -a, no volume or system prune: the restic cache volume stays. Only runs
+# after a successful deploy; a failure here is logged and never fails the deploy.
+cleanup_docker() {
+  local cmd out
+  for cmd in "builder prune -f --keep-storage 1500MB" "image prune -f"; do
+    if [[ "$DRY_RUN" == "1" ]]; then
+      log "dry run: docker $cmd"
+      continue
+    fi
+    # shellcheck disable=SC2086 # $cmd is a fixed list of words
+    if out="$(docker $cmd 2>&1)"; then
+      log "cleanup: docker $cmd: $(grep -i 'reclaimed' <<<"$out" || printf 'done')"
+    else
+      log "cleanup: docker $cmd failed: ${out:-no output}"
+    fi
+  done
+  return 0
+}
+
 wait_for_health() {
   local sha="$1" deadline body
   deadline=$((SECONDS + HEALTH_TIMEOUT_SECONDS))
@@ -88,6 +108,8 @@ main() {
     log "dry run: git checkout --detach $target"
     log "dry run: FOODLY_COMMIT=$target docker compose -f docker-compose.prod.yml --env-file .env.prod build backend"
     log "dry run: docker compose ... up -d, then wait up to ${HEALTH_TIMEOUT_SECONDS}s for /api/v1/health"
+    log "dry run: after a successful deploy:"
+    cleanup_docker
     return 0
   fi
 
@@ -106,6 +128,7 @@ main() {
   wait_for_health "$target"
   printf '%s\n' "$target" >"$DEPLOYED_FILE"
   log "deployed $target"
+  cleanup_docker
 }
 
 # Everything runs from main: the checkout above can replace this file, and bash reads a script while it runs.

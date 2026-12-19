@@ -125,6 +125,27 @@ journalctl -u foodly-update -n 50   # log of the last runs
 - `up -d` doesn't restart Caddy for a changed `deploy/Caddyfile`; run
   `docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod restart caddy` after such a release.
 
+### Speicherplatz / Wartung
+
+Each release builds a new image, and Docker's build cache keeps the old layers (a Rust base image is ~1.7 GB per Rust
+version). After every **successful** deploy (build, `up -d` and health check passed) `auto-update.sh` therefore runs:
+
+```bash
+docker builder prune -f --keep-storage 1500MB   # build cache down to 1.5 GB
+docker image prune -f                           # dangling images only, no -a: tagged and running images stay
+```
+
+A failed build or health check skips this. A failing prune is only logged (`journalctl -u foodly-update`) and does not
+fail the deploy. Deliberately **not** cleaned up: volumes (no `docker volume prune`, no `docker system prune`), so the
+backup cache `foodly_restic_cache` and the database stay, and the 4 GB swap file.
+
+Check the usage with `docker system df` (images, build cache, volumes) and `df -h /`. To clean up by hand, run the two
+commands above.
+
+Optional, not set up automatically: a builder GC limit in `/etc/docker/daemon.json`,
+`{"builder": {"gc": {"enabled": true, "defaultKeepStorage": "2GB"}}}`. It needs `sudo systemctl restart docker`, which
+stops the stack for a moment.
+
 ## License
 
 See the [LICENSE](LICENSE) file for more information.
