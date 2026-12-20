@@ -4,6 +4,11 @@ Release-Ablauf und Versionsschema: Entscheidung 0009 im FE-Repo (`P1umPudding/Fo
 `docs/decisions/0009-releases.md`, dort auch `docs/deployment.md` Abschnitt 6). Die Version steht in `Cargo.toml`
 und wird von `GET /api/v1/health` als `version` geliefert.
 
+## 0.5.1 — 20.12.2026
+
+- Migration 032: alte SVG-Tags werden zu Varianten `Name~svg:<hash>`, die alten IDs bleiben als Aliase für Speichern
+  und Text-Tokens gültig; CLI `tag-icon` entfernt (Foodly-FE #764).
+
 ## 0.5.0 — 19.12.2026
 
 - Migration 030: `{…}`-Tags in Rezepttexten folgen den gespeicherten Tag-IDs, auch bei jedem Speichern
