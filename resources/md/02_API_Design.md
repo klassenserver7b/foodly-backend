@@ -742,7 +742,7 @@ Create a new recipe. The authenticated user becomes the `owner`.
 
 > A recipe may only reference images the caller owns or has uploaded (re-uploading identical bytes
 > counts), plus — on `PUT` — images already attached to this recipe, so an editor keeps the owner's photos.
-> `POST /recipes/:id/copy` may reuse the source recipe's images (the copy keeps referencing them, so their owner
+> `POST /recipes/:id/copy` and `POST /recipes/from-public-link` may reuse the source recipe's images (the copy keeps referencing them, so their owner
 > cannot delete them while the copy exists). Anything else, including unknown ids, is
 > `422` with a message naming the field (`mainImage: …` / `images[2]: …`).
 
@@ -889,6 +889,27 @@ Create a personal copy of a recipe. The authenticated user becomes the owner of 
 - `403 Forbidden` — no read access to the source recipe (checked before the body).
 - `404 Not Found` — source recipe does not exist.
 - `422 Unprocessable` — body fails validation (missing or empty name, image the caller may not use, etc.).
+
+### `POST /api/v1/recipes/from-public-link`
+
+Saves a publicly shared recipe as the caller's own (Foodly-FE #869). The link stands in for read access: the caller gets
+the copy and no access to the original.
+
+**Request:** `{ "recipeToken": "q5Yv…" }`, the token of a [public link](#public-recipe-links).
+
+The copy has the content [`GET /public/recipes/:token`](#get-apiv1publicrecipestoken) shows, under exactly the same name
+(no ` (Copy)`): sections, ingredients with their catalog link and `displayName`, tags, nutrition, images, source, notes.
+Shares, ratings, comments and personal notes are not copied. The original stays unchanged. The copy references the same
+images, so they stay when the original is deleted.
+As with every save, `{…}` tag tokens in texts take the spelling of the stored tag.
+
+**Response `200 OK`:** *(full recipe object of the new copy, as for `POST /recipes/:id/copy`)*
+
+**Errors:**
+- `401 Unauthorized` — not signed in.
+- `404 Not Found` — unknown token (also after the recipe was deleted).
+- `410 Gone` — code `LINK_GONE`: the link was revoked or has expired.
+- `422 Unprocessable` — `recipeToken` missing or not a string.
 
 ---
 
@@ -2298,6 +2319,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/recipes/:id`                 | yes  | Update recipe                                    |
 | `DELETE` | `/api/v1/recipes/:id`                 | yes  | Delete recipe                                    |
 | `POST`   | `/api/v1/recipes/:id/copy`            | yes  | Copy recipe to own                               |
+| `POST`   | `/api/v1/recipes/from-public-link`    | yes  | Save a publicly shared recipe as own             |
 | `PUT`    | `/api/v1/recipes/:id/editors`         | yes  | Set editor list                                  |
 | `PUT`    | `/api/v1/recipes/:id/viewers`         | yes  | Set viewer list                                  |
 | `PUT`    | `/api/v1/recipes/:id/groups`          | yes  | Set editor and viewer groups                     |

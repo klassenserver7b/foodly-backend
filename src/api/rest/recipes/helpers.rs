@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use crate::models::public_link::PublicRecipe;
 use crate::models::recipe::{
     CreateRecipe, CreateSection, ImageRef, IngredientRef, Nutrition, Recipe, RecipeIngredient,
     RecipeRole, Section,
@@ -862,29 +863,54 @@ pub(super) fn create_recipe_copy(original: Recipe) -> CreateRecipe {
         notes: original.notes,
         main_image: original.main_image.map(|img| img.id),
         images: original.images.into_iter().map(|img| img.id).collect(),
-        sections: original
-            .sections
-            .into_iter()
-            .map(|s| CreateSection {
-                name: s.name,
-                ingredients: s
-                    .ingredients
-                    .into_iter()
-                    .map(|i| crate::models::recipe::CreateRecipeIngredient {
-                        ingredient: i.ingredient.map(|ing| ing.id),
-                        text: i.text,
-                        amount: i.amount,
-                        amount_prefix: i.amount_prefix,
-                        unit: i.unit,
-                        display_name: i.display_name,
-                    })
-                    .collect(),
-                steps: s.steps,
-            })
-            .collect(),
+        sections: copy_sections(original.sections),
         nutrition: Some(original.nutrition),
         base_updated_at: None,
     }
+}
+
+/// The copy of a publicly shared recipe (Foodly-FE #869): what the public view
+/// shows and nothing else, under the same name.
+pub(super) fn create_public_recipe_copy(original: PublicRecipe) -> CreateRecipe {
+    CreateRecipe {
+        name: original.name,
+        tags: original.tags,
+        source: original.source,
+        time: original.time,
+        work_minutes: original.work_minutes,
+        overall_minutes: original.overall_minutes,
+        size_number: original.size_number,
+        size_text: original.size_text,
+        size_note: original.size_note,
+        notes: original.notes,
+        main_image: original.main_image.map(|img| img.id),
+        images: original.images.into_iter().map(|img| img.id).collect(),
+        sections: copy_sections(original.sections),
+        nutrition: Some(original.nutrition),
+        base_updated_at: None,
+    }
+}
+
+fn copy_sections(sections: Vec<Section>) -> Vec<CreateSection> {
+    sections
+        .into_iter()
+        .map(|s| CreateSection {
+            name: s.name,
+            ingredients: s
+                .ingredients
+                .into_iter()
+                .map(|i| crate::models::recipe::CreateRecipeIngredient {
+                    ingredient: i.ingredient.map(|ing| ing.id),
+                    text: i.text,
+                    amount: i.amount,
+                    amount_prefix: i.amount_prefix,
+                    unit: i.unit,
+                    display_name: i.display_name,
+                })
+                .collect(),
+            steps: s.steps,
+        })
+        .collect()
 }
 
 #[derive(QueryableByName)]

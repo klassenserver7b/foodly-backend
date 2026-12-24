@@ -9721,6 +9721,257 @@ mod public_links {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    async fn save_copy(
+        app: &axum::Router,
+        token: Option<&str>,
+        link_token: &Value,
+    ) -> (StatusCode, Value) {
+        send_json(
+            app,
+            "POST",
+            "/api/v1/recipes/from-public-link",
+            token,
+            Some(serde_json::json!({ "recipeToken": link_token })),
+        )
+        .await
+    }
+
+    /// Everything of a recipe that belongs to its content; section and line ids
+    /// are the copy's own.
+    fn content(recipe: &Value) -> Value {
+        let mut content = serde_json::Map::new();
+        for key in [
+            "name",
+            "tags",
+            "source",
+            "time",
+            "workMinutes",
+            "overallMinutes",
+            "sizeNumber",
+            "sizeText",
+            "sizeNote",
+            "notes",
+            "mainImage",
+            "images",
+            "sections",
+            "nutrition",
+        ] {
+            assert!(recipe.get(key).is_some(), "{key} is missing: {recipe}");
+            content.insert(key.into(), recipe[key].clone());
+        }
+        for section in content["sections"].as_array_mut().unwrap() {
+            section.as_object_mut().unwrap().remove("id");
+            for line in section["ingredients"].as_array_mut().unwrap() {
+                line.as_object_mut().unwrap().remove("id");
+            }
+        }
+        Value::Object(content)
+    }
+
+    #[tokio::test]
+    async fn saving_a_public_recipe_copies_its_content_only() {
+        use foodly_backend::services::image_cleanup::cleanup_orphan_images;
+
+        // Own storage directory: the image cleanup below deletes files.
+        let dir = std::env::temp_dir().join(format!("foodly-869-{}", std::process::id()));
+        let state = AppState {
+            image_storage_path: dir.clone(),
+            ..test_state().await
+        };
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (viewer, viewer_id) = user(&app, "Viewer").await;
+        let (guest, guest_id) = user(&app, "Guest").await;
+        exec_sql(
+            &state,
+            "INSERT INTO ingredients (id, name) OVERRIDING SYSTEM VALUE VALUES (900001, 'Testmehl Type 1'); \
+             INSERT INTO ingredient_aliases (ingredient_id, alias) VALUES (900001, 'Testmehl')",
+        )
+        .await;
+        let main = upload_image_id(&app, &owner, &test_png(b"869 main")).await;
+        let gallery = upload_image_id(&app, &owner, &test_png(b"869 gallery")).await;
+        let body = serde_json::json!({
+            "name": "Ofengemüse",
+            "tags": ["vegan", "Schnell"],
+            "source": "https://example.com/ofengemuese",
+            "time": "abends",
+            "workMinutes": 15,
+            "overallMinutes": 45,
+            "sizeNumber": 2.5,
+            "sizeText": "Portionen",
+            "sizeNote": "1 Blech",
+            "notes": ["Schmeckt auch kalt"],
+            "mainImage": main,
+            "images": [main, gallery],
+            "sections": [
+                {
+                    "name": "Teig",
+                    "ingredients": [
+                        { "ingredient": 900_001, "displayName": "Testmehl", "amount": "500", "unit": "g" },
+                        { "text": "Karotten", "amount": "3", "amountPrefix": "ca." }
+                    ],
+                    "steps": ["Schneiden", "Backen"]
+                },
+                { "name": null, "ingredients": [], "steps": ["Servieren"] }
+            ],
+            "nutrition": { "kcal": 420.0, "protein": 12.0, "carbs": 50.0, "fat": 9.5 }
+        });
+        let (status, original) =
+            send_json(&app, "POST", "/api/v1/recipes", Some(&owner), Some(body)).await;
+        assert!(status.is_success(), "{original}");
+        assert!(original["nutrition"].is_object());
+        let recipe = original["id"].as_i64().unwrap();
+        let uri = format!("/api/v1/recipes/{recipe}");
+        for (method, path, who, payload) in [
+            (
+                "PUT",
+                "viewers",
+                &owner,
+                serde_json::json!({ "userIds": [viewer_id] }),
+            ),
+            (
+                "PUT",
+                "notes/me",
+                &owner,
+                serde_json::json!({ "text": "Geheime Notiz" }),
+            ),
+            (
+                "PUT",
+                "ratings/me",
+                &viewer,
+                serde_json::json!({ "rating": 4.5 }),
+            ),
+            (
+                "POST",
+                "comments",
+                &viewer,
+                serde_json::json!({ "text": "Geheimer Kommentar" }),
+            ),
+        ] {
+            let path = format!("{uri}/{path}");
+            let (status, body) = send_json(&app, method, &path, Some(who), Some(payload)).await;
+            assert!(status.is_success(), "{path}: {body}");
+        }
+        let (_, before) = send_json(&app, "GET", &uri, Some(&owner), None).await;
+
+        let (_, link) = create_link(&app, &owner, recipe, Value::Null).await;
+        let (status, copy) = save_copy(&app, Some(&guest), &link["token"]).await;
+        assert_eq!(status, StatusCode::OK, "{copy}");
+
+        let (_, _, public) = public_get(&app, link["token"].as_str().unwrap()).await;
+        assert_eq!(content(&copy), content(&public));
+        assert_eq!(copy["name"], "Ofengemüse");
+        let line = &copy["sections"][0]["ingredients"][0];
+        assert_eq!(line["ingredient"]["id"], 900_001);
+        assert_eq!(line["displayName"], "Testmehl");
+
+        // The caller's own recipe, without anything personal of the original.
+        assert_ne!(copy["id"], original["id"]);
+        assert_eq!(copy["owner"], guest_id);
+        assert_eq!(copy["myRole"], "owner");
+        for key in [
+            "editors",
+            "viewers",
+            "editorGroups",
+            "viewerGroups",
+            "rating",
+        ] {
+            assert_eq!(copy[key], serde_json::json!([]), "{key}");
+        }
+        let copy_uri = format!("/api/v1/recipes/{}", copy["id"]);
+        let (_, comments) = send_json(
+            &app,
+            "GET",
+            &format!("{copy_uri}/comments"),
+            Some(&guest),
+            None,
+        )
+        .await;
+        assert_eq!(comments["data"], serde_json::json!([]));
+        let (_, note) = send_json(
+            &app,
+            "GET",
+            &format!("{copy_uri}/notes/me"),
+            Some(&guest),
+            None,
+        )
+        .await;
+        assert!(!note.to_string().contains("Geheim"), "{note}");
+
+        // The original is untouched and still closed to the caller.
+        let (_, after) = send_json(&app, "GET", &uri, Some(&owner), None).await;
+        assert_eq!(after, before);
+        let (status, _) = send_json(&app, "GET", &uri, Some(&guest), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Its images survive the original.
+        let (status, _) = send_json(&app, "DELETE", &uri, Some(&owner), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        exec_sql(
+            &state,
+            "UPDATE images SET uploaded_at = now() - interval '48 hours'; \
+             UPDATE image_releases SET released_at = now() - interval '48 hours'",
+        )
+        .await;
+        let report = cleanup_orphan_images(&state.pool, &state.image_storage_path, 24)
+            .await
+            .unwrap();
+        assert_eq!(report.images, 0);
+        let (_, kept) = send_json(&app, "GET", &copy_uri, Some(&guest), None).await;
+        assert_eq!(content(&kept), content(&copy));
+        assert_eq!(kept["mainImage"]["id"], main);
+        assert_eq!(kept["images"].as_array().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn saving_needs_an_account_and_a_live_link() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        let (guest, _) = user(&app, "Guest").await;
+        let recipe = create_test_recipe(&app, &owner, "Brot").await["id"]
+            .as_i64()
+            .unwrap();
+        let (_, live) = create_link(&app, &owner, recipe, Value::Null).await;
+        let (_, revoked) = create_link(&app, &owner, recipe, Value::Null).await;
+        revoke(&app, &owner, recipe, revoked["id"].as_i64().unwrap()).await;
+        let (_, expired) = create_link(&app, &owner, recipe, Value::Null).await;
+        exec_sql(
+            &state,
+            &format!(
+                "UPDATE recipe_public_links SET expires_at = now() - interval '1 second' WHERE id = {}",
+                expired["id"]
+            ),
+        )
+        .await;
+
+        let (status, _) = save_copy(&app, None, &live["token"]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        for link in [&revoked, &expired] {
+            let (status, body) = save_copy(&app, Some(&guest), &link["token"]).await;
+            assert_eq!(status, StatusCode::GONE, "{body}");
+            assert_eq!(body["error"]["code"], "LINK_GONE");
+        }
+        let (status, _) = save_copy(&app, Some(&guest), &"unbekannt".into()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = save_copy(&app, Some(&guest), &Value::Null).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let (_, list) = send_json(&app, "GET", "/api/v1/recipes", Some(&guest), None).await;
+        assert_eq!(list["data"], serde_json::json!([]), "nothing was created");
+        send_json(
+            &app,
+            "DELETE",
+            &format!("/api/v1/recipes/{recipe}"),
+            Some(&owner),
+            None,
+        )
+        .await;
+        let (status, _) = save_copy(&app, Some(&guest), &live["token"]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
     #[tokio::test]
     async fn public_read_is_rate_limited_per_ip() {
         let state = test_state().await;

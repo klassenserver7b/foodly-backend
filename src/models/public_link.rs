@@ -26,6 +26,14 @@ pub struct CreatePublicLink {
     pub expires_at: Option<serde_json::Value>,
 }
 
+/// Body of `POST /recipes/from-public-link`. Links to categories follow with
+/// Foodly-FE #872.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyFromPublicLink {
+    pub recipe_token: String,
+}
+
 /// The author as the public view shows them: the display name only.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -383,6 +383,9 @@ What `GET /public/recipes/:token` returns: the recipe content (`name`, `tags`, `
 `overallMinutes`, `sizeNumber`, `sizeText`, `sizeNote`, `notes`, `mainImage`, `images`, `sections`, `nutrition`, `updatedAt`) plus
 `author: { displayName }`. No recipe id, no user ids, no shares, ratings, comments or personal notes.
 
+`POST /recipes/from-public-link` (`{ recipeToken }`) saves exactly this content as a `Recipe` of the caller. The copy keeps
+no reference to the original.
+
 ## Permissions Matrix
 
 | Action                 | Owner | Editor | Viewer | Other |

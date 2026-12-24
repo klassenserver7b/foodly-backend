@@ -67,6 +67,7 @@ pub fn router() -> Router<AppState> {
         .route("/", get(list_recipes).post(create_recipe))
         .route("/search", post(search_recipes))
         .route("/sync-state", get(sync_state))
+        .route("/from-public-link", post(public_links::copy_from_link))
         .route(
             "/{id}",
             get(get_recipe).put(update_recipe).delete(delete_recipe),
