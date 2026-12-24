@@ -9775,6 +9775,646 @@ mod public_links {
     }
 }
 
+// ─── Invite links to recipes (Foodly-FE #868) ───────────────────────────
+
+mod share_invites {
+    use super::*;
+    use serde_json::json;
+
+    async fn user(app: &axum::Router, name: &str) -> (String, i64) {
+        let email = format!("{}@example.com", name.to_lowercase());
+        let (token, _) = register_test_user(app, name, &email, "password123").await;
+        let id = me_id(app, &token).await;
+        (token, id)
+    }
+
+    struct Fixture {
+        state: AppState,
+        app: axum::Router,
+        owner: String,
+        owner_id: i64,
+        recipe: i64,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let state = test_state().await;
+            let app = app(state.clone());
+            let (owner, owner_id) = user(&app, "Owner").await;
+            let recipe = create_test_recipe(&app, &owner, "Linsensuppe").await["id"]
+                .as_i64()
+                .unwrap();
+            Self {
+                state,
+                app,
+                owner,
+                owner_id,
+                recipe,
+            }
+        }
+
+        fn uri(&self, rest: &str) -> String {
+            format!("/api/v1/recipes/{}{rest}", self.recipe)
+        }
+
+        async fn create(&self, token: &str, body: Value) -> (StatusCode, Value) {
+            send_json(
+                &self.app,
+                "POST",
+                &self.uri("/invites"),
+                Some(token),
+                Some(body),
+            )
+            .await
+        }
+
+        /// An invite by the owner that has to work.
+        async fn invite(&self, body: Value) -> Value {
+            let (status, invite) = self.create(&self.owner, body).await;
+            assert_eq!(status, StatusCode::CREATED, "{invite}");
+            invite
+        }
+
+        async fn revoke(&self, token: &str, invite: &Value) -> StatusCode {
+            let uri = self.uri(&format!("/invites/{}", invite["id"]));
+            send_json(&self.app, "DELETE", &uri, Some(token), None)
+                .await
+                .0
+        }
+
+        async fn list(&self, token: &str) -> (StatusCode, Value) {
+            send_json(&self.app, "GET", &self.uri("/invites"), Some(token), None).await
+        }
+
+        /// `uses` as the owner's list shows it.
+        async fn uses(&self, invite: &Value) -> i64 {
+            let (_, list) = self.list(&self.owner).await;
+            list["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == invite["id"])
+                .expect("invite is listed")["uses"]
+                .as_i64()
+                .unwrap()
+        }
+
+        async fn accept(&self, token: &str, invite: &Value) -> (StatusCode, Value) {
+            accept_token(&self.app, token, invite["token"].as_str().unwrap()).await
+        }
+
+        async fn preview(&self, invite: &Value) -> (StatusCode, Value) {
+            let uri = format!(
+                "/api/v1/public/invites/{}",
+                invite["token"].as_str().unwrap()
+            );
+            send_json(&self.app, "GET", &uri, None, None).await
+        }
+
+        /// `(editors, viewers)` as the owner sees them.
+        async fn members(&self) -> (Value, Value) {
+            let (_, recipe) =
+                send_json(&self.app, "GET", &self.uri(""), Some(&self.owner), None).await;
+            (recipe["editors"].clone(), recipe["viewers"].clone())
+        }
+
+        async fn set(&self, list: &str, ids: &[i64]) {
+            let (status, body) = send_json(
+                &self.app,
+                "PUT",
+                &self.uri(&format!("/{list}")),
+                Some(&self.owner),
+                Some(json!({ "userIds": ids })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+
+        /// Shares the recipe with a new group of the owner.
+        async fn share_with_group(&self, role: &str, members: &[i64]) {
+            let (status, group) = send_json(
+                &self.app,
+                "POST",
+                "/api/v1/groups",
+                Some(&self.owner),
+                Some(json!({ "name": "Gruppe", "members": members })),
+            )
+            .await;
+            assert!(status.is_success(), "{group}");
+            let (editors, viewers) = match role {
+                "editor" => (vec![group["id"].clone()], vec![]),
+                _ => (vec![], vec![group["id"].clone()]),
+            };
+            let (status, body) = send_json(
+                &self.app,
+                "PUT",
+                &self.uri("/groups"),
+                Some(&self.owner),
+                Some(json!({ "editors": editors, "viewers": viewers })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    }
+
+    async fn accept_token(app: &axum::Router, token: &str, invite: &str) -> (StatusCode, Value) {
+        let uri = format!("/api/v1/invites/{invite}/accept");
+        send_json(app, "POST", &uri, Some(token), None).await
+    }
+
+    fn code(body: &Value) -> &str {
+        body["error"]["code"].as_str().unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn accept_gives_the_role_and_counts_once() {
+        let f = Fixture::new().await;
+        let (anna, anna_id) = user(&f.app, "Anna").await;
+        let (ben, ben_id) = user(&f.app, "Ben").await;
+
+        let editor = f.invite(json!({ "role": "editor" })).await;
+        assert_eq!(editor["token"].as_str().unwrap().len(), 43);
+        assert_eq!(editor["role"], "editor");
+        assert_eq!(editor["createdBy"], f.owner_id);
+        assert!(editor["expiresAt"].is_null());
+        assert!(editor["maxUses"].is_null());
+        assert_eq!(editor["uses"], 0);
+        let viewer = f.invite(json!({ "role": "viewer", "maxUses": 100 })).await;
+        assert_eq!(viewer["maxUses"], 100);
+
+        // Opening the preview counts nothing.
+        for _ in 0..3 {
+            assert_eq!(f.preview(&editor).await.0, StatusCode::OK);
+        }
+        assert_eq!(f.uses(&editor).await, 0);
+
+        let (status, body) = f.accept(&anna, &editor).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            json!({ "kind": "recipe", "id": f.recipe, "role": "editor", "changed": true })
+        );
+        let (status, body) = f.accept(&ben, &viewer).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["role"], "viewer");
+        assert_eq!(body["changed"], true);
+        assert_eq!(f.members().await, (json!([anna_id]), json!([ben_id])));
+
+        // The roles work: Anna edits (and so lists invites), Ben only reads.
+        assert_eq!(f.list(&anna).await.0, StatusCode::OK);
+        let (status, seen) = send_json(&f.app, "GET", &f.uri(""), Some(&ben), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(seen["myRole"], "viewer");
+
+        // Again: nothing changes, nothing counts.
+        let (status, body) = f.accept(&anna, &editor).await;
+        assert_eq!(
+            (status, &body["changed"]),
+            (StatusCode::OK, &Value::Bool(false))
+        );
+        assert_eq!(f.uses(&editor).await, 1);
+        assert_eq!(f.uses(&viewer).await, 1);
+
+        // Newest first.
+        let (_, list) = f.list(&f.owner).await;
+        assert_eq!(list["data"][0]["id"], viewer["id"]);
+        assert_eq!(list["data"][1]["id"], editor["id"]);
+
+        // Accepting needs an account.
+        let uri = format!(
+            "/api/v1/invites/{}/accept",
+            editor["token"].as_str().unwrap()
+        );
+        let (status, _) = send_json(&f.app, "POST", &uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn same_or_higher_role_changes_nothing() {
+        let f = Fixture::new().await;
+        let (editor, editor_id) = user(&f.app, "Editor").await;
+        let (viewer, viewer_id) = user(&f.app, "Viewer").await;
+        let (group_editor, group_editor_id) = user(&f.app, "GroupEditor").await;
+        f.set("editors", &[editor_id]).await;
+        f.set("viewers", &[viewer_id]).await;
+        f.share_with_group("editor", &[group_editor_id]).await;
+        let before = f.members().await;
+
+        let as_editor = f.invite(json!({ "role": "editor" })).await;
+        let as_viewer = f.invite(json!({ "role": "viewer" })).await;
+        for (who, invite, role) in [
+            (&f.owner, &as_editor, "owner"),
+            (&f.owner, &as_viewer, "owner"),
+            (&editor, &as_editor, "editor"),
+            (&editor, &as_viewer, "editor"),
+            (&viewer, &as_viewer, "viewer"),
+            (&group_editor, &as_editor, "editor"),
+            (&group_editor, &as_viewer, "editor"),
+        ] {
+            let (status, body) = f.accept(who, invite).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["changed"], false, "{role}");
+            assert_eq!(body["role"], role);
+        }
+        assert_eq!(f.members().await, before);
+        assert_eq!(f.uses(&as_editor).await, 0);
+        assert_eq!(f.uses(&as_viewer).await, 0);
+    }
+
+    /// A direct viewer moves to the editors with their `added_at`; a viewer
+    /// through a group becomes a direct editor.
+    #[tokio::test]
+    async fn editor_invite_promotes_viewers() {
+        let f = Fixture::new().await;
+        let (viewer, viewer_id) = user(&f.app, "Viewer").await;
+        let (group_viewer, group_viewer_id) = user(&f.app, "GroupViewer").await;
+        f.set("viewers", &[viewer_id]).await;
+        f.share_with_group("viewer", &[group_viewer_id]).await;
+        exec_sql(
+            &f.state,
+            "UPDATE recipe_viewers SET added_at = '2020-01-02T03:04:05Z'",
+        )
+        .await;
+
+        let invite = f.invite(json!({ "role": "editor" })).await;
+        for who in [&viewer, &group_viewer] {
+            let (status, body) = f.accept(who, &invite).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["role"], "editor");
+            assert_eq!(body["changed"], true);
+        }
+        assert_eq!(
+            f.members().await,
+            (json!([viewer_id, group_viewer_id]), json!([]))
+        );
+        assert_eq!(f.uses(&invite).await, 2);
+        let (_, seen) = send_json(&f.app, "GET", &f.uri(""), Some(&viewer), None).await;
+        assert_eq!(seen["myRole"], "editor");
+        assert!(
+            seen["myAccessSince"]
+                .as_str()
+                .unwrap()
+                .starts_with("2020-01-02T03:04:05"),
+            "{}",
+            seen["myAccessSince"]
+        );
+    }
+
+    #[tokio::test]
+    async fn last_use_goes_to_exactly_one_of_two_concurrent_accepts() {
+        let f = Fixture::new().await;
+        let (anna, _) = user(&f.app, "Anna").await;
+        let (ben, _) = user(&f.app, "Ben").await;
+
+        // Several rounds, so a missing lock has more than one chance to show.
+        for round in 0..10 {
+            let invite = f.invite(json!({ "role": "viewer", "maxUses": 1 })).await;
+            let link = invite["token"].as_str().unwrap().to_string();
+            let start = |who: &str| {
+                let (app, who, link) = (f.app.clone(), who.to_string(), link.clone());
+                tokio::spawn(async move { accept_token(&app, &who, &link).await })
+            };
+            let (a, b) = (start(&anna), start(&ben));
+            let (a, b) = (a.await.unwrap(), b.await.unwrap());
+            let (winner, loser) = if a.0 == StatusCode::OK {
+                (&anna, &b)
+            } else {
+                (&ben, &a)
+            };
+            assert_eq!(loser.0, StatusCode::GONE, "round {round}: {a:?} {b:?}");
+            assert_eq!(code(&loser.1), "INVITE_USED_UP");
+            assert_eq!(f.uses(&invite).await, 1);
+
+            // The one who is in may open the used-up link again.
+            let (status, body) = f.accept(winner, &invite).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["changed"], false);
+            assert_eq!(f.preview(&invite).await.0, StatusCode::OK);
+
+            f.set("viewers", &[]).await;
+            assert_eq!(f.revoke(&f.owner, &invite).await, StatusCode::NO_CONTENT);
+        }
+    }
+
+    #[tokio::test]
+    async fn gone_and_unknown_invites() {
+        let f = Fixture::new().await;
+        let (anna, anna_id) = user(&f.app, "Anna").await;
+        let (ben, _) = user(&f.app, "Ben").await;
+
+        let revoked = f.invite(json!({ "role": "viewer" })).await;
+        assert_eq!(f.accept(&anna, &revoked).await.0, StatusCode::OK);
+        for _ in 0..2 {
+            assert_eq!(f.revoke(&f.owner, &revoked).await, StatusCode::NO_CONTENT);
+        }
+        let expired = f.invite(json!({ "role": "viewer" })).await;
+        exec_sql(
+            &f.state,
+            &format!(
+                "UPDATE share_invites SET expires_at = now() - interval '1 second' WHERE id = {}",
+                expired["id"]
+            ),
+        )
+        .await;
+        for invite in [&revoked, &expired] {
+            for who in [&anna, &ben, &f.owner] {
+                let (status, body) = f.accept(who, invite).await;
+                assert_eq!((status, code(&body)), (StatusCode::GONE, "LINK_GONE"));
+            }
+            let (status, body) = f.preview(invite).await;
+            assert_eq!((status, code(&body)), (StatusCode::GONE, "LINK_GONE"));
+        }
+        // Whoever accepted before stays in.
+        assert_eq!(f.members().await.1, json!([anna_id]));
+        assert_eq!(f.list(&f.owner).await.1["data"], json!([]));
+
+        let unknown = json!({ "id": 999_999, "token": "unbekannt" });
+        assert_eq!(f.accept(&anna, &unknown).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(f.preview(&unknown).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(f.revoke(&f.owner, &unknown).await, StatusCode::NOT_FOUND);
+
+        // An invite of another recipe cannot be revoked through this one.
+        let live = f.invite(json!({ "role": "viewer" })).await;
+        let other = create_test_recipe(&f.app, &f.owner, "Andere").await["id"].clone();
+        let uri = format!("/api/v1/recipes/{other}/invites/{}", live["id"]);
+        let (status, _) = send_json(&f.app, "DELETE", &uri, Some(&f.owner), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Deleting the recipe deletes its invites.
+        let (status, _) = send_json(&f.app, "DELETE", &f.uri(""), Some(&f.owner), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(f.accept(&ben, &live).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(f.preview(&live).await.0, StatusCode::NOT_FOUND);
+    }
+
+    /// Removed, left or lowered to a lower role: the same link does not undo it,
+    /// a new one does.
+    #[tokio::test]
+    async fn redeemed_invite_does_not_let_anyone_back_in() {
+        let f = Fixture::new().await;
+        let (removed, _) = user(&f.app, "Removed").await;
+        let (left, _) = user(&f.app, "Left").await;
+        let (lowered, lowered_id) = user(&f.app, "Lowered").await;
+        let invite = f.invite(json!({ "role": "editor", "maxUses": 3 })).await;
+        for who in [&removed, &left, &lowered] {
+            assert_eq!(f.accept(who, &invite).await.0, StatusCode::OK);
+        }
+        let (status, _) =
+            send_json(&f.app, "DELETE", &f.uri("/members/me"), Some(&left), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        f.set("editors", &[]).await;
+        f.set("viewers", &[lowered_id]).await;
+
+        for who in [&removed, &left, &lowered] {
+            let (status, body) = f.accept(who, &invite).await;
+            assert_eq!(
+                (status, code(&body)),
+                (StatusCode::CONFLICT, "INVITE_ALREADY_USED")
+            );
+        }
+        assert_eq!(f.members().await, (json!([]), json!([lowered_id])));
+        assert_eq!(f.uses(&invite).await, 3);
+
+        let fresh = f.invite(json!({ "role": "editor" })).await;
+        let (status, body) = f.accept(&removed, &fresh).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["changed"], true);
+    }
+
+    #[tokio::test]
+    async fn create_validates_and_caps_active_invites() {
+        let f = Fixture::new().await;
+        for bad in [
+            json!({}),
+            json!({ "role": "owner" }),
+            json!({ "role": null }),
+            json!({ "role": 1 }),
+            json!({ "role": "viewer", "maxUses": 0 }),
+            json!({ "role": "viewer", "maxUses": -1 }),
+            json!({ "role": "viewer", "maxUses": 101 }),
+            json!({ "role": "viewer", "maxUses": 1.5 }),
+            json!({ "role": "viewer", "maxUses": "2" }),
+            json!({ "role": "viewer", "maxUses": 4_294_967_297_i64 }),
+        ] {
+            let (status, body) = f.create(&f.owner, bad.clone()).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {body}");
+            assert_eq!(code(&body), "UNPROCESSABLE");
+        }
+        let past = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+        for expires_at in [json!(past), json!("morgen"), json!(1_900_000_000)] {
+            let body = json!({ "role": "viewer", "expiresAt": expires_at });
+            let (status, body) = f.create(&f.owner, body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{expires_at}: {body}");
+        }
+        assert_eq!(f.list(&f.owner).await.1["data"], json!([]));
+
+        let later = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        let mut invites = vec![
+            f.invite(json!({ "role": "viewer", "expiresAt": later }))
+                .await,
+        ];
+        assert!(invites[0]["expiresAt"].is_string());
+        while invites.len() < 20 {
+            invites.push(f.invite(json!({ "role": "viewer" })).await);
+        }
+        let one_more = json!({ "role": "viewer" });
+        let (status, _) = f.create(&f.owner, one_more.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Revoked and expired invites do not count.
+        f.revoke(&f.owner, &invites[1]).await;
+        exec_sql(
+            &f.state,
+            &format!(
+                "UPDATE share_invites SET expires_at = now() - interval '1 minute' WHERE id = {}",
+                invites[2]["id"]
+            ),
+        )
+        .await;
+        f.invite(one_more.clone()).await;
+        f.invite(one_more.clone()).await;
+        let (status, _) = f.create(&f.owner, one_more).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn only_owner_and_editors_manage_invites() {
+        let f = Fixture::new().await;
+        let (editor, editor_id) = user(&f.app, "Editor").await;
+        let (group_editor, group_editor_id) = user(&f.app, "GroupEditor").await;
+        let (viewer, viewer_id) = user(&f.app, "Viewer").await;
+        let (stranger, _) = user(&f.app, "Stranger").await;
+        f.set("editors", &[editor_id]).await;
+        f.set("viewers", &[viewer_id]).await;
+        f.share_with_group("editor", &[group_editor_id]).await;
+        let by_owner = f.invite(json!({ "role": "viewer" })).await;
+
+        for who in [&viewer, &stranger] {
+            let (status, _) = f.create(who, json!({ "role": "viewer" })).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(f.list(who).await.0, StatusCode::FORBIDDEN);
+            assert_eq!(f.revoke(who, &by_owner).await, StatusCode::FORBIDDEN);
+        }
+        for (who, id) in [(&editor, editor_id), (&group_editor, group_editor_id)] {
+            let (status, invite) = f.create(who, json!({ "role": "editor" })).await;
+            assert_eq!(status, StatusCode::CREATED, "{invite}");
+            assert_eq!(invite["createdBy"], id);
+            assert_eq!(f.list(who).await.0, StatusCode::OK);
+        }
+        // Editors revoke invites of others, and invites outlive their creator's access.
+        assert_eq!(f.revoke(&editor, &by_owner).await, StatusCode::NO_CONTENT);
+        f.set("editors", &[]).await;
+        let (_, list) = f.list(&f.owner).await;
+        let by_editor = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["createdBy"] == editor_id)
+            .unwrap();
+        assert_eq!(f.accept(&stranger, by_editor).await.0, StatusCode::OK);
+
+        let uri = "/api/v1/recipes/999999/invites";
+        let (status, _) = send_json(&f.app, "GET", uri, Some(&f.owner), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn full_share_list_refuses_without_counting() {
+        let f = Fixture::new().await;
+        let (anna, _) = user(&f.app, "Anna").await;
+        exec_sql(
+            &f.state,
+            "INSERT INTO users (name, email, password_hash) \
+             SELECT 'Fill ' || n, 'fill' || n || '@example.com', 'x' FROM generate_series(1, 100) n",
+        )
+        .await;
+        for (role, table) in [("editor", "recipe_editors"), ("viewer", "recipe_viewers")] {
+            let fill = format!(
+                "INSERT INTO {table} (recipe_id, user_id) \
+                 SELECT {}, id FROM users WHERE email LIKE 'fill%'",
+                f.recipe
+            );
+            exec_sql(&f.state, &fill).await;
+            let invite = f.invite(json!({ "role": role, "maxUses": 1 })).await;
+            let (status, body) = f.accept(&anna, &invite).await;
+            assert_eq!(
+                (status, code(&body)),
+                (StatusCode::CONFLICT, "CONFLICT"),
+                "{role}: {body}"
+            );
+            assert_eq!(f.uses(&invite).await, 0);
+
+            // With room again the same link works.
+            exec_sql(
+                &f.state,
+                &format!("DELETE FROM {table} WHERE user_id = (SELECT max(user_id) FROM {table})"),
+            )
+            .await;
+            assert_eq!(f.accept(&anna, &invite).await.0, StatusCode::OK, "{role}");
+            exec_sql(&f.state, &format!("DELETE FROM {table}")).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_shows_only_what_is_needed() {
+        let f = Fixture::new().await;
+        let (editor, editor_id) = user(&f.app, "Editor").await;
+        f.set("editors", &[editor_id]).await;
+        let hash = upload_test_image(&f.app, &f.owner, &test_png(b"invite")).await;
+        exec_sql(
+            &f.state,
+            &format!(
+                "UPDATE recipes SET notes = '{{Geheimnotiz}}', source = 'geheim', \
+                 main_image_id = (SELECT id FROM images WHERE hash = '{hash}') WHERE id = {}",
+                f.recipe
+            ),
+        )
+        .await;
+        let (_, invite) = f.create(&editor, json!({ "role": "viewer" })).await;
+
+        let uri = format!(
+            "/api/v1/public/invites/{}",
+            invite["token"].as_str().unwrap()
+        );
+        let request = Request::builder().uri(&uri).body(Body::empty()).unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-robots-tag"], "noindex");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+
+        let (_, preview) = f.preview(&invite).await;
+        assert_eq!(preview["image"]["hash"], hash.as_str());
+        // The whole body, so a field added later has to be looked at here.
+        assert_eq!(
+            preview,
+            json!({
+                "kind": "recipe",
+                "title": "Linsensuppe",
+                "image": preview["image"],
+                "recipeCount": null,
+                "role": "viewer",
+                "inviter": { "displayName": "Editor" },
+                "expiresAt": null,
+            })
+        );
+
+        // Creator's account gone: the owner's name, and the invite stays.
+        exec_sql(
+            &f.state,
+            &format!("DELETE FROM users WHERE id = {editor_id}"),
+        )
+        .await;
+        let (status, preview) = f.preview(&invite).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["inviter"], json!({ "displayName": "Owner" }));
+        let (_, list) = f.list(&f.owner).await;
+        assert!(list["data"][0]["createdBy"].is_null());
+    }
+
+    #[tokio::test]
+    async fn preview_shares_the_public_rate_limit() {
+        let state = test_state().await;
+        let router = foodly_backend::api::rest::recipes::public_router(
+            foodly_backend::RateLimitMode::Direct,
+        )
+        .with_state(state);
+        let burst = foodly_backend::api::rest::recipes::PUBLIC_RATE_LIMIT_BURST as usize;
+        let mut limited = 0;
+        for _ in 0..burst + 5 {
+            let mut request = Request::builder()
+                .uri("/invites/unbekannt")
+                .body(Body::empty())
+                .unwrap();
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                std::net::SocketAddr::from(([10, 0, 0, 1], 4000)),
+            ));
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.headers()["x-robots-tag"], "noindex");
+            if response.status() == StatusCode::TOO_MANY_REQUESTS {
+                limited += 1;
+            }
+        }
+        assert!(limited > 0);
+    }
+
+    #[tokio::test]
+    async fn migration_runs_twice_without_changes() {
+        let f = Fixture::new().await;
+        let (anna, anna_id) = user(&f.app, "Anna").await;
+        let invite = f.invite(json!({ "role": "editor", "maxUses": 2 })).await;
+        assert_eq!(f.accept(&anna, &invite).await.0, StatusCode::OK);
+        let before = f.list(&f.owner).await.1;
+
+        foodly_backend::db::run_migrations(&f.state.pool)
+            .await
+            .unwrap();
+
+        assert_eq!(f.list(&f.owner).await.1, before);
+        assert_eq!(before["data"][0]["uses"], 1);
+        assert_eq!(f.members().await.0, json!([anna_id]));
+    }
+}
+
 // ─── Admin API (Foodly-FE #602) ─────────────────────────────────────────
 
 mod admin {

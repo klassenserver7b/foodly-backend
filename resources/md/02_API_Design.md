@@ -5,7 +5,7 @@ a future phase for real-time live editing.
 
 All endpoints require a valid JWT in the `Authorization: Bearer <token>` header,
 except the public ones (`/health`, `/auth/register`, `/auth/login`, `/auth/refresh`,
-`GET /images/:hash` and `GET /public/recipes/:token`). Responses use standard HTTP status codes and a consistent
+`GET /images/:hash`, `GET /public/recipes/:token` and `GET /public/invites/:token`). Responses use standard HTTP status codes and a consistent
 JSON error envelope.
 
 Every authenticated request also checks the account in the database: a token of a deleted account gets `401`,
@@ -1128,6 +1128,106 @@ Reachability: CORS allows `GET` from the configured `CORS_ALLOWED_ORIGINS` (the 
 
 ---
 
+## Invite links (Foodly-FE #868)
+
+Whoever accepts an invite link becomes a direct editor or viewer of the recipe. Owner and editors (effective role) manage
+the links; viewers get `403`. An invite belongs to the recipe, not to its creator. Not to be confused with the
+registration codes under `/admin/invites`. Invites to categories follow with Foodly-FE #872.
+
+Removing someone from the recipe does not revoke its invites: whoever knows an active link they never redeemed can still
+accept it. To keep a removed person out, revoke the active invites as well.
+
+**`Invite`:**
+```json
+{
+  "id": 4,
+  "token": "q5Yv0cVbJ7m6mZ3xg9K0Q3n7bQ1tR8uW2yA4cE6gI8k",
+  "role": "editor",
+  "createdAt": "2026-12-24T10:00:00+00:00",
+  "createdBy": 2,
+  "expiresAt": null,
+  "maxUses": 5,
+  "uses": 1
+}
+```
+`uses` counts the people who got their role through the link; opening the preview does not count.
+
+### `GET /api/v1/recipes/:id/invites`
+
+The recipe's **active** invites (not revoked, not expired), newest first. Used-up invites are included: their
+participants can still open them, and they count towards the limit of 20 until they are revoked.
+
+**Response `200 OK`:** `{ "data": Invite[], "cursor": null }`
+
+**Errors:** `403` (viewer or no access), `404` (recipe does not exist).
+
+### `POST /api/v1/recipes/:id/invites`
+
+**Request:** `{ "role": "editor" | "viewer", "expiresAt"?: string | null, "maxUses"?: number | null }`. `expiresAt` as for
+public links; `maxUses` is 1 to 100, absent or `null` means no limit. A recipe has at most **20** active invites.
+
+**Response `201 Created`:** the new `Invite`.
+
+**Errors:**
+- `400 Bad Request` — `expiresAt` is not an RFC 3339 timestamp string, or not in the future.
+- `403 Forbidden` — viewer or no access.
+- `404 Not Found` — recipe does not exist.
+- `409 Conflict` — the recipe already has 20 active invites.
+- `422 Unprocessable Entity` — `role` missing or not `editor`/`viewer`, or `maxUses` not a whole number from 1 to 100.
+
+### `DELETE /api/v1/recipes/:id/invites/:inviteId`
+
+Revokes an invite; from then on it answers `410`. Whoever accepted it keeps their role. Revoking it again is `204` as well.
+
+**Response `204 No Content`.**
+
+**Errors:** `403` (viewer or no access), `404` (recipe does not exist, or no invite with this id on this recipe).
+
+### `GET /api/v1/public/invites/:token`
+
+**No authentication.** What the link leads to. Same headers and rate limit as
+[`GET /public/recipes/:token`](#get-apiv1publicrecipestoken).
+
+```json
+{
+  "kind": "recipe",
+  "title": "Ofengemüse",
+  "image": { "id": 3, "hash": "ab12…", "name": null },
+  "recipeCount": null,
+  "role": "editor",
+  "inviter": { "displayName": "Anna" },
+  "expiresAt": null
+}
+```
+
+`image` is the recipe's main image or `null`. `recipeCount` is for categories, `null` for a recipe. `inviter` is the
+creator, or the recipe's owner once the creator's account no longer exists. No user ids, emails or recipe content.
+
+A used-up invite still answers `200`, because without authentication the server cannot tell whether a participant asks;
+accepting it reports `INVITE_USED_UP`.
+
+**Errors:** `404` (unknown token, also after the recipe was deleted), `410` (code `LINK_GONE`: revoked or expired), `429`.
+
+### `POST /api/v1/invites/:token/accept`
+
+Makes the caller a direct editor or viewer. No request body.
+
+**Response `200 OK`:** `{ "kind": "recipe", "id": 12, "role": "editor", "changed": true }`
+
+`role` is the caller's effective role afterwards. `changed` is `false` when they already had the same or a higher
+effective role (also as owner or through a group): nothing changes and nothing is counted. A viewer becomes an editor
+through an editor invite and keeps their `added_at` (`myAccessSince`).
+
+**Errors**, checked in this order (the unchanged `200` comes after `410 LINK_GONE`):
+- `404 Not Found` — unknown token.
+- `410 Gone` — code `LINK_GONE`: revoked or expired, also for participants.
+- `409 Conflict` — code `INVITE_ALREADY_USED`: the caller redeemed this invite before and no longer has its role (left,
+  removed or given a lower one). They need a new invite.
+- `410 Gone` — code `INVITE_USED_UP`: `maxUses` people have accepted it.
+- `409 Conflict` — code `CONFLICT`: the recipe already has 100 editors or viewers; not counted.
+
+---
+
 ## Ratings
 
 Ratings are embedded inside the recipe object on read (`rating[]` in preview and detail). These endpoints manage the current user's own rating on a recipe. Rating does not change the recipe's `updatedAt`.
@@ -2207,6 +2307,11 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `POST`   | `/api/v1/recipes/:id/public-links`    | yes  | Create public link (owner/editor)                |
 | `DELETE` | `/api/v1/recipes/:id/public-links/:lid` | yes | Revoke public link (owner/editor)               |
 | `GET`    | `/api/v1/public/recipes/:token`       | no   | Read recipe via public link (rate limited)       |
+| `GET`    | `/api/v1/recipes/:id/invites`         | yes  | List active invite links (owner/editor)          |
+| `POST`   | `/api/v1/recipes/:id/invites`         | yes  | Create invite link (owner/editor)                |
+| `DELETE` | `/api/v1/recipes/:id/invites/:inviteId` | yes | Revoke invite link (owner/editor)               |
+| `GET`    | `/api/v1/public/invites/:token`       | no   | Preview an invite link (rate limited)            |
+| `POST`   | `/api/v1/invites/:token/accept`       | yes  | Accept an invite link                            |
 | `PUT`    | `/api/v1/recipes/:id/ratings/me`      | yes  | Set own rating                                   |
 | `DELETE` | `/api/v1/recipes/:id/ratings/me`      | yes  | Remove own rating                                |
 | `GET`    | `/api/v1/recipes/:id/notes/me`        | yes  | Own private note                                 |

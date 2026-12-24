@@ -23,7 +23,7 @@ use rand::{RngExt, TryRng, rng};
 use tower_governor::GovernorLayer;
 use tower_governor::governor::GovernorConfigBuilder;
 
-use super::{PaginatedResponse, helpers};
+use super::{PaginatedResponse, helpers, share_invites};
 use crate::models::public_link::{CreatePublicLink, PublicAuthor, PublicLink, PublicRecipe};
 use crate::schema::{recipe_public_links, recipes, users};
 use crate::{
@@ -56,7 +56,7 @@ fn to_link((id, token, created_at, created_by, expires_at): LinkRow) -> PublicLi
 }
 
 /// 32 random bytes, base64url without padding (43 characters).
-fn generate_token() -> String {
+pub(super) fn generate_token() -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut bytes = [0u8; 32];
     if SysRng.try_fill_bytes(&mut bytes).is_err() {
@@ -77,7 +77,9 @@ fn generate_token() -> String {
 
 /// `expiresAt`: absent or `null` = never; otherwise an RFC 3339 timestamp in
 /// the future, else 400.
-fn parse_expires_at(raw: Option<&serde_json::Value>) -> Result<Option<DateTime<Utc>>, AppError> {
+pub(super) fn parse_expires_at(
+    raw: Option<&serde_json::Value>,
+) -> Result<Option<DateTime<Utc>>, AppError> {
     let bad = |msg: String| AppError::Coded(StatusCode::BAD_REQUEST, "BAD_REQUEST", msg);
     let Some(raw) = raw.filter(|v| !v.is_null()) else {
         return Ok(None);
@@ -95,6 +97,21 @@ fn parse_expires_at(raw: Option<&serde_json::Value>) -> Result<Option<DateTime<U
         return Err(bad("expiresAt must be in the future".into()));
     }
     Ok(Some(ts))
+}
+
+/// 410 `LINK_GONE` for a revoked or expired link.
+pub(super) fn check_link_active(
+    expires_at: Option<DateTime<Utc>>,
+    revoked_at: Option<DateTime<Utc>>,
+) -> Result<(), AppError> {
+    if revoked_at.is_some() || expires_at.is_some_and(|t| t <= Utc::now()) {
+        return Err(AppError::Coded(
+            StatusCode::GONE,
+            "LINK_GONE",
+            "This link was revoked or has expired".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn list_links(
@@ -243,13 +260,7 @@ async fn get_public_recipe(
             .await
             .optional()?
             .ok_or_else(|| AppError::NotFound("Public link not found".into()))?;
-    if revoked_at.is_some() || expires_at.is_some_and(|t| t <= Utc::now()) {
-        return Err(AppError::Coded(
-            StatusCode::GONE,
-            "LINK_GONE",
-            "This public link was revoked or has expired".into(),
-        ));
-    }
+    check_link_active(expires_at, revoked_at)?;
 
     #[allow(clippy::type_complexity)]
     let (
@@ -345,7 +356,9 @@ async fn public_headers(mut response: Response) -> Response {
 /// Routes under `/api/v1/public` (no auth), rate limited per client IP
 /// unless `mode` is `Disabled`.
 pub fn public_router(mode: RateLimitMode) -> Router<AppState> {
-    let router = Router::new().route("/recipes/{token}", get(get_public_recipe));
+    let router = Router::new()
+        .route("/recipes/{token}", get(get_public_recipe))
+        .route("/invites/{token}", get(share_invites::preview_invite));
     let router = if mode == RateLimitMode::Disabled {
         router
     } else {

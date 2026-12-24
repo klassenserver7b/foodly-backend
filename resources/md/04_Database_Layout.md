@@ -319,7 +319,7 @@ CREATE INDEX idx_recipes_main_image ON recipes(main_image_id);  -- 017, orphan c
 >   at every start change nothing.
 >
 > Not wired up on purpose: per-user tables outside the detail (`recipe_notes`, `recipe_comments`,
-> `user_category_recipes`, `recipe_public_links`) and `group_members` (it changes `myRole`/`myAccessSince` only,
+> `user_category_recipes`, `recipe_public_links`, `share_invites`) and `group_members` (it changes `myRole`/`myAccessSince` only,
 > which `GET /recipes/sync-state` reports per user). A table that later becomes part of the detail needs triggers too.
 
 ---
@@ -615,6 +615,50 @@ CREATE TABLE recipe_public_links (
 );
 
 CREATE INDEX idx_recipe_public_links_recipe ON recipe_public_links(recipe_id);
+```
+
+---
+
+### `share_invites`
+
+Invite links (Foodly-FE #868, migration 033): accepting one gives `role`. Token, `created_by`, expiry and revocation as
+in `recipe_public_links`. Exactly one of `recipe_id` and `category_id` is set; categories follow with Foodly-FE #872.
+
+```sql
+CREATE TABLE share_invites (
+    id          BIGSERIAL   PRIMARY KEY,
+    recipe_id   BIGINT      REFERENCES recipes(id)         ON DELETE CASCADE,
+    category_id BIGINT      REFERENCES user_categories(id) ON DELETE CASCADE,
+    role        TEXT        NOT NULL CHECK (role IN ('editor', 'viewer')),
+    token       TEXT        NOT NULL UNIQUE,
+    created_by  BIGINT      REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ,
+    revoked_at  TIMESTAMPTZ,
+    max_uses    INT         CHECK (max_uses BETWEEN 1 AND 100),
+
+    CHECK (num_nonnulls(recipe_id, category_id) = 1)
+);
+
+CREATE INDEX idx_share_invites_recipe   ON share_invites(recipe_id);
+CREATE INDEX idx_share_invites_category ON share_invites(category_id);
+```
+
+### `share_invite_uses`
+
+Who redeemed an invite; `uses` is the number of rows. A row stays when the person leaves or is removed, so the same link
+does not let them back in. It goes with the account, which frees one use of a limited invite.
+
+```sql
+CREATE TABLE share_invite_uses (
+    invite_id   BIGINT      NOT NULL REFERENCES share_invites(id) ON DELETE CASCADE,
+    user_id     BIGINT      NOT NULL REFERENCES users(id)         ON DELETE CASCADE,
+    accepted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    PRIMARY KEY (invite_id, user_id)
+);
+
+CREATE INDEX idx_share_invite_uses_user ON share_invite_uses(user_id);
 ```
 
 ---

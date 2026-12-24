@@ -328,6 +328,29 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    share_invites (id) {
+        id -> BigInt,
+        recipe_id -> Nullable<BigInt>,
+        category_id -> Nullable<BigInt>,
+        role -> Text,
+        token -> Text,
+        created_by -> Nullable<BigInt>,
+        created_at -> Timestamptz,
+        expires_at -> Nullable<Timestamptz>,
+        revoked_at -> Nullable<Timestamptz>,
+        max_uses -> Nullable<Integer>,
+    }
+}
+
+diesel::table! {
+    share_invite_uses (invite_id, user_id) {
+        invite_id -> BigInt,
+        user_id -> BigInt,
+        accepted_at -> Timestamptz,
+    }
+}
+
 // View from migration 019, not emitted by `diesel print-schema`: the
 // effective role (`owner`, `editor`, `viewer`) of a user on a recipe.
 diesel::table! {
@@ -399,6 +422,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     recipe_groups,
     recipe_access,
     recipe_public_links,
+    share_invites,
+    share_invite_uses,
     invite_codes,
     image_uploaders,
     image_releases,

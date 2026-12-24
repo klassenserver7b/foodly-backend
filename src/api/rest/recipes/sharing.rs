@@ -27,8 +27,9 @@ use crate::{AppState, error::AppError};
 /// Upper bound per share list.
 pub const MAX_SHARE_IDS: usize = 100;
 
+/// A role that can be given to a person, i.e. one of the two share lists.
 #[derive(Clone, Copy)]
-enum Role {
+pub(super) enum Role {
     Editor,
     Viewer,
 }
@@ -40,6 +41,23 @@ impl Role {
         match self {
             Self::Editor => ("recipe_editors", "recipe_viewers"),
             Self::Viewer => ("recipe_viewers", "recipe_editors"),
+        }
+    }
+
+    /// The role as stored in `share_invites.role`.
+    pub(super) const fn as_db(self) -> &'static str {
+        match self {
+            Self::Editor => "editor",
+            Self::Viewer => "viewer",
+        }
+    }
+}
+
+impl From<Role> for RecipeRole {
+    fn from(role: Role) -> Self {
+        match role {
+            Role::Editor => Self::Editor,
+            Role::Viewer => Self::Viewer,
         }
     }
 }
@@ -242,7 +260,7 @@ fn dedupe_group_ids(ids: Vec<i64>, field: &str) -> Result<Vec<i64>, AppError> {
 /// effective role (Foodly-FE #599): 404 for an unknown recipe, 403 without
 /// any role. Owner and editors may then change the share lists freely, a
 /// viewer only as [`check_viewer_change`] allows.
-async fn lock_for_sharing(
+pub(super) async fn lock_for_sharing(
     conn: &mut AsyncPgConnection,
     r_id: i64,
     u_id: i64,
@@ -376,7 +394,7 @@ async fn set_members(
             }
             let ids =
                 normalize_user_ids(conn, user_ids, owner_id, MAX_SHARE_IDS, "userIds").await?;
-            let (target, other) = role.tables();
+            let (target, _) = role.tables();
 
             diesel::sql_query(format!(
                 "DELETE FROM {target} WHERE recipe_id = $1 AND NOT (user_id = ANY($2))"
@@ -386,29 +404,75 @@ async fn set_members(
             .execute(conn)
             .await?;
 
-            // Users coming over from the other list carry their `added_at`
-            // along; new users get now(); users already in the list keep theirs.
-            diesel::sql_query(format!(
-                "WITH moved AS (
-                     DELETE FROM {other} WHERE recipe_id = $1 AND user_id = ANY($2)
-                     RETURNING user_id, added_at
-                 )
-                 INSERT INTO {target} (recipe_id, user_id, added_at)
-                 SELECT $1, u.id, COALESCE(moved.added_at, now())
-                 FROM unnest($2::bigint[]) AS u(id)
-                 LEFT JOIN moved ON moved.user_id = u.id
-                 ON CONFLICT (recipe_id, user_id) DO NOTHING"
-            ))
-            .bind::<BigInt, _>(r_id)
-            .bind::<Array<BigInt>, _>(&ids)
-            .execute(conn)
-            .await?;
+            put_into_list(conn, r_id, &ids, role).await?;
 
             load_members(conn, r_id).await
         })
         .await?;
 
     Ok(Json(members))
+}
+
+/// Puts users into the list of `role` and takes them out of the other one.
+/// Users coming over from there carry their `added_at` along; new users get
+/// now(); users already in the list keep theirs.
+async fn put_into_list(
+    conn: &mut AsyncPgConnection,
+    r_id: i64,
+    ids: &[i64],
+    role: Role,
+) -> Result<(), AppError> {
+    let (target, other) = role.tables();
+    diesel::sql_query(format!(
+        "WITH moved AS (
+             DELETE FROM {other} WHERE recipe_id = $1 AND user_id = ANY($2)
+             RETURNING user_id, added_at
+         )
+         INSERT INTO {target} (recipe_id, user_id, added_at)
+         SELECT $1, u.id, COALESCE(moved.added_at, now())
+         FROM unnest($2::bigint[]) AS u(id)
+         LEFT JOIN moved ON moved.user_id = u.id
+         ON CONFLICT (recipe_id, user_id) DO NOTHING"
+    ))
+    .bind::<BigInt, _>(r_id)
+    .bind::<Array<BigInt>, _>(ids)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Adds one person who is not in the list of `role` yet; 409 when that list is
+/// full. The caller holds the lock on the recipe row and has checked that the
+/// person's effective role is lower.
+pub(super) async fn add_member(
+    conn: &mut AsyncPgConnection,
+    r_id: i64,
+    u_id: i64,
+    role: Role,
+) -> Result<(), AppError> {
+    let members: i64 = match role {
+        Role::Editor => {
+            recipe_editors::table
+                .filter(recipe_editors::recipe_id.eq(r_id))
+                .count()
+                .get_result(conn)
+                .await?
+        }
+        Role::Viewer => {
+            recipe_viewers::table
+                .filter(recipe_viewers::recipe_id.eq(r_id))
+                .count()
+                .get_result(conn)
+                .await?
+        }
+    };
+    if members >= MAX_SHARE_IDS as i64 {
+        return Err(AppError::Conflict(format!(
+            "the recipe already has {MAX_SHARE_IDS} {}s",
+            role.as_db()
+        )));
+    }
+    put_into_list(conn, r_id, &[u_id], role).await
 }
 
 async fn load_members(conn: &mut AsyncPgConnection, r_id: i64) -> Result<RecipeMembers, AppError> {

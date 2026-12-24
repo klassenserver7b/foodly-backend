@@ -345,6 +345,32 @@ A public read-only link to a recipe (Foodly-FE #515). Belongs to the recipe, not
 
 Stored in `recipe_public_links` with `revoked_at`; only active links (not revoked, not expired) are returned.
 
+### Invite
+
+An invite link to a recipe (Foodly-FE #868): accepting it gives `role`. Belongs to the recipe, not to its creator.
+
+| Field       | Type                   | Description                                                        |
+|-------------|------------------------|--------------------------------------------------------------------|
+| `id`        | `number`               | Invite id (for revoking).                                          |
+| `token`     | `string`               | As for `PublicLink`.                                               |
+| `role`      | `"editor" \| "viewer"` | The role accepting it gives.                                       |
+| `createdAt` | `string`               | RFC 3339.                                                          |
+| `createdBy` | `UserId \| null`       | Who created it; `null` once that account no longer exists.         |
+| `expiresAt` | `string \| null`       | RFC 3339; `null` = never expires.                                  |
+| `maxUses`   | `number \| null`       | 1 to 100 people; `null` = no limit.                                |
+| `uses`      | `number`               | People who got their role through it.                              |
+
+Stored in `share_invites` (with `revoked_at`) and `share_invite_uses`; only active invites are returned.
+
+### InvitePreview (Response-only)
+
+What `GET /public/invites/:token` returns: `kind` (`"recipe"`), `title`, `image` (`ImageRef | null`), `recipeCount`
+(`null` for a recipe), `role`, `inviter: { displayName }`, `expiresAt`.
+
+### AcceptedInvite (Response-only)
+
+What `POST /invites/:token/accept` returns: `kind`, `id` (of the recipe), `role` (effective role afterwards), `changed`.
+
 ### RecipeSyncState (Response-only)
 
 One entry of `GET /recipes/sync-state` (Foodly-FE #624): `{ id, syncVersion, myRole, myAccessSince }` for every
@@ -366,6 +392,7 @@ What `GET /public/recipes/:token` returns: the recipe content (`name`, `tags`, `
 | Delete recipe          | ✅     | ❌      | ❌      | ❌     |
 | Manage editors/viewers | ✅     | ✅      | add viewers only | ❌     |
 | Manage public links    | ✅     | ✅      | ❌      | ❌     |
+| Manage invite links    | ✅     | ✅      | ❌      | ❌     |
 | Rate recipe            | ✅     | ✅      | ✅      | ❌     |
 | Copy recipe            | ✅     | ✅      | ✅      | ❌     |
 | Own private note       | ✅     | ✅      | ✅      | ❌     |

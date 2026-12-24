@@ -18,6 +18,7 @@ pub mod users;
 pub fn router() -> Router<crate::AppState> {
     Router::new()
         .nest("/recipes", recipes::router())
+        .nest("/invites", recipes::invites_router())
         .nest("/tags", catalogs::tags_router())
         .nest("/ingredients", catalogs::ingredients_router())
         .nest("/categories", categories::router())
