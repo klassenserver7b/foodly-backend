@@ -214,6 +214,24 @@ diesel::table! {
 }
 
 diesel::table! {
+    user_category_members (category_id, user_id) {
+        category_id -> BigInt,
+        user_id -> BigInt,
+        role -> Text,
+        added_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    user_category_groups (category_id, group_id) {
+        category_id -> BigInt,
+        group_id -> BigInt,
+        role -> Text,
+        added_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     refresh_tokens (id) {
         id -> BigInt,
         user_id -> BigInt,
@@ -401,6 +419,16 @@ diesel::table! {
     }
 }
 
+// View from migration 019: the same without shared categories.
+diesel::table! {
+    recipe_base_access (recipe_id, user_id) {
+        recipe_id -> BigInt,
+        user_id -> BigInt,
+        role -> Text,
+        since -> Timestamptz,
+    }
+}
+
 diesel::table! {
     invite_codes (code) {
         code -> Text,
@@ -454,12 +482,15 @@ diesel::allow_tables_to_appear_in_same_query!(
     user_ratings,
     user_categories,
     user_category_recipes,
+    user_category_members,
+    user_category_groups,
     refresh_tokens,
     ws_tickets,
     groups,
     group_members,
     recipe_groups,
     recipe_access,
+    recipe_base_access,
     recipe_category_shares,
     category_access,
     category_active_recipes,

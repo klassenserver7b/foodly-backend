@@ -15,6 +15,7 @@ use diesel::prelude::*;
 use diesel::result::OptionalExtension;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
+use crate::api::rest::category_sharing;
 use crate::models::group::{CreateGroup, Group, GroupList, UpdateGroup};
 use crate::schema::{group_members, groups, users};
 use crate::{AppState, error::AppError};
@@ -300,6 +301,7 @@ async fn delete_group(
 ) -> Result<StatusCode, AppError> {
     let mut conn = state.pool.get().await?;
     conn.transaction::<_, AppError, _>(async move |conn| {
+        category_sharing::lock_categories_with_group(conn, g_id).await?;
         owned_group(conn, g_id, u_id).await?;
         diesel::delete(groups::table.filter(groups::id.eq(g_id)))
             .execute(conn)

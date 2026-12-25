@@ -19,9 +19,12 @@ use diesel::sql_types::{Array, BigInt, Text};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
 use crate::api::rest::groups::normalize_user_ids;
+use crate::models::category::RecipeCategoryAccess;
 use crate::models::group::{RecipeMembers, SetRecipeGroups, SetRecipeMembers, TransferOwnership};
 use crate::models::recipe::{Recipe, RecipeRole};
-use crate::schema::{recipe_access, recipe_editors, recipe_groups, recipe_viewers, recipes};
+use crate::schema::{
+    recipe_access, recipe_base_access, recipe_editors, recipe_groups, recipe_viewers, recipes,
+};
 use crate::{AppState, error::AppError};
 
 /// Upper bound per share list.
@@ -84,7 +87,8 @@ pub async fn set_viewers(
 /// notes, ratings and comments stay, as when the owner removes them. Without
 /// access the caller gets 404 (other recipe routes answer 403), so a repeated
 /// leave looks the same as never having been shared. Access only through a
-/// group cannot be left here (409); the caller leaves the group instead.
+/// group or a category cannot be left here (409); the caller leaves the group
+/// or the category instead.
 pub async fn leave_recipe(
     State(state): State<AppState>,
     Extension(u_id): Extension<i64>,
@@ -123,15 +127,29 @@ pub async fn leave_recipe(
             .await?;
         if removed == 0 {
             let via_group: bool = diesel::select(diesel::dsl::exists(
-                recipe_access::table
-                    .filter(recipe_access::recipe_id.eq(r_id))
-                    .filter(recipe_access::user_id.eq(u_id)),
+                recipe_base_access::table
+                    .filter(recipe_base_access::recipe_id.eq(r_id))
+                    .filter(recipe_base_access::user_id.eq(u_id)),
             ))
             .get_result(conn)
             .await?;
             if via_group {
                 return Err(AppError::Conflict(
                     "Access comes from a group; leave the group instead".into(),
+                ));
+            }
+            let via_category: bool = diesel::select(diesel::dsl::exists(
+                recipe_access::table
+                    .filter(recipe_access::recipe_id.eq(r_id))
+                    .filter(recipe_access::user_id.eq(u_id)),
+            ))
+            .get_result(conn)
+            .await?;
+            if via_category {
+                return Err(AppError::Coded(
+                    StatusCode::CONFLICT,
+                    "ACCESS_VIA_CATEGORY",
+                    "Access comes from a category; leave the category instead".into(),
                 ));
             }
             return Err(AppError::NotFound("Recipe not found".into()));
@@ -141,6 +159,34 @@ pub async fn leave_recipe(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /recipes/{id}/access`: the shared categories that pass the recipe on
+/// (Foodly-FE #871), for its owner and editors. It says who is behind each one,
+/// so access can be ended by taking it from the person who added the recipe,
+/// but not the category's name.
+pub async fn category_access(
+    State(state): State<AppState>,
+    Extension(u_id): Extension<i64>,
+    Path(r_id): Path<i64>,
+) -> Result<Json<RecipeCategoryAccess>, AppError> {
+    let mut conn = state.pool.get().await?;
+    super::helpers::check_can_edit(r_id, u_id, &mut conn).await?;
+    let categories = diesel::sql_query(
+        "SELECT r.owner_id, r.added_by,
+                CASE WHEN bool_or(s.role = 'editor') THEN 'editor' ELSE 'viewer' END AS role,
+                (SELECT count(*) FROM category_access a WHERE a.category_id = r.category_id)
+                    AS person_count
+         FROM recipe_category_shares s
+         JOIN category_active_recipes r USING (category_id, recipe_id)
+         WHERE s.recipe_id = $1 AND r.recipe_id = $1
+         GROUP BY r.category_id, r.owner_id, r.added_by
+         ORDER BY r.category_id",
+    )
+    .bind::<BigInt, _>(r_id)
+    .load(&mut conn)
+    .await?;
+    Ok(Json(RecipeCategoryAccess { categories }))
 }
 
 /// Replaces the group shares of a recipe. Same permissions as the user share

@@ -12,6 +12,7 @@ mod sharing;
 pub use public_links::{PUBLIC_RATE_LIMIT_BURST, public_router};
 pub use share_invites::invites_router;
 
+use crate::api::rest::category_sharing;
 use crate::models::recipe::{
     CreateRecipe, ImageRef, Order, Recipe, RecipeAccessRights, RecipeFilters, RecipePreview,
     RecipeRole, RecipeSearchQuery, RecipeShareState, RecipeSyncState, SetRating, UserRating,
@@ -93,6 +94,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/viewers", put(sharing::set_viewers))
         .route("/{id}/groups", put(sharing::set_groups))
         .route("/{id}/members/me", delete(sharing::leave_recipe))
+        .route("/{id}/access", get(sharing::category_access))
         .route("/{id}/owner", put(sharing::transfer_ownership))
         .route(
             "/{id}/public-links",
@@ -432,10 +434,15 @@ async fn delete_recipe(
 
     let mut conn = state.pool.get().await?;
 
-    let res = diesel::delete(recipes::table)
-        .filter(recipes::id.eq(r_id))
-        .filter(recipes::owner_id.eq(u_id))
-        .execute(&mut conn)
+    let res = conn
+        .transaction::<_, AppError, _>(async move |conn| {
+            category_sharing::lock_categories_with_recipe(conn, r_id, u_id).await?;
+            Ok(diesel::delete(recipes::table)
+                .filter(recipes::id.eq(r_id))
+                .filter(recipes::owner_id.eq(u_id))
+                .execute(conn)
+                .await?)
+        })
         .await?;
 
     if res == 0 {

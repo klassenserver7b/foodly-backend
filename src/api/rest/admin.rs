@@ -19,6 +19,7 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use serde::{Deserialize, Serialize};
 
 use crate::api::rest::auth::revoke_all_sessions;
+use crate::api::rest::category_sharing;
 use crate::api::rest::groups::{
     MAX_GROUP_MEMBERS, members_of, normalize_name, normalize_user_ids, replace_members,
 };
@@ -457,8 +458,13 @@ async fn delete_group(
     Path(g_id): Path<i64>,
 ) -> Result<StatusCode, AppError> {
     let mut conn = state.pool.get().await?;
-    let deleted = diesel::delete(groups::table.filter(groups::id.eq(g_id)))
-        .execute(&mut conn)
+    let deleted = conn
+        .transaction::<_, AppError, _>(async move |conn| {
+            category_sharing::lock_categories_with_group(conn, g_id).await?;
+            Ok(diesel::delete(groups::table.filter(groups::id.eq(g_id)))
+                .execute(conn)
+                .await?)
+        })
         .await?;
     if deleted == 0 {
         return Err(AppError::NotFound("Group not found".into()));

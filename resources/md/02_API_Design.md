@@ -932,7 +932,8 @@ There is no "only I may share" switch, and the recipe has no extra `canManageSha
 | `PUT /recipes/:id/editors` | ✓ | ✓ | only unchanged | `403` |
 | `PUT /recipes/:id/viewers` | ✓ | ✓ | only adding (superset, no editor) | `403` |
 | `PUT /recipes/:id/groups` | ✓ | ✓ | only adding viewer groups (`viewers` superset, `editors` unchanged) | `403` |
-| `DELETE /recipes/:id/members/me` | `409` | ✓ direct; `409` if only through a group | ✓ direct; `409` if only through a group | `404` |
+| `DELETE /recipes/:id/members/me` | `409` | ✓ direct; `409` if only through a group or category | ✓ direct; `409` if only through a group or category | `404` |
+| `GET /recipes/:id/access` | ✓ | ✓ | `403` | `403` |
 | `PUT /recipes/:id/owner` | ✓ | `403` | `403` | `403` |
 | `DELETE /recipes/:id` | ✓ | `403` | `403` | `403` |
 
@@ -1026,13 +1027,31 @@ Replace the group shares of a recipe (Foodly-FE #598). Both lists are required; 
 
 ### `DELETE /api/v1/recipes/:id/members/me`
 
-A direct editor or viewer removes themselves from the recipe's share (they were not asked when it was shared). Access through a group is left by leaving the group ([`DELETE /groups/:id/members/me`](#delete-apiv1groupsidmembersme)); a user who still has access through a group after this call keeps it. Afterwards the recipe no longer shows up for them in `GET /recipes`, `POST /recipes/search` or `GET /recipes/:id` (`403`), exactly as if the owner had removed them. Their personal note, rating and comments on the recipe stay stored, as when the owner removes them: ratings and comments remain visible to the others, the note becomes visible to them again if the recipe is shared with them again. Does not change the recipe's `updatedAt`.
+A direct editor or viewer removes themselves from the recipe's share (they were not asked when it was shared). Access through a group is left by leaving the group ([`DELETE /groups/:id/members/me`](#delete-apiv1groupsidmembersme)); a user who still has access through a group after this call keeps it. The same goes for access through a [shared category](#shared-categories), left with [`DELETE /categories/:id/members/me`](#delete-apiv1categoriesidmembersme). Afterwards the recipe no longer shows up for them in `GET /recipes`, `POST /recipes/search` or `GET /recipes/:id` (`403`), exactly as if the owner had removed them. Their personal note, rating and comments on the recipe stay stored, as when the owner removes them: ratings and comments remain visible to the others, the note becomes visible to them again if the recipe is shared with them again. Does not change the recipe's `updatedAt`.
 
 **Response `204 No Content`**
 
 **Errors:**
 - `404 Not Found` — recipe does not exist, or the user has no access to it (also when calling it a second time). Unlike other recipe routes, a recipe that exists but is not shared with the user also answers `404`, not `403`.
-- `409 Conflict` — user is the owner (an owner can only delete the recipe), or the user is no direct editor/viewer and has access only through a group.
+- `409 Conflict` — user is the owner (an owner can only delete the recipe), or the user is no direct editor/viewer and has access only through a group. With code `ACCESS_VIA_CATEGORY` when it is only through a category.
+
+---
+
+### `GET /api/v1/recipes/:id/access`
+
+The shared categories that pass the recipe on, for its owner and editors (Foodly-FE #871). It names who is behind each one,
+not the category: access ends by taking the recipe from the person who added it.
+
+**Response `200 OK`:**
+```json
+{
+  "categories": [{ "ownerId": 3, "addedBy": 7, "role": "viewer", "personCount": 4 }]
+}
+```
+
+`role` is the highest role the category passes on, `personCount` everyone in it, its owner included, each person once.
+
+**Errors:** `403 Forbidden` for viewers and without access, `404 Not Found` for an unknown recipe.
 
 ---
 
@@ -1368,12 +1387,13 @@ not belong to this recipe.
 
 ## User Categories
 
-Categories are **per-user** — each user has their own set. The authenticated user can only access their own categories.
+A category belongs to one user, its owner, who can share it with people and groups (Foodly-FE #871). Everyone else gets
+`404` for it, participants get `403` for what only the owner may do: name, colors, recipe list, shares, transfer, delete.
 
 ### Shared categories
 
-The access model knows categories shared with people and groups, as `editor` or `viewer` (Foodly-FE #870). There is no
-endpoint to share one yet (Foodly-FE #871). For the recipes in a shared category:
+A category is shared with people and groups, as `editor` or `viewer`, at most 100 of each. For the recipes in it
+(Foodly-FE #870):
 
 - Everyone in the category (its owner, the people, everyone in the groups) sees the recipe in the **weaker** of two
   roles: their own role in the category, and the role the person who **added** the recipe has on it as owner, through a
@@ -1385,7 +1405,8 @@ endpoint to share one yet (Foodly-FE #871). For the recipes in a shared category
 
 ### `GET /api/v1/categories`
 
-List all categories of the authenticated user, ordered by `order`.
+List the categories of the authenticated user, ordered by `order`: only their own, or with `include=shared` also those
+shared with them. A shared one they have not sorted yet comes last.
 
 **Query parameters:**
 
@@ -1393,6 +1414,7 @@ List all categories of the authenticated user, ordered by `order`.
 |-----------|----------|----------|--------------------------------------------------------------------|
 | `page`    | `int`    | no       | 1-based page number (default: `1`).                                |
 | `limit`   | `int`    | no       | Page size (default: `20`, max: `100`).                             |
+| `include` | `string` | no       | `shared` adds the categories shared with the user, others are `422`. |
 
 **Response `200 OK`:**
 ```json
@@ -1406,12 +1428,27 @@ List all categories of the authenticated user, ordered by `order`.
       "order": 0,
       "color": "#e11d48",
       "colorLight": null,
-      "colorDark": null
+      "colorDark": null,
+      "myRole": "owner",
+      "shared": true,
+      "myRecipes": [1, 6, 8, 13],
+      "privateRecipes": [6],
+      "hasPublicLink": false
     }
   ],
   "cursor": "2"
 }
 ```
+
+- `recipes`: the user's recipes in the category. Rows that stopped counting (see above) are missing for everyone. The
+  owner's list keeps what they added themselves, also when they can no longer read it.
+- `myRole`: `owner`, `editor` or `viewer`, the highest over a direct share and groups.
+- `shared`: shared with at least one person or group.
+- `myRecipes`: of `recipes`, those the user added.
+- `privateRecipes`: of `recipes`, those the owner added but cannot pass on, because they see them only through another
+  category or not at all any more. Only the owner gets them, for others they are missing in `recipes` and this list is
+  empty.
+- `hasPublicLink`: always `false` until Foodly-FE #872.
 
 > `cursor` is the next `page` number when more data is available, otherwise `null`. Pass it back as `page` to fetch the next page.
 
@@ -1455,13 +1492,15 @@ Update a category's metadata (name, colors). Does **not** change the recipe list
 **Response `200 OK`:** *(full category object)*
 
 **Errors:**
-- `404 Not Found` — category does not exist or belongs to another user.
+- `403 Forbidden` — the category is only shared with the user.
+- `404 Not Found` — category does not exist or the user has no access to it.
 
 ---
 
 ### `DELETE /api/v1/categories/:id`
 
-Delete a category. Recipes in it are **not** deleted; they become uncategorized.
+Delete a category. Recipes in it are **not** deleted; they become uncategorized. Everyone it was shared with loses it, and
+the access to recipes they had only through it. Only the owner (`403` for participants).
 
 **Response `204 No Content`**
 
@@ -1489,13 +1528,17 @@ who added it and when.
 ```
 
 **Errors:**
+- `403 Forbidden` — the category is only shared with the user.
+- `404 Not Found` — category does not exist or the user has no access to it.
 - `422 Unprocessable` — recipe IDs that the user doesn't have access to, or more than 500 recipe IDs in the request.
 
 ---
 
 ### `PUT /api/v1/categories/order`
 
-Reorder all categories at once. Expects the full list of category IDs in the desired order.
+Reorder all categories at once. Expects the full list of category IDs in the desired order, the user's own and those
+shared with them. It changes only the order of the user, nobody else's. IDs of other categories are ignored, and a list
+with only the user's own categories (older apps) leaves the position of the shared ones as it is.
 
 **Bound:** at most **100** category IDs per request (`422 Unprocessable` beyond that).
 
@@ -1517,6 +1560,77 @@ Reorder all categories at once. Expects the full list of category IDs in the des
   ]
 }
 ```
+
+---
+
+### `GET /api/v1/categories/:id/members`
+
+Who the category is shared with, for everyone in it.
+
+**Response `200 OK`:**
+```json
+{
+  "owner": 1,
+  "members": [{ "userId": 2, "role": "editor", "addedAt": "2026-12-24T18:00:00+00:00" }],
+  "groups": [{ "groupId": 5, "name": "WG", "role": "viewer", "addedAt": "2026-12-24T18:00:00+00:00" }]
+}
+```
+
+---
+
+### `PUT /api/v1/categories/:id/members/:userId`, `PUT /api/v1/categories/:id/groups/:groupId`
+
+Share with a person or a group, or change their role, which keeps `addedAt`. Only the owner. Each is set on its own, not as
+a list: a list would throw out whoever joined while the dialog was open.
+
+**Request:** `{ "role": "editor" }` or `{ "role": "viewer" }`
+
+**Response `200 OK`:** as `GET /categories/:id/members`.
+
+**Errors:**
+- `403 Forbidden` for participants, `404 Not Found` without access.
+- `422 Unprocessable` — unknown user, the owner themselves, a group the owner does not see (not owner or member of it),
+  or already 100 people or 100 groups. A group already in the category stays when the owner leaves it, but its role can
+  no longer be changed.
+
+---
+
+### `DELETE /api/v1/categories/:id/members/:userId`, `DELETE /api/v1/categories/:id/groups/:groupId`
+
+End a share. Only the owner. What the person added stops counting (see [Shared categories](#shared-categories)).
+
+**Response `204 No Content`**, also when the category was not shared with them.
+
+---
+
+### `DELETE /api/v1/categories/:id/members/me`
+
+Leave the category. Someone who is also in it through a group keeps that access.
+
+**Response `204 No Content`**
+
+**Errors:**
+- `404 Not Found` — category does not exist or the user has no access to it.
+- `409 Conflict` — with code `ACCESS_VIA_GROUP` when the user is in it only through a group: they leave the group
+  instead. Without it for the owner, who can only transfer or delete the category.
+
+---
+
+### `PUT /api/v1/categories/:id/owner`
+
+The owner hands the category to one of its **direct editors** (not one through a group) and becomes an editor. All
+recipes, who added them and everyone's access stay, also to recipes the new owner sees only through the category. Both keep
+the category's position in their list. For the new owner `myAccessSince` can move back to when a recipe was added, as for
+every owner. Exception: the previous owner's `privateRecipes` are only visible to an owner who
+added them, so they no longer count.
+
+**Request:** `{ "userId": 7 }`
+
+**Response `200 OK`:** the category as the previous owner now sees it.
+
+**Errors:**
+- `403 Forbidden` for participants, `404 Not Found` without access.
+- `422 Unprocessable` — the target is no direct editor of the category.
 
 ---
 
@@ -2379,6 +2493,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/recipes/:id/viewers`         | yes  | Set viewer list                                  |
 | `PUT`    | `/api/v1/recipes/:id/groups`          | yes  | Set editor and viewer groups                     |
 | `DELETE` | `/api/v1/recipes/:id/members/me`      | yes  | Leave a recipe share (editor/viewer)             |
+| `GET`    | `/api/v1/recipes/:id/access`          | yes  | Shared categories passing it on (owner/editor)   |
 | `PUT`    | `/api/v1/recipes/:id/owner`           | yes  | Transfer ownership to an editor                  |
 | `GET`    | `/api/v1/recipes/:id/public-links`    | yes  | List active public links (owner/editor)          |
 | `POST`   | `/api/v1/recipes/:id/public-links`    | yes  | Create public link (owner/editor)                |
@@ -2396,12 +2511,19 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `GET`    | `/api/v1/recipes/:id/comments`        | yes  | List comments (oldest first, paginated)          |
 | `POST`   | `/api/v1/recipes/:id/comments`        | yes  | Add comment                                      |
 | `DELETE` | `/api/v1/recipes/:id/comments/:cid`   | yes  | Delete comment (author or recipe owner)          |
-| `GET`    | `/api/v1/categories`                  | yes  | List own categories                              |
+| `GET`    | `/api/v1/categories`                  | yes  | List own categories, on request shared ones too  |
 | `POST`   | `/api/v1/categories`                  | yes  | Create category                                  |
 | `PUT`    | `/api/v1/categories/:id`              | yes  | Update category metadata                         |
 | `DELETE` | `/api/v1/categories/:id`              | yes  | Delete category                                  |
 | `PUT`    | `/api/v1/categories/:id/recipes`      | yes  | Set recipes in category                          |
 | `PUT`    | `/api/v1/categories/order`            | yes  | Reorder categories                               |
+| `GET`    | `/api/v1/categories/:id/members`      | yes  | People and groups of a category                  |
+| `PUT`    | `/api/v1/categories/:id/members/:uid` | yes  | Share with a person, change the role (owner)     |
+| `DELETE` | `/api/v1/categories/:id/members/:uid` | yes  | Remove a person (owner)                          |
+| `DELETE` | `/api/v1/categories/:id/members/me`   | yes  | Leave a shared category                          |
+| `PUT`    | `/api/v1/categories/:id/groups/:gid`  | yes  | Share with a group, change the role (owner)      |
+| `DELETE` | `/api/v1/categories/:id/groups/:gid`  | yes  | Remove a group (owner)                           |
+| `PUT`    | `/api/v1/categories/:id/owner`        | yes  | Transfer the category to an editor               |
 | `GET`    | `/api/v1/groups`                      | yes  | List own groups                                  |
 | `GET`    | `/api/v1/groups/:id`                  | yes  | Get one group                                    |
 | `POST`   | `/api/v1/groups`                      | yes  | Create group                                     |

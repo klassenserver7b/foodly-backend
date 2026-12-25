@@ -1,8 +1,15 @@
-use crate::api::rest::recipes::{MAX_PAGE, PaginatedResponse, PaginationQuery};
+//! Categories of the requesting user, their own and those shared with them.
+//! Who may do what follows their role on the category (view
+//! `category_access`): strangers get 404, participants 403 for what only the
+//! owner may do. Sharing is in [`super::category_sharing`].
+use super::category_sharing;
+use crate::api::rest::recipes::{MAX_PAGE, PaginatedResponse};
 use crate::models::category::{
     Category, CategoryOrderPair, CategoryOrderResponse, CreateCategory, ReorderCategories,
     UpdateCategoryRecipes,
 };
+use crate::models::recipe::RecipeRole;
+use crate::schema::{category_access, category_active_recipes};
 use crate::{AppState, error::AppError};
 use axum::{
     Extension, Json, Router,
@@ -46,83 +53,49 @@ pub fn router() -> Router<AppState> {
         .route("/order", put(reorder_categories))
         .route("/{id}", put(update_category).delete(delete_category))
         .route("/{id}/recipes", put(update_category_recipes))
+        .merge(category_sharing::router())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ListQuery {
+    page: Option<i64>,
+    limit: Option<i64>,
+    /// `shared` adds the categories shared with the user. Without it the list
+    /// has only their own: older apps would offer the others for editing.
+    include: Option<String>,
 }
 
 async fn list_categories(
     State(state): State<AppState>,
-    Extension(user_id): Extension<i64>,
-    Query(pagination): Query<PaginationQuery>,
+    Extension(u_id): Extension<i64>,
+    Query(query): Query<ListQuery>,
 ) -> Result<Json<PaginatedResponse<Category>>, AppError> {
-    let u_id = user_id;
-    let limit = pagination.limit.unwrap_or(20).clamp(1, 100);
-    let page = pagination.page.unwrap_or(1).clamp(1, MAX_PAGE);
+    let include_shared = match query.include.as_deref() {
+        None => false,
+        Some("shared") => true,
+        Some(other) => {
+            return Err(AppError::Unprocessable(format!(
+                "include must be shared (got {other:?})"
+            )));
+        }
+    };
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let page = query.page.unwrap_or(1).clamp(1, MAX_PAGE);
     let offset = (page - 1) * limit;
 
     let mut conn = state.pool.get().await?;
+    let selection = Selection {
+        include_shared,
+        id: None,
+        limit: limit + 1,
+        offset,
+    };
+    let mut data = load_categories(&mut conn, u_id, selection).await?;
 
-    let mut records = user_categories::table
-        .filter(user_categories::user_id.eq(u_id))
-        .order(user_categories::sort_order.asc())
-        .then_order_by(user_categories::id.asc())
-        .limit(limit + 1)
-        .offset(offset)
-        .load::<(
-            i64,
-            i64,
-            String,
-            Option<i32>,
-            String,
-            Option<String>,
-            Option<String>,
-        )>(&mut conn)
-        .await?;
-
-    let has_more = records.len() > limit as usize;
+    let has_more = data.len() > limit as usize;
     if has_more {
-        records.pop();
+        data.pop();
     }
-
-    // Load the recipes of every category on this page in one round-trip and
-    // group them in memory, instead of one SELECT per category.
-    let category_ids: Vec<i64> = records.iter().map(|r| r.0).collect();
-    let mut recipes_by_category: std::collections::HashMap<i64, Vec<i64>> =
-        std::collections::HashMap::with_capacity(category_ids.len());
-
-    if !category_ids.is_empty() {
-        let rows: Vec<(i64, i64)> = user_category_recipes::table
-            .filter(user_category_recipes::category_id.eq_any(&category_ids))
-            .order_by((
-                user_category_recipes::category_id.asc(),
-                user_category_recipes::position.asc(),
-            ))
-            .select((
-                user_category_recipes::category_id,
-                user_category_recipes::recipe_id,
-            ))
-            .load(&mut conn)
-            .await?;
-
-        for (category_id, recipe_id) in rows {
-            recipes_by_category
-                .entry(category_id)
-                .or_default()
-                .push(recipe_id);
-        }
-    }
-
-    let data = records
-        .into_iter()
-        .map(|rec| Category {
-            id: rec.0,
-            user: rec.1,
-            name: rec.2.clone(),
-            recipes: recipes_by_category.remove(&rec.0).unwrap_or_default(),
-            order: rec.3.unwrap_or(0),
-            color: rec.4.clone(),
-            color_light: rec.5.clone(),
-            color_dark: rec.6.clone(),
-        })
-        .collect();
 
     // Stop emitting cursors at the page ceiling, otherwise a client following
     // them would be pinned to the last allowed page and loop forever.
@@ -138,6 +111,185 @@ async fn list_categories(
         total: None,
     }))
 }
+
+/// Which of the user's categories [`load_categories`] returns.
+struct Selection {
+    include_shared: bool,
+    id: Option<i64>,
+    limit: i64,
+    offset: i64,
+}
+
+#[derive(QueryableByName)]
+struct CategoryRow {
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    id: i64,
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    user_id: i64,
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    name: String,
+    #[diesel(sql_type = diesel::sql_types::Integer)]
+    sort_order: i32,
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    color: String,
+    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+    color_light: Option<String>,
+    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+    color_dark: Option<String>,
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    role: String,
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    shared: bool,
+}
+
+/// The user's categories in their order. One shared with them that they have
+/// not sorted yet comes last.
+async fn load_categories(
+    conn: &mut AsyncPgConnection,
+    u_id: i64,
+    selection: Selection,
+) -> Result<Vec<Category>, AppError> {
+    let rows: Vec<CategoryRow> = diesel::sql_query(format!(
+        "SELECT c.id, c.user_id, c.name, COALESCE(m.sort_order, 0) AS sort_order,
+                c.color, c.color_light, c.color_dark, m.role,
+                (EXISTS (SELECT 1 FROM user_category_members s WHERE s.category_id = c.id)
+                 OR EXISTS (SELECT 1 FROM user_category_groups s WHERE s.category_id = c.id)) AS shared
+         FROM (
+             SELECT id, sort_order, 'owner' AS role FROM user_categories WHERE user_id = $1
+             UNION ALL
+             SELECT a.category_id, COALESCE(p.sort_order, {NEXT_POSITION}), a.role
+             FROM category_access a
+             LEFT JOIN user_category_positions p ON p.category_id = a.category_id AND p.user_id = $1
+             WHERE $2 AND a.user_id = $1 AND a.role <> 'owner'
+         ) m
+         JOIN user_categories c ON c.id = m.id
+         WHERE $3::bigint IS NULL OR c.id = $3
+         ORDER BY m.sort_order, c.id
+         LIMIT $4 OFFSET $5"
+    ))
+    .bind::<diesel::sql_types::BigInt, _>(u_id)
+    .bind::<diesel::sql_types::Bool, _>(selection.include_shared)
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::BigInt>, _>(selection.id)
+    .bind::<diesel::sql_types::BigInt, _>(selection.limit)
+    .bind::<diesel::sql_types::BigInt, _>(selection.offset)
+    .load(conn)
+    .await?;
+
+    // What the owner cannot pass on (`rank` is `NULL`) is only there for them.
+    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    let recipes: Vec<(i64, i64, i64, Option<i32>)> = category_active_recipes::table
+        .filter(category_active_recipes::category_id.eq_any(&ids))
+        .filter(
+            category_active_recipes::rank
+                .is_not_null()
+                .or(category_active_recipes::owner_id.eq(u_id)),
+        )
+        .order((
+            category_active_recipes::category_id.asc(),
+            category_active_recipes::position.asc(),
+            category_active_recipes::recipe_id.asc(),
+        ))
+        .select((
+            category_active_recipes::category_id,
+            category_active_recipes::recipe_id,
+            category_active_recipes::added_by,
+            category_active_recipes::rank,
+        ))
+        .load(conn)
+        .await?;
+
+    rows.into_iter()
+        .map(|row| {
+            let of = |keep: fn(i64, i64, Option<i32>) -> bool| -> Vec<i64> {
+                recipes
+                    .iter()
+                    .filter(|(c_id, _, added_by, rank)| {
+                        *c_id == row.id && keep(u_id, *added_by, *rank)
+                    })
+                    .map(|(_, r_id, _, _)| *r_id)
+                    .collect()
+            };
+            Ok(Category {
+                recipes: of(|_, _, _| true),
+                my_recipes: of(|me, added_by, _| added_by == me),
+                private_recipes: of(|_, _, rank| rank.is_none()),
+                id: row.id,
+                user: row.user_id,
+                name: row.name,
+                order: row.sort_order,
+                color: row.color,
+                color_light: row.color_light,
+                color_dark: row.color_dark,
+                my_role: stored_role(&row.role)?,
+                shared: row.shared,
+                has_public_link: false,
+            })
+        })
+        .collect()
+}
+
+fn stored_role(role: &str) -> Result<RecipeRole, AppError> {
+    RecipeRole::from_db(role)
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("unknown category role {role:?}")))
+}
+
+/// The user's role on the category, 404 without any.
+pub(super) async fn category_role(
+    conn: &mut AsyncPgConnection,
+    id: i64,
+    u_id: i64,
+) -> Result<RecipeRole, AppError> {
+    let role: String = category_access::table
+        .filter(category_access::category_id.eq(id))
+        .filter(category_access::user_id.eq(u_id))
+        .select(category_access::role)
+        .first(conn)
+        .await
+        .optional()?
+        .ok_or_else(not_found)?;
+    stored_role(&role)
+}
+
+/// Locks the category until the transaction ends, so changes of its list, its
+/// shares and its owner apply one after the other, and returns the user's role
+/// as it is then.
+pub(super) async fn lock_category(
+    conn: &mut AsyncPgConnection,
+    id: i64,
+    u_id: i64,
+) -> Result<RecipeRole, AppError> {
+    user_categories::table
+        .filter(user_categories::id.eq(id))
+        .select(user_categories::id)
+        .for_no_key_update()
+        .first::<i64>(conn)
+        .await
+        .optional()?
+        .ok_or_else(not_found)?;
+    category_role(conn, id, u_id).await
+}
+
+/// [`lock_category`] for what only the owner may do: 403 for participants.
+pub(super) async fn lock_as_owner(
+    conn: &mut AsyncPgConnection,
+    id: i64,
+    u_id: i64,
+) -> Result<(), AppError> {
+    match lock_category(conn, id, u_id).await? {
+        RecipeRole::Owner => Ok(()),
+        _ => Err(AppError::Forbidden),
+    }
+}
+
+fn not_found() -> AppError {
+    AppError::NotFound("Category not found".into())
+}
+
+/// SQL: the position after the last one of user `$1`, over their own
+/// categories and the shared ones they sorted.
+pub(super) const NEXT_POSITION: &str = "(SELECT COALESCE(max(sort_order), -1) + 1 FROM (
+    SELECT sort_order FROM user_categories WHERE user_id = $1
+    UNION ALL SELECT sort_order FROM user_category_positions WHERE user_id = $1) positions)";
 
 /// Non-empty name and color; name and colors at most
 /// [`MAX_TITLE_CHARS`](crate::services::validation::MAX_TITLE_CHARS) characters.
@@ -170,29 +322,24 @@ async fn create_category(
     let u_id = user_id;
     let mut conn = state.pool.get().await?;
 
-    // Get current max sort_order for this user
-    let max_order: Option<i32> = user_categories::table
-        .filter(user_categories::user_id.eq(u_id))
-        .select(diesel::dsl::max(user_categories::sort_order))
-        .first(&mut conn)
-        .await?;
+    #[derive(QueryableByName)]
+    struct Created {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        id: i64,
+    }
+    let created: Created = diesel::sql_query(format!(
+        "INSERT INTO user_categories (user_id, name, sort_order, color, color_light, color_dark)
+         VALUES ($1, $2, {NEXT_POSITION}, $3, $4, $5) RETURNING id"
+    ))
+    .bind::<diesel::sql_types::BigInt, _>(u_id)
+    .bind::<diesel::sql_types::Text, _>(payload.name)
+    .bind::<diesel::sql_types::Text, _>(payload.color)
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>, _>(payload.color_light)
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>, _>(payload.color_dark)
+    .get_result(&mut conn)
+    .await?;
 
-    let new_order = max_order.unwrap_or(-1) + 1;
-
-    let rec = diesel::insert_into(user_categories::table)
-        .values((
-            user_categories::user_id.eq(u_id),
-            user_categories::name.eq(payload.name.clone()),
-            user_categories::sort_order.eq(new_order),
-            user_categories::color.eq(payload.color.clone()),
-            user_categories::color_light.eq(payload.color_light.clone()),
-            user_categories::color_dark.eq(payload.color_dark.clone()),
-        ))
-        .returning(user_categories::id)
-        .get_result::<i64>(&mut conn)
-        .await?;
-
-    let category = fetch_category(&mut conn, rec).await?;
+    let category = fetch_category(&mut conn, created.id, u_id).await?;
     Ok(Json(category))
 }
 
@@ -207,23 +354,21 @@ async fn update_category(
     let u_id = user_id;
     let mut conn = state.pool.get().await?;
 
-    let res = diesel::update(user_categories::table)
-        .filter(user_categories::id.eq(id))
-        .filter(user_categories::user_id.eq(u_id))
-        .set((
-            user_categories::name.eq(payload.name.clone()),
-            user_categories::color.eq(payload.color.clone()),
-            user_categories::color_light.eq(payload.color_light.clone()),
-            user_categories::color_dark.eq(payload.color_dark.clone()),
-        ))
-        .execute(&mut conn)
+    let category = conn
+        .transaction::<_, AppError, _>(async move |conn| {
+            lock_as_owner(conn, id, u_id).await?;
+            diesel::update(user_categories::table.filter(user_categories::id.eq(id)))
+                .set((
+                    user_categories::name.eq(payload.name),
+                    user_categories::color.eq(payload.color),
+                    user_categories::color_light.eq(payload.color_light),
+                    user_categories::color_dark.eq(payload.color_dark),
+                ))
+                .execute(conn)
+                .await?;
+            fetch_category(conn, id, u_id).await
+        })
         .await?;
-
-    if res == 0 {
-        return Err(AppError::NotFound("Category not found".into()));
-    }
-
-    let category = fetch_category(&mut conn, id).await?;
     Ok(Json(category))
 }
 
@@ -235,15 +380,14 @@ async fn delete_category(
     let u_id = user_id;
     let mut conn = state.pool.get().await?;
 
-    let res = diesel::delete(user_categories::table)
-        .filter(user_categories::id.eq(id))
-        .filter(user_categories::user_id.eq(u_id))
-        .execute(&mut conn)
-        .await?;
-
-    if res == 0 {
-        return Err(AppError::NotFound("Category not found".into()));
-    }
+    conn.transaction::<_, AppError, _>(async move |conn| {
+        lock_as_owner(conn, id, u_id).await?;
+        diesel::delete(user_categories::table.filter(user_categories::id.eq(id)))
+            .execute(conn)
+            .await?;
+        Ok(())
+    })
+    .await?;
 
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
@@ -269,17 +413,7 @@ async fn update_category_recipes(
 
     let category = conn
         .transaction::<_, AppError, _>(async |conn| {
-            // The row lock lets concurrent changes of the list apply one after
-            // the other.
-            user_categories::table
-                .filter(user_categories::id.eq(id))
-                .filter(user_categories::user_id.eq(u_id))
-                .select(user_categories::id)
-                .for_no_key_update()
-                .first::<i64>(conn)
-                .await
-                .optional()?
-                .ok_or_else(|| AppError::NotFound("Category not found".into()))?;
+            lock_as_owner(conn, id, u_id).await?;
 
             // Verify user has access to all recipes (any role in `recipe_access`).
             // Must run inside this transaction so a share revoked concurrently
@@ -344,7 +478,7 @@ async fn update_category_recipes(
             .execute(conn)
             .await?;
 
-            fetch_category(conn, id).await
+            fetch_category(conn, id, u_id).await
         })
         .await?;
 
@@ -373,16 +507,29 @@ async fn reorder_categories(
     let ids: Vec<i64> = payload.category_ids;
     let ords: Vec<i32> = (0..ids.len() as i32).collect();
 
-    // One round-trip instead of one UPDATE per category id. `unnest` turns the
-    // two bound arrays into the (id, ord) value list; every parameter is bound,
-    // so nothing user-controlled is interpolated into the SQL.
+    // One statement instead of one per category. The owner's position is in the
+    // category, that of a participant in their own row; ids of categories the
+    // user does not see are ignored. A repeated id counts once, at its first
+    // place. `uc.user_id` is checked again after waiting for a transfer, unlike
+    // `v.role`: the new owner's position stays theirs.
     let mut rows = diesel::sql_query(
         r"
-        UPDATE user_categories AS uc
-        SET sort_order = v.ord
-        FROM unnest($1::bigint[], $2::int[]) AS v(id, ord)
-        WHERE uc.id = v.id AND uc.user_id = $3
-        RETURNING uc.id, uc.sort_order
+        WITH v AS (
+            SELECT t.id, min(t.ord) AS ord, a.role
+            FROM unnest($1::bigint[], $2::int[]) AS t(id, ord)
+            JOIN category_access a ON a.category_id = t.id AND a.user_id = $3
+            GROUP BY t.id, a.role
+        ), own AS (
+            UPDATE user_categories AS uc SET sort_order = v.ord
+            FROM v WHERE uc.id = v.id AND uc.user_id = $3
+            RETURNING uc.id, uc.sort_order
+        ), shared AS (
+            INSERT INTO user_category_positions (user_id, category_id, sort_order)
+            SELECT $3, v.id, v.ord FROM v WHERE v.role <> 'owner'
+            ON CONFLICT (user_id, category_id) DO UPDATE SET sort_order = EXCLUDED.sort_order
+            RETURNING category_id, sort_order
+        )
+        SELECT id, sort_order FROM own UNION ALL SELECT category_id, sort_order FROM shared
         ",
     )
     .bind::<diesel::sql_types::Array<diesel::sql_types::BigInt>, _>(&ids)
@@ -406,37 +553,20 @@ async fn reorder_categories(
     Ok(Json(CategoryOrderResponse { data }))
 }
 
-async fn fetch_category(conn: &mut AsyncPgConnection, id: i64) -> Result<Category, AppError> {
-    let rec = user_categories::table
-        .find(id)
-        .first::<(
-            i64,
-            i64,
-            String,
-            Option<i32>,
-            String,
-            Option<String>,
-            Option<String>,
-        )>(conn)
-        .await
-        .optional()?
-        .ok_or_else(|| AppError::NotFound("Category not found".into()))?;
-
-    let recipes: Vec<i64> = user_category_recipes::table
-        .filter(user_category_recipes::category_id.eq(id))
-        .order(user_category_recipes::position.asc())
-        .select(user_category_recipes::recipe_id)
-        .load(conn)
-        .await?;
-
-    Ok(Category {
-        id: rec.0,
-        user: rec.1,
-        name: rec.2.clone(),
-        recipes,
-        order: rec.3.unwrap_or(0),
-        color: rec.4.clone(),
-        color_light: rec.5.clone(),
-        color_dark: rec.6.clone(),
-    })
+/// One category as the user sees it, 404 when they do not.
+pub(super) async fn fetch_category(
+    conn: &mut AsyncPgConnection,
+    id: i64,
+    u_id: i64,
+) -> Result<Category, AppError> {
+    let selection = Selection {
+        include_shared: true,
+        id: Some(id),
+        limit: 1,
+        offset: 0,
+    };
+    load_categories(conn, u_id, selection)
+        .await?
+        .pop()
+        .ok_or_else(not_found)
 }

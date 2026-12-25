@@ -582,8 +582,8 @@ CREATE INDEX idx_user_category_groups_group ON user_category_groups(group_id);
 
 ### `user_category_positions`
 
-Where a person sorted a category that is shared with them (Foodly-FE #870, used from #871 on). The owner's position is
-`user_categories.sort_order`.
+Where a person sorted a category that is shared with them (Foodly-FE #871). Without a row it comes last. The owner's
+position is `user_categories.sort_order`; a transfer swaps the two. The row stays when the person leaves the category.
 
 ```sql
 CREATE TABLE user_category_positions (

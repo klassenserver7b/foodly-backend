@@ -250,13 +250,18 @@ needs to render — the `hash` for the serve URL and the display `name` — and 
 | Field        | Type                   | Notes                                        |
 |--------------|------------------------|----------------------------------------------|
 | `id`         | `UserCategoryId` (int) | Server-assigned.                             |
-| `user`       | `UserId`               | Owner (each user has their own categories).  |
+| `user`       | `UserId`               | Owner.                                       |
 | `name`       | `string`               | Display name (e.g. "Favoriten").             |
-| `recipes`    | `RecipeId[]`           | Ordered list of recipe IDs in this category. |
-| `order`      | `int \| null`          | Sort position among the user's categories.   |
+| `recipes`    | `RecipeId[]`           | Ordered list of the recipe IDs the user sees in this category. |
+| `order`      | `int \| null`          | Sort position among the requesting user's categories. |
 | `color`      | `string`               | Primary color (hex, e.g. `"#e11d48"`).       |
 | `colorLight` | `string \| null`       | Optional light-mode override color.          |
 | `colorDark`  | `string \| null`       | Optional dark-mode override color.           |
+| `myRole`     | `'owner' \| 'editor' \| 'viewer'` | The requesting user's role (Foodly-FE #871, like the fields below). |
+| `shared`     | `bool`                 | Shared with at least one person or group.    |
+| `myRecipes`  | `RecipeId[]`           | Of `recipes`, those the user added.          |
+| `privateRecipes` | `RecipeId[]`       | Of `recipes`, those the owner cannot pass on. Empty for everyone else. |
+| `hasPublicLink` | `bool`              | Always `false` until Foodly-FE #872.         |
 
 > New accounts start with one ordinary category `Favoriten` (`order` 0, `#e11d48`, empty); see `POST /auth/register`.
 
