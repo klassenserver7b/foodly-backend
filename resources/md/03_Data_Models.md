@@ -291,15 +291,16 @@ members can read a group; only the owner can modify or delete it.
 
 ### MealPlanEntry
 
-A planned recipe or free text for one calendar day and meal (Foodly-FE #658).
+A planned recipe or free text for one calendar day and slot (Foodly-FE #658, #841).
 
 | Field       | Type                                     | Notes                                                        |
 |-------------|------------------------------------------|--------------------------------------------------------------|
 | `id`        | `int`                                    | Server-assigned.                                             |
 | `groupId`   | `GroupId \| null`                        | `null` = personal plan of the user.                           |
 | `date`      | `string` (`YYYY-MM-DD`)                  | Local calendar day, no time zone.                            |
-| `meal`      | `"breakfast" \| "lunch" \| "dinner"`      |                                                              |
-| `position`  | `int`                                    | Order within plan, day and meal; ties by `id`.               |
+| `slotId`    | `MealSlotId \| null`                     | A slot of the same plan; `null` = none („Überlegung“).       |
+| `meal`      | `"breakfast" \| "lunch" \| "dinner"`      | Always set, for apps from before the slots.                  |
+| `position`  | `int`                                    | Order within plan, day and slot; ties by `id`.               |
 | `servings`  | `number \| null`                         | Recipe entries only; two decimals like `sizeNumber`.          |
 | `text`      | `string \| null`                         | Free-text entries only, 1–120 characters.                     |
 | `createdBy` | `UserId \| null`                         | `null` after the author was deleted.                          |
@@ -308,6 +309,24 @@ A planned recipe or free text for one calendar day and meal (Foodly-FE #658).
 Constraints: exactly one plan (user or group) and exactly one of recipe and text. Personal plans are read and written
 by their user, group plans by every person of the group. Recipes may only be planned where they are visible: to the
 user, or to every current person of the group. The entry goes with its group, its recipe and (personal) its user.
+
+### MealSlot
+
+A row of the days of one plan (Foodly-FE #841). Every plan has 1 to 12.
+
+| Field             | Type               | Notes                                                              |
+|-------------------|--------------------|--------------------------------------------------------------------|
+| `id`              | `int`              | Server-assigned.                                                   |
+| `groupId`         | `GroupId \| null`  | `null` = personal plan of the user.                                |
+| `name`            | `string`           | Trimmed, 1–30 characters, unique per plan without regard to case.  |
+| `icon`            | `string`           | Icon reference as in tags (`lucide:…`, `tabler:…`, emoji).         |
+| `color`           | `string`           | `#rrggbb`.                                                         |
+| `position`        | `int`              | Order within the plan.                                             |
+| `time`            | `string \| null`   | `HH:MM`, local.                                                    |
+| `defaultServings` | `number \| null`   | Two decimals like `sizeNumber`.                                    |
+| `entryCount`      | `int`              | All entries in it, past ones too.                                  |
+
+The three standard slots are marked internally (`standard_meal`), so a request with `meal` finds them after a rename.
 
 ---
 

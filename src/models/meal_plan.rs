@@ -1,12 +1,13 @@
-//! Meal planner (Foodly-FE #658): entries per calendar day and meal, in the
-//! caller's personal plan or in a group's plan.
+//! Meal planner (Foodly-FE #658): entries per calendar day and slot (#841), in
+//! the caller's personal plan or in a group's plan.
 use chrono::NaiveDate;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::models::recipe::{ImageRef, present, serialize_size_number};
 
-/// The meal of a day an entry belongs to, in the order of the day.
+/// The meal of a day an entry belongs to, in the order of the day. Since the
+/// slots only for apps from before them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Meal {
@@ -54,6 +55,9 @@ pub struct MealPlanEntry {
     /// `null` = the caller's personal plan.
     pub group_id: Option<i64>,
     pub date: NaiveDate,
+    /// `null` = planned for the day without a slot („Überlegung“).
+    pub slot_id: Option<i64>,
+    /// Always set, for apps from before the slots.
     pub meal: Meal,
     pub position: i32,
     #[serde(serialize_with = "serialize_size_number")]
@@ -66,6 +70,30 @@ pub struct MealPlanEntry {
 #[derive(Debug, Serialize)]
 pub struct MealPlanList {
     pub data: Vec<MealPlanEntry>,
+}
+
+/// One slot of a plan: a row of its days.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MealSlot {
+    pub id: i64,
+    /// `null` = the caller's personal plan.
+    pub group_id: Option<i64>,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub position: i32,
+    /// `HH:MM`, local.
+    pub time: Option<String>,
+    #[serde(serialize_with = "serialize_size_number")]
+    pub default_servings: Option<f64>,
+    /// All entries, past ones too.
+    pub entry_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MealSlotList {
+    pub data: Vec<MealSlot>,
 }
 
 /// Response of `POST /meal-plan/copy`: the new entries and how many were left
@@ -88,26 +116,31 @@ pub struct MealPlanQuery {
     pub personal: bool,
 }
 
-/// Body of `POST /meal-plan/entries`; exactly one of `recipeId` and `text`.
+/// Body of `POST /meal-plan/entries`; exactly one of `recipeId` and `text`, and
+/// of `slotId` (may be `null`) and `meal`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateMealPlanEntry {
     pub group_id: Option<i64>,
     pub date: NaiveDate,
-    pub meal: Meal,
+    pub meal: Option<Meal>,
+    #[serde(default, deserialize_with = "present")]
+    pub slot_id: Option<Option<i64>>,
     pub recipe_id: Option<i64>,
     pub text: Option<String>,
     pub servings: Option<f64>,
 }
 
 /// Body of `PATCH /meal-plan/entries/{id}`: absent fields stay, `servings: null`
-/// clears. Plan, recipe and kind are fixed; the fields that would change them
+/// clears. `meal` or `slotId` move the entry, not both. Plan, recipe and kind are fixed; the fields that would change them
 /// are only read to reject them with a clear message.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateMealPlanEntry {
     pub date: Option<NaiveDate>,
     pub meal: Option<Meal>,
+    #[serde(default, deserialize_with = "present")]
+    pub slot_id: Option<Option<i64>>,
     #[serde(default, deserialize_with = "present")]
     pub servings: Option<Option<f64>>,
     pub text: Option<String>,

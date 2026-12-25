@@ -16,6 +16,8 @@ use diesel::result::OptionalExtension;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
 use crate::api::rest::category_sharing;
+use crate::api::rest::meal_plan::Plan;
+use crate::api::rest::meal_slots::create_default_slots;
 use crate::models::group::{CreateGroup, Group, GroupList, UpdateGroup};
 use crate::schema::{group_members, groups, users};
 use crate::{AppState, error::AppError};
@@ -255,6 +257,7 @@ async fn create_group(
                 .get_result(conn)
                 .await?;
             replace_members(conn, g_id, &members).await?;
+            create_default_slots(conn, Plan::Group(g_id)).await?;
             fetch_group(conn, g_id, u_id).await
         })
         .await?;

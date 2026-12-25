@@ -1808,8 +1808,7 @@ A member leaves the group (they were not asked when added). Afterwards the group
 ## Meal Plan
 
 The planner (Foodly-FE #658): entries per **local calendar day** (`date` as `YYYY-MM-DD`, no time zone, years 1–9999,
-otherwise `422`) and meal
-(`breakfast`, `lunch`, `dinner`). Each entry is a recipe or a free text. Every user has a personal plan, every group
+otherwise `422`) and slot. Each entry is a recipe or a free text. Every user has a personal plan, every group
 has one plan.
 
 | Plan     | Who reads and writes it                  | Recipes that may be planned                                    |
@@ -1821,12 +1820,22 @@ Anyone else gets `404` for the plan's entries and group id. Planning never share
 planned recipe later keeps the entry, but reads it as `recipe: { id, name: null, mainImage: null }` („Kein Zugriff“).
 Entries of a group go with the group, entries of a recipe go with the recipe, personal entries go with their user.
 
+**Slots** (Foodly-FE #841) are the rows of a day. Each plan has its own, 1 to 12; new users and groups start with
+Frühstück, Mittag and Abend. An entry stands in one slot of its plan or in none (`slotId: null`, „Überlegung“).
+
+**`meal`** (`breakfast`, `lunch`, `dinner`) is there for apps from before the slots. Every entry has one, set when it
+is put into its slot: that of its slot if it is one of the three standard slots (also after a rename), else that of the
+nearest standard slot before it, else `breakfast`; `dinner` in a plan without standard slots. An entry without a slot
+keeps the `meal` it had, a new one gets `dinner`. A request with `meal` means the matching standard slot; if that one
+is deleted, the entry has no slot and keeps the `meal`.
+
 **Entry** (`MealPlanEntry`):
 ```json
 {
   "id": 12,
   "groupId": 4,
   "date": "2026-12-21",
+  "slotId": 9,
   "meal": "dinner",
   "position": 0,
   "servings": 2.5,
@@ -1838,14 +1847,14 @@ Entries of a group go with the group, entries of a recipe go with the recipe, pe
 `groupId: null` = personal plan. A free-text entry has `text` and `recipe: null`; a recipe entry `recipe` and
 `text: null`. `servings` (recipe entries only, optional) follows the rules of `sizeNumber`: up to two decimals,
 rounded half away from zero, between 0.01 and 9999.99, whole values as JSON integers. `position` orders the entries
-of one plan, day and meal; new and moved entries go to the end, ties (two people adding at the same moment) fall back
+of one plan, day and slot; new and moved entries go to the end, ties (two people adding at the same moment) fall back
 to the id. `createdBy` becomes `null` when that user is deleted.
 
 ### `GET /api/v1/meal-plan?from=2026-12-21&to=2026-12-27[&groupId=4 | &personal=true]`
 
 All entries from `from` to `to` (both included) of the personal plan and the plans of all the caller's groups,
-or only one group's plan (`groupId`) or only the personal plan (`personal=true`). Sorted by `date`, `meal` (breakfast,
-lunch, dinner), `position`. Not paginated.
+or only one group's plan (`groupId`) or only the personal plan (`personal=true`). Sorted by `date`, the
+slot's `position` (entries without a slot last), `position`. Not paginated.
 
 **Response `200 OK`:** `{ "data": [MealPlanEntry, …] }`
 
@@ -1855,16 +1864,17 @@ that is not `YYYY-MM-DD`; `404` — `groupId` of a group the caller is not in.
 ### `POST /api/v1/meal-plan/entries`
 
 ```json
-{ "groupId": 4, "date": "2026-12-21", "meal": "dinner", "recipeId": 7, "servings": 2.5 }
+{ "groupId": 4, "date": "2026-12-21", "slotId": 9, "recipeId": 7, "servings": 2.5 }
 ```
-Exactly one of `recipeId` and `text` (trimmed, 1–120 characters). `groupId` omitted or `null` = personal plan.
-Appended at the end of the meal.
+Exactly one of `recipeId` and `text` (trimmed, 1–120 characters), and exactly one of `slotId` (`null` = no slot) and
+`meal`. `groupId` omitted or `null` = personal plan. Appended at the end of the slot.
 
 **Response `201 Created`:** the `MealPlanEntry`.
 
 **Errors:**
 - `422` — both or neither of `recipeId`/`text`, a text outside 1–120 characters, `servings` on a free-text entry or
-  outside the limits, an unknown `meal`.
+  outside the limits, an unknown `meal`, both or neither of `slotId`/`meal`.
+- `422` with `code: "SLOT_NOT_IN_PLAN"` — `slotId` is not a slot of this plan (or does not exist).
 - `422` with `code: "RECIPE_NOT_VISIBLE"` — personal plan: the caller cannot see the recipe (or it does not exist).
 - `422` with `code: "RECIPE_NOT_VISIBLE_TO_GROUP"` — group plan: not every current person of the group can see it.
 - `404` — a group the caller is not in.
@@ -1872,18 +1882,33 @@ Appended at the end of the meal.
 ### `PATCH /api/v1/meal-plan/entries/:id`
 
 ```json
-{ "date": "2026-12-22", "meal": "lunch", "servings": null, "text": "Reste" }
+{ "date": "2026-12-22", "slotId": 8, "servings": null, "text": "Reste" }
 ```
-Every field optional; `servings: null` clears. A changed `date` or `meal` moves the entry to the end of the target
-meal; otherwise it keeps its place. `text` only for free-text entries, `servings` only for recipe entries (`422`).
+Every field optional; `servings: null` clears. `slotId: null` takes the entry out of its slot; `slotId`
+and `meal` together are `422`, without both it stays in its slot. A changed date or slot moves the entry to the end of
+the target slot; otherwise it keeps its place. `text` only for free-text entries, `servings` only for recipe entries (`422`).
 Plan, recipe and kind cannot change: `groupId`, `personal` or `recipeId` in the body is `422` (delete the entry and
 create a new one).
 
-**Response `200 OK`:** the `MealPlanEntry`. **Errors:** `422` as above; `404` — not an entry of the caller's plans.
+**Response `200 OK`:** the `MealPlanEntry`. **Errors:** `422` as above, also `SLOT_NOT_IN_PLAN`; `404` — not an entry
+of the caller's plans.
 
 ### `DELETE /api/v1/meal-plan/entries/:id`
 
 **Response `204 No Content`.** `404` — not an entry of the caller's plans.
+
+### `GET /api/v1/meal-plan/slots`
+
+The slots of all the caller's plans: the personal plan first, then the groups', each in its order.
+
+**Response `200 OK`:** `{ "data": [MealSlot, …] }`
+```json
+{
+  "id": 9, "groupId": 4, "name": "Abend", "icon": "lucide:moon", "color": "#7c3aed", "position": 2,
+  "time": "18:30", "defaultServings": 2.5, "entryCount": 14
+}
+```
+`time` (`HH:MM`, local) and `defaultServings` may be `null`. `entryCount` counts all entries, past ones too.
 
 ### `POST /api/v1/meal-plan/copy`
 
@@ -1891,7 +1916,7 @@ create a new one).
 { "groupId": 4, "from": "2026-12-21", "to": "2026-12-27", "targetFrom": "2026-12-28" }
 ```
 Copies the entries from `from` to `to` (both included, at most 31 days) of **one** plan (`groupId` or personal) so
-that `from` lands on `targetFrom`, keeping meal, order, text and servings. The copies are appended after entries
+that `from` lands on `targetFrom`, keeping slot, order, text and servings. The copies are appended after entries
 already in the target days; the original stays as it is. Recipe entries that may no longer be planned in that plan
 (see the table above) are skipped. `createdBy` of the copies is the caller.
 
@@ -2608,6 +2633,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `POST`   | `/api/v1/meal-plan/entries`           | yes  | Plan a recipe or a free text                     |
 | `PATCH`  | `/api/v1/meal-plan/entries/:id`       | yes  | Move or change an entry                          |
 | `DELETE` | `/api/v1/meal-plan/entries/:id`       | yes  | Delete an entry                                  |
+| `GET`    | `/api/v1/meal-plan/slots`             | yes  | Slots of all the caller's plans                  |
 | `POST`   | `/api/v1/meal-plan/copy`              | yes  | Copy a date range within one plan                |
 | `GET`    | `/api/v1/shopping-lists`              | yes  | Own and group shopping lists with counts         |
 | `POST`   | `/api/v1/shopping-lists`              | yes  | Create a list                                    |

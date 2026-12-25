@@ -737,7 +737,8 @@ CREATE TABLE meal_plan_entries (
     user_id     BIGINT REFERENCES users(id) ON DELETE CASCADE,     -- personal plan
     group_id    BIGINT REFERENCES groups(id) ON DELETE CASCADE,    -- group plan
     date        DATE        NOT NULL,
-    meal        TEXT        NOT NULL,                              -- breakfast | lunch | dinner
+    slot_id     BIGINT REFERENCES meal_slots(id) ON DELETE SET NULL, -- 038; NULL = no slot
+    meal        TEXT        NOT NULL,                              -- breakfast | lunch | dinner, for old apps
     position    INT         NOT NULL,
     recipe_id   BIGINT REFERENCES recipes(id) ON DELETE CASCADE,
     text        TEXT,                                              -- free text, 1–120 characters
@@ -755,6 +756,40 @@ CREATE TABLE meal_plan_entries (
 CREATE INDEX idx_meal_plan_entries_user_date  ON meal_plan_entries(user_id, date)  WHERE user_id IS NOT NULL;
 CREATE INDEX idx_meal_plan_entries_group_date ON meal_plan_entries(group_id, date) WHERE group_id IS NOT NULL;
 CREATE INDEX idx_meal_plan_entries_recipe     ON meal_plan_entries(recipe_id);  -- cascade on recipe delete
+CREATE INDEX idx_meal_plan_entries_slot       ON meal_plan_entries(slot_id);
+```
+
+### `meal_slots`
+
+The slots of each plan (Foodly-FE #841, migration 038). The code checks that an entry's slot is one of its own plan and
+that a name is unique per plan without regard to case. The view `default_meal_slots` holds the three standard slots;
+registration and group creation copy it, and the migration does so for plans without any slot. A plan's last slot cannot
+be deleted, so those are the plans from before the slots, and a second start changes nothing.
+
+```sql
+CREATE TABLE meal_slots (
+    id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id          BIGINT REFERENCES users(id) ON DELETE CASCADE,     -- personal plan
+    group_id         BIGINT REFERENCES groups(id) ON DELETE CASCADE,    -- group plan
+    name             TEXT        NOT NULL,                              -- trimmed, 1–30 characters
+    icon             TEXT        NOT NULL,
+    color            TEXT        NOT NULL,                              -- #rrggbb
+    position         INT         NOT NULL,
+    time             TEXT,                                              -- HH:MM
+    default_servings NUMERIC(6,2),
+    standard_meal    TEXT,                                              -- breakfast | lunch | dinner, for old apps
+    CHECK (num_nonnulls(user_id, group_id) = 1),
+    CHECK (char_length(name) BETWEEN 1 AND 30),
+    CHECK (color ~ '^#[0-9a-f]{6}$'),
+    CHECK (time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
+    CHECK (default_servings > 0),
+    CHECK (standard_meal IN ('breakfast', 'lunch', 'dinner')),
+    UNIQUE (user_id, standard_meal),
+    UNIQUE (group_id, standard_meal)
+);
+
+CREATE INDEX idx_meal_slots_user  ON meal_slots(user_id)  WHERE user_id IS NOT NULL;
+CREATE INDEX idx_meal_slots_group ON meal_slots(group_id) WHERE group_id IS NOT NULL;
 ```
 
 ---
@@ -1008,6 +1043,9 @@ erDiagram
     users |o--o{ meal_plan_entries : "personal plan"
     groups |o--o{ meal_plan_entries : "group plan"
     recipes |o--o{ meal_plan_entries : "planned"
+    users |o--o{ meal_slots : "personal plan"
+    groups |o--o{ meal_slots : "group plan"
+    meal_slots |o--o{ meal_plan_entries : "stands in"
     users |o--o{ shopping_lists : "personal list"
     groups |o--o{ shopping_lists : "group list"
     shopping_lists ||--o{ shopping_list_items : "contains"
@@ -1121,7 +1159,8 @@ src/db/migrations/
 ├── 034_shopping_list_categories.sql -- shopping_lists.category_order, shopping_list_item_categories + trigger on ingredients.category (#856)
 ├── 035_shopping_list_shares.sql  -- shopping_list_item_sources.amount/unit, shopping_list_items.manual filled once (#886)
 ├── 036_shared_categories.sql     -- user_category_members/_groups/_positions, user_category_recipes.added_by/added_at, recipe_access with categories (#870)
-└── 037_category_public_links.sql -- category_public_links (#872)
+├── 037_category_public_links.sql -- category_public_links (#872)
+└── 038_meal_slots.sql            -- meal_slots, default_meal_slots, meal_plan_entries.slot_id (#841)
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every

@@ -15525,6 +15525,360 @@ mod meal_plan {
         .await
         .unwrap();
     }
+
+    async fn slots(app: &axum::Router, token: &str, group: Option<i64>) -> Vec<Value> {
+        let (status, body) = call(app, token, "GET", "/meal-plan/slots", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let all = body["data"].as_array().unwrap().iter();
+        all.filter(|s| s["groupId"] == json!(group))
+            .cloned()
+            .collect()
+    }
+
+    fn names(slots: &[Value]) -> Vec<&str> {
+        slots.iter().map(|s| s["name"].as_str().unwrap()).collect()
+    }
+
+    /// A slot of its own at `position`, moving the later ones back.
+    async fn insert_slot(state: &AppState, u_id: i64, name: &str, position: i32) -> i64 {
+        exec_sql(
+            state,
+            &format!(
+                "UPDATE meal_slots SET position = position + 1
+                 WHERE user_id = {u_id} AND position >= {position};
+                 INSERT INTO meal_slots (user_id, name, icon, color, position)
+                 VALUES ({u_id}, '{name}', 'lucide:cookie', '#112233', {position})"
+            ),
+        )
+        .await;
+        meal_slot_id(state, u_id, name).await
+    }
+
+    async fn meal_slot_id(state: &AppState, u_id: i64, name: &str) -> i64 {
+        use diesel::prelude::*;
+        use diesel_async::RunQueryDsl;
+        use foodly_backend::schema::meal_slots;
+        let mut conn = state.pool.get().await.unwrap();
+        meal_slots::table
+            .filter(meal_slots::user_id.eq(u_id))
+            .filter(meal_slots::name.eq(name))
+            .select(meal_slots::id)
+            .first(&mut conn)
+            .await
+            .unwrap()
+    }
+
+    // AC 7 (#841)
+    #[tokio::test]
+    async fn new_users_and_groups_start_with_three_slots() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+        let wg = group(&app, &anna, &[ben_id]).await;
+
+        let own = slots(&app, &anna, None).await;
+        assert_eq!(names(&own), ["Frühstück", "Mittag", "Abend"]);
+        let mut first = own[0].clone();
+        first.as_object_mut().unwrap().remove("id");
+        assert_eq!(
+            first,
+            json!({
+                "groupId": null, "name": "Frühstück", "icon": "lucide:coffee", "color": "#f59e0b",
+                "position": 0, "time": null, "defaultServings": null, "entryCount": 0
+            })
+        );
+        for token in [&anna, &ben] {
+            let of_group = slots(&app, token, Some(wg)).await;
+            assert_eq!(names(&of_group), ["Frühstück", "Mittag", "Abend"]);
+        }
+        assert!(slots(&app, &carl, Some(wg)).await.is_empty());
+        // The personal plan comes first.
+        let (_, all) = call(&app, &anna, "GET", "/meal-plan/slots", None).await;
+        assert_eq!(all["data"].as_array().unwrap().len(), 6);
+        assert!(all["data"][2]["groupId"].is_null());
+        assert_eq!(all["data"][3]["groupId"], wg);
+
+        for date in ["2020-01-01", "2026-12-21"] {
+            add(
+                &app,
+                &anna,
+                json!({ "date": date, "meal": "lunch", "text": "X" }),
+            )
+            .await;
+        }
+        assert_eq!(slots(&app, &anna, None).await[1]["entryCount"], 2);
+    }
+
+    // AC 1 (#841)
+    #[tokio::test]
+    async fn migration_gives_old_plans_their_slots_once() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let wg = group(&app, &anna, &[]).await;
+        for (group_id, meal, text) in [
+            (None, "dinner", "a1"),
+            (None, "breakfast", "f1"),
+            (Some(wg), "lunch", "wg"),
+            (None, "dinner", "a2"),
+            (None, "lunch", "m1"),
+        ] {
+            let (status, _) = add(
+                &app,
+                &anna,
+                json!({ "groupId": group_id, "date": "2026-12-21", "meal": meal, "text": text }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+        let texts = |list: &Value| -> Vec<String> {
+            let data = list["data"].as_array().unwrap().iter();
+            data.map(|e| e["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let query = "from=2026-12-21&to=2026-12-21";
+        let (_, before) = list(&app, &anna, query).await;
+        assert_eq!(texts(&before), ["f1", "wg", "m1", "a1", "a2"]);
+
+        // As it was before the slots.
+        exec_sql(&state, "DELETE FROM meal_slots").await;
+        let (_, old) = list(&app, &anna, query).await;
+        assert!(
+            old["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["slotId"].is_null())
+        );
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        let (_, after) = list(&app, &anna, query).await;
+        assert_eq!(texts(&after), texts(&before));
+        let own = slots(&app, &anna, None).await;
+        let of_group = slots(&app, &anna, Some(wg)).await;
+        assert_eq!(names(&own), ["Frühstück", "Mittag", "Abend"]);
+        assert_eq!(names(&of_group), ["Frühstück", "Mittag", "Abend"]);
+        let slot_ids = after["data"].as_array().unwrap().iter();
+        let slot_ids: Vec<_> = slot_ids.map(|e| e["slotId"].clone()).collect();
+        let expected = [&own[0], &of_group[1], &own[1], &own[2], &own[2]].map(|s| s["id"].clone());
+        assert_eq!(slot_ids, expected);
+
+        // A second start keeps a renamed and a deleted slot and an entry without one.
+        exec_sql(
+            &state,
+            &format!(
+                "UPDATE meal_slots SET name = 'Brunch' WHERE id = {};
+                 DELETE FROM meal_slots WHERE id = {}",
+                own[1]["id"], own[2]["id"]
+            ),
+        )
+        .await;
+        let (_, before) = list(&app, &anna, query).await;
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        let (_, after) = list(&app, &anna, query).await;
+        assert_eq!(before, after);
+        assert_eq!(
+            names(&slots(&app, &anna, None).await),
+            ["Frühstück", "Brunch"]
+        );
+    }
+
+    // AC 3, 4, 5 (#841)
+    #[tokio::test]
+    async fn meal_and_slot_id_place_an_entry() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let coffee = insert_slot(&state, anna_id, "Kaffee", 2).await;
+        let own = slots(&app, &anna, None).await;
+        assert_eq!(names(&own), ["Frühstück", "Mittag", "Kaffee", "Abend"]);
+        let (lunch, dinner) = (own[1]["id"].clone(), own[3]["id"].clone());
+        exec_sql(
+            &state,
+            &format!("UPDATE meal_slots SET name = 'Brunch' WHERE id = {lunch}"),
+        )
+        .await;
+        let new = |extra: Value| {
+            let mut body = json!({ "date": "2026-12-21", "text": "X" });
+            let fields = extra.as_object().unwrap().clone();
+            body.as_object_mut().unwrap().extend(fields);
+            add(&app, &anna, body)
+        };
+        let placed = |e: &Value| {
+            (
+                e["slotId"].clone(),
+                e["meal"].clone(),
+                e["position"].clone(),
+            )
+        };
+
+        // The renamed standard slot is still what an old app calls lunch.
+        let (status, old_app) = new(json!({ "meal": "lunch" })).await;
+        assert_eq!(status, StatusCode::CREATED, "{old_app}");
+        assert_eq!(placed(&old_app), (lunch.clone(), json!("lunch"), json!(0)));
+        // An own slot shows as the standard one before it, and counts its own positions.
+        let (_, own_slot) = new(json!({ "slotId": coffee })).await;
+        assert_eq!(placed(&own_slot), (json!(coffee), json!("lunch"), json!(0)));
+        let (_, idea) = new(json!({ "slotId": null })).await;
+        assert_eq!(placed(&idea), (Value::Null, json!("dinner"), json!(0)));
+        let (_, evening) = new(json!({ "slotId": dinner })).await;
+        assert_eq!(
+            placed(&evening),
+            (dinner.clone(), json!("dinner"), json!(0))
+        );
+        // Entries without a slot come last in the day.
+        let query = "from=2026-12-20&to=2026-12-31";
+        let (_, day) = list(&app, &anna, query).await;
+        let expected = [&old_app, &own_slot, &evening, &idea].map(|e| e["id"].as_i64().unwrap());
+        assert_eq!(ids(&day), expected);
+
+        let patch = async |entry: &Value, body: Value| {
+            let path = format!("/meal-plan/entries/{}", entry["id"]);
+            let (status, body) = call(&app, &anna, "PATCH", &path, Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            placed(&body)
+        };
+        // Only the date: the slot stays.
+        assert_eq!(
+            patch(&own_slot, json!({ "date": "2026-12-22" })).await,
+            (json!(coffee), json!("lunch"), json!(0))
+        );
+        // Out of its slot, with the meal it had; back by meal; again by slot.
+        assert_eq!(
+            patch(&old_app, json!({ "slotId": null })).await,
+            (Value::Null, json!("lunch"), json!(1))
+        );
+        assert_eq!(
+            patch(&old_app, json!({ "meal": "dinner" })).await,
+            (dinner.clone(), json!("dinner"), json!(1))
+        );
+        assert_eq!(
+            patch(&old_app, json!({ "slotId": coffee })).await,
+            (json!(coffee), json!("lunch"), json!(0))
+        );
+        // The slot it is in already: it keeps its place.
+        assert_eq!(
+            patch(&evening, json!({ "slotId": dinner })).await,
+            (dinner.clone(), json!("dinner"), json!(0))
+        );
+
+        // The standard slot is gone: nothing an old app sends gets lost.
+        exec_sql(
+            &state,
+            &format!("DELETE FROM meal_slots WHERE id = {lunch}"),
+        )
+        .await;
+        let (status, homeless) = new(json!({ "meal": "lunch" })).await;
+        assert_eq!(status, StatusCode::CREATED, "{homeless}");
+        assert_eq!(placed(&homeless), (Value::Null, json!("lunch"), json!(1)));
+        assert_eq!(
+            patch(&evening, json!({ "meal": "lunch" })).await,
+            (Value::Null, json!("lunch"), json!(2))
+        );
+    }
+
+    // AC 6 (#841)
+    #[tokio::test]
+    async fn slot_id_errors() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, _) = user(&app, "Ben").await;
+        let wg = group(&app, &anna, &[]).await;
+        let own = slots(&app, &anna, None).await[0]["id"].clone();
+        let of_group = slots(&app, &anna, Some(wg)).await[0]["id"].clone();
+        let bens = slots(&app, &ben, None).await[0]["id"].clone();
+        let (_, entry) = add(
+            &app,
+            &anna,
+            json!({ "date": "2026-12-21", "slotId": own, "text": "X" }),
+        )
+        .await;
+        let path = format!("/meal-plan/entries/{}", entry["id"]);
+        for (group_id, slot) in [
+            (None, of_group.clone()),
+            (Some(wg), own.clone()),
+            (None, bens),
+            (None, json!(999_999)),
+        ] {
+            let (status, body) = add(
+                &app,
+                &anna,
+                json!({ "groupId": group_id, "date": "2026-12-21", "slotId": slot, "text": "X" }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(body["error"]["code"], "SLOT_NOT_IN_PLAN");
+        }
+        let body = json!({ "slotId": of_group });
+        let (status, body) = call(&app, &anna, "PATCH", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "SLOT_NOT_IN_PLAN");
+
+        for slot in [own, Value::Null] {
+            let both =
+                json!({ "date": "2026-12-21", "slotId": slot, "meal": "lunch", "text": "X" });
+            let (status, _) = add(&app, &anna, both).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            let both = json!({ "slotId": slot, "meal": "lunch" });
+            let (status, _) = call(&app, &anna, "PATCH", &path, Some(both)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let neither = json!({ "date": "2026-12-21", "text": "X" });
+        let (status, _) = add(&app, &anna, neither).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn copy_keeps_the_slots() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let snack = insert_slot(&state, anna_id, "Snack", 0).await;
+        for (slot, text) in [
+            (Value::Null, "Idee"),
+            (json!(snack), "Apfel"),
+            (json!(snack), "Nüsse"),
+        ] {
+            let body = json!({ "date": "2026-12-21", "slotId": slot, "text": text });
+            assert_eq!(add(&app, &anna, body).await.0, StatusCode::CREATED);
+        }
+        // Now behind the evening: the copies show that to apps from before the slots.
+        exec_sql(
+            &state,
+            &format!("UPDATE meal_slots SET position = 9 WHERE id = {snack}"),
+        )
+        .await;
+        let body = json!({ "from": "2026-12-21", "to": "2026-12-27", "targetFrom": "2026-12-28" });
+        let (status, copied) = call(&app, &anna, "POST", "/meal-plan/copy", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{copied}");
+        assert_eq!(copied["data"][0]["meal"], "dinner");
+        let copies: Vec<_> = copied["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["text"].clone(),
+                    e["slotId"].clone(),
+                    e["position"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            copies,
+            [
+                (json!("Apfel"), json!(snack), json!(0)),
+                (json!("Nüsse"), json!(snack), json!(1)),
+                (json!("Idee"), Value::Null, json!(0)),
+            ]
+        );
+    }
 }
 
 // ─── Shopping lists (Foodly-FE #659) ────────────────────────────────────

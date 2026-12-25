@@ -14,6 +14,8 @@ use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 
+use crate::api::rest::meal_plan::Plan;
+use crate::api::rest::meal_slots::create_default_slots;
 use crate::{
     AppState, RateLimitMode, UserKeyExtractor,
     error::AppError,
@@ -181,6 +183,7 @@ async fn register(
                 ))
                 .execute(conn)
                 .await?;
+            create_default_slots(conn, Plan::Personal(inserted.0)).await?;
 
             if let Some(code) = &invite_code {
                 diesel::update(invite_codes::table.filter(invite_codes::code.eq(code)))

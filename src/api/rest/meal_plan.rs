@@ -7,6 +7,8 @@
 //! `recipe_access`, #598). Nothing is shared automatically. Losing access
 //! later keeps the entry; reads then show the recipe without name and image.
 //!
+//! An entry stands in one of the plan's slots or in none ([`meal_slots`], #841).
+//!
 //! `servings` is NUMERIC(6,2) like a recipe's `sizeNumber` (#634): read as
 //! `float8`, written as `CAST(float8 AS numeric)`, since diesel's `Numeric`
 //! needs the bigdecimal crate.
@@ -25,12 +27,15 @@ use diesel::sql_types::{Array, BigInt, Bool, Date, Double, Integer, Nullable, Te
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
 use crate::api::rest::groups::visible_group;
+use crate::api::rest::meal_slots::{
+    self, meal_of_slot, plan_slots, slot_not_in_plan, slot_of_meal,
+};
 use crate::models::meal_plan::{
     CopyMealPlan, CreateMealPlanEntry, Meal, MealPlanCopyResult, MealPlanEntry, MealPlanList,
     MealPlanQuery, MealPlanRecipe, UpdateMealPlanEntry,
 };
 use crate::models::recipe::ImageRef;
-use crate::schema::{images, meal_plan_entries};
+use crate::schema::{images, meal_plan_entries, meal_slots as slots_table};
 use crate::services::validation::check_two_decimals;
 use crate::{AppState, error::AppError};
 
@@ -46,24 +51,25 @@ pub fn router() -> Router<AppState> {
         .route("/entries", post(create_entry))
         .route("/entries/{id}", patch(update_entry).delete(delete_entry))
         .route("/copy", post(copy_entries))
+        .route("/slots", axum::routing::get(meal_slots::list_slots))
 }
 
 /// The plan an entry belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Plan {
+pub enum Plan {
     Personal(i64),
     Group(i64),
 }
 
 impl Plan {
-    const fn user_id(self) -> Option<i64> {
+    pub const fn user_id(self) -> Option<i64> {
         match self {
             Self::Personal(u_id) => Some(u_id),
             Self::Group(_) => None,
         }
     }
 
-    const fn group_id(self) -> Option<i64> {
+    pub const fn group_id(self) -> Option<i64> {
         match self {
             Self::Personal(_) => None,
             Self::Group(g_id) => Some(g_id),
@@ -214,6 +220,8 @@ struct EntryRow {
     group_id: Option<i64>,
     #[diesel(sql_type = Date)]
     date: NaiveDate,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    slot_id: Option<i64>,
     #[diesel(sql_type = Text)]
     meal: String,
     #[diesel(sql_type = Integer)]
@@ -232,19 +240,20 @@ struct EntryRow {
     main_image_id: Option<i64>,
 }
 
-/// Entries as the caller sees them, ordered by date, meal (breakfast, lunch,
-/// dinner) and position; the id breaks ties of concurrent appends.
+/// Entries as the caller sees them, ordered by date, slot (those without one
+/// last) and position; the id breaks ties of concurrent appends.
 async fn fetch_entries(
     conn: &mut AsyncPgConnection,
     u_id: i64,
     filter: EntryFilter,
 ) -> Result<Vec<MealPlanEntry>, AppError> {
     let rows: Vec<EntryRow> = diesel::sql_query(
-        "SELECT e.id, e.group_id, e.date, e.meal, e.position, e.servings::float8 AS servings,
+        "SELECT e.id, e.group_id, e.date, e.slot_id, e.meal, e.position, e.servings::float8 AS servings,
                 e.text, e.created_by, e.recipe_id,
                 CASE WHEN ra.user_id IS NOT NULL THEN r.name END AS recipe_name,
                 CASE WHEN ra.user_id IS NOT NULL THEN r.main_image_id END AS main_image_id
          FROM meal_plan_entries e
+         LEFT JOIN meal_slots slot ON slot.id = e.slot_id
          LEFT JOIN recipes r ON r.id = e.recipe_id
          LEFT JOIN recipe_access ra ON ra.recipe_id = e.recipe_id AND ra.user_id = $1
          WHERE (e.user_id = $1 OR e.group_id IN (
@@ -255,8 +264,7 @@ async fn fetch_entries(
            AND ($4::date IS NULL OR e.date <= $4)
            AND ($5::bigint IS NULL OR e.group_id = $5)
            AND (NOT $6 OR e.user_id = $1)
-         ORDER BY e.date, array_position(ARRAY['breakfast', 'lunch', 'dinner'], e.meal),
-                  e.position, e.id",
+         ORDER BY e.date, slot.position NULLS LAST, e.position, e.id",
     )
     .bind::<BigInt, _>(u_id)
     .bind::<Nullable<Array<BigInt>>, _>(filter.ids)
@@ -290,6 +298,7 @@ async fn fetch_entries(
                 id: row.id,
                 group_id: row.group_id,
                 date: row.date,
+                slot_id: row.slot_id,
                 meal,
                 position: row.position,
                 servings: row.servings,
@@ -329,24 +338,55 @@ struct NewPosition {
     position: i32,
 }
 
-/// The position after the last entry of `plan`, `date` and `meal`.
+/// The position after the last entry of `plan`, `date` and `slot_id`.
 async fn next_position(
     conn: &mut AsyncPgConnection,
     plan: Plan,
     date: NaiveDate,
-    meal: Meal,
+    slot_id: Option<i64>,
 ) -> Result<i32, AppError> {
     let row: NewPosition = diesel::sql_query(
         "SELECT COALESCE(MAX(position) + 1, 0) AS position FROM meal_plan_entries
-         WHERE (user_id = $1 OR group_id = $2) AND date = $3 AND meal = $4",
+         WHERE (user_id = $1 OR group_id = $2) AND date = $3
+           AND slot_id IS NOT DISTINCT FROM $4",
     )
     .bind::<Nullable<BigInt>, _>(plan.user_id())
     .bind::<Nullable<BigInt>, _>(plan.group_id())
     .bind::<Date, _>(date)
-    .bind::<Text, _>(meal.as_db())
+    .bind::<Nullable<BigInt>, _>(slot_id)
     .get_result(conn)
     .await?;
     Ok(row.position)
+}
+
+/// Where an entry goes: its slot and the `meal` for apps from before the slots.
+/// The request names `slot_id` or `meal`; neither leaves the entry where it is
+/// (`current`, `None` for a new one).
+async fn place(
+    conn: &mut AsyncPgConnection,
+    plan: Plan,
+    meal: Option<Meal>,
+    slot_id: Option<Option<i64>>,
+    current: Option<(Option<i64>, Meal)>,
+) -> Result<(Option<i64>, Meal), AppError> {
+    match (slot_id, meal) {
+        (Some(_), Some(_)) => Err(AppError::Unprocessable(
+            "use either slotId or meal, not both".into(),
+        )),
+        (Some(Some(id)), None) => {
+            let slots = plan_slots(conn, plan).await?;
+            let meal = meal_of_slot(&slots, id).ok_or_else(slot_not_in_plan)?;
+            Ok((Some(id), meal))
+        }
+        (Some(None), None) => Ok((None, current.map_or(Meal::Dinner, |(_, meal)| meal))),
+        (None, Some(meal)) => {
+            let slots = plan_slots(conn, plan).await?;
+            Ok((slot_of_meal(&slots, meal), meal))
+        }
+        (None, None) => current.ok_or_else(|| {
+            AppError::Unprocessable("an entry needs a slotId (null for none) or a meal".into())
+        }),
+    }
 }
 
 async fn list_entries(
@@ -410,13 +450,15 @@ async fn create_entry(
             if let Some(recipe_id) = payload.recipe_id {
                 check_recipe_visible(conn, plan, recipe_id).await?;
             }
-            let position = next_position(conn, plan, payload.date, payload.meal).await?;
+            let (slot_id, meal) = place(conn, plan, payload.meal, payload.slot_id, None).await?;
+            let position = next_position(conn, plan, payload.date, slot_id).await?;
             let id: i64 = diesel::insert_into(meal_plan_entries::table)
                 .values((
                     meal_plan_entries::user_id.eq(plan.user_id()),
                     meal_plan_entries::group_id.eq(plan.group_id()),
                     meal_plan_entries::date.eq(payload.date),
-                    meal_plan_entries::meal.eq(payload.meal.as_db()),
+                    meal_plan_entries::slot_id.eq(slot_id),
+                    meal_plan_entries::meal.eq(meal.as_db()),
                     meal_plan_entries::position.eq(position),
                     meal_plan_entries::recipe_id.eq(payload.recipe_id),
                     meal_plan_entries::text.eq(text),
@@ -448,18 +490,28 @@ fn servings_value(servings: Option<f64>) -> ServingsValue {
         .sql(" AS numeric)")
 }
 
+/// What a change needs to know of an entry.
+struct Editable {
+    plan: Plan,
+    date: NaiveDate,
+    slot_id: Option<i64>,
+    meal: Meal,
+    recipe_id: Option<i64>,
+}
+
 /// An entry's plan and fields, locked for the rest of the transaction; 404
 /// unless the caller belongs to its plan.
 async fn editable_entry(
     conn: &mut AsyncPgConnection,
     u_id: i64,
     id: i64,
-) -> Result<(Plan, NaiveDate, Meal, Option<i64>), AppError> {
+) -> Result<Editable, AppError> {
     let not_found = || AppError::NotFound("Meal plan entry not found".into());
-    let (user_id, group_id, date, meal, recipe_id): (
+    let (user_id, group_id, date, slot_id, meal, recipe_id): (
         Option<i64>,
         Option<i64>,
         NaiveDate,
+        Option<i64>,
         String,
         Option<i64>,
     ) = meal_plan_entries::table
@@ -468,6 +520,7 @@ async fn editable_entry(
             meal_plan_entries::user_id,
             meal_plan_entries::group_id,
             meal_plan_entries::date,
+            meal_plan_entries::slot_id,
             meal_plan_entries::meal,
             meal_plan_entries::recipe_id,
         ))
@@ -488,7 +541,13 @@ async fn editable_entry(
     };
     let meal = Meal::from_db(&meal)
         .ok_or_else(|| AppError::Internal(anyhow::anyhow!("unknown meal {meal:?}")))?;
-    Ok((plan, date, meal, recipe_id))
+    Ok(Editable {
+        plan,
+        date,
+        slot_id,
+        meal,
+        recipe_id,
+    })
 }
 
 async fn update_entry(
@@ -513,27 +572,35 @@ async fn update_entry(
 
     let mut conn = state.pool.get().await?;
     conn.transaction::<_, AppError, _>(async move |conn| {
-        let (plan, date, meal, recipe_id) = editable_entry(conn, u_id, id).await?;
-        if recipe_id.is_some() && text.is_some() {
+        let entry = editable_entry(conn, u_id, id).await?;
+        if entry.recipe_id.is_some() && text.is_some() {
             return Err(AppError::Unprocessable(
                 "text: only free-text entries have a text".into(),
             ));
         }
-        if recipe_id.is_none() && matches!(payload.servings, Some(Some(_))) {
+        if entry.recipe_id.is_none() && matches!(payload.servings, Some(Some(_))) {
             return Err(AppError::Unprocessable(
                 "servings: only recipe entries have servings".into(),
             ));
         }
 
-        let target_date = payload.date.unwrap_or(date);
-        let target_meal = payload.meal.unwrap_or(meal);
-        if (target_date, target_meal) != (date, meal) {
-            // A moved entry goes to the end of its new meal.
-            let position = next_position(conn, plan, target_date, target_meal).await?;
+        let date = payload.date.unwrap_or(entry.date);
+        let current = Some((entry.slot_id, entry.meal));
+        let (slot_id, meal) =
+            place(conn, entry.plan, payload.meal, payload.slot_id, current).await?;
+        if meal != entry.meal {
+            diesel::update(meal_plan_entries::table.find(id))
+                .set(meal_plan_entries::meal.eq(meal.as_db()))
+                .execute(conn)
+                .await?;
+        }
+        if (date, slot_id) != (entry.date, entry.slot_id) {
+            // A moved entry goes to the end of its new slot.
+            let position = next_position(conn, entry.plan, date, slot_id).await?;
             diesel::update(meal_plan_entries::table.find(id))
                 .set((
-                    meal_plan_entries::date.eq(target_date),
-                    meal_plan_entries::meal.eq(target_meal.as_db()),
+                    meal_plan_entries::date.eq(date),
+                    meal_plan_entries::slot_id.eq(slot_id),
                     meal_plan_entries::position.eq(position),
                 ))
                 .execute(conn)
@@ -602,33 +669,36 @@ async fn copy_entries(
     let (ids, skipped) = conn
         .transaction::<_, AppError, _>(async move |conn| {
             let plan = plan_for(conn, u_id, payload.group_id).await?;
+            let slots = plan_slots(conn, plan).await?;
             // Read the whole source first: a target overlapping the source must not
             // copy the copies again.
             let mut source = meal_plan_entries::table
+                .left_join(slots_table::table)
                 .filter(meal_plan_entries::date.between(payload.from, payload.to))
                 .into_boxed();
             source = match plan {
                 Plan::Personal(owner) => source.filter(meal_plan_entries::user_id.eq(owner)),
                 Plan::Group(g_id) => source.filter(meal_plan_entries::group_id.eq(g_id)),
             };
-            let source: Vec<(i64, Option<i64>)> = source
+            let source: Vec<(i64, Option<i64>, Option<i64>)> = source
                 .order((
                     meal_plan_entries::date.asc(),
-                    diesel::dsl::sql::<Integer>(
-                        "array_position(ARRAY['breakfast', 'lunch', 'dinner'], meal)",
-                    )
-                    .asc(),
+                    slots_table::position.nullable().asc().nulls_last(),
                     meal_plan_entries::position.asc(),
                     meal_plan_entries::id.asc(),
                 ))
-                .select((meal_plan_entries::id, meal_plan_entries::recipe_id))
+                .select((
+                    meal_plan_entries::id,
+                    meal_plan_entries::recipe_id,
+                    meal_plan_entries::slot_id,
+                ))
                 .load(conn)
                 .await?;
 
             let mut visible: HashMap<i64, bool> = HashMap::new();
             let mut ids = Vec::with_capacity(source.len());
             let mut skipped = 0;
-            for (source_id, recipe_id) in source {
+            for (source_id, recipe_id, slot_id) in source {
                 if let Some(recipe_id) = recipe_id {
                     let ok = match visible.get(&recipe_id) {
                         Some(ok) => *ok,
@@ -646,11 +716,12 @@ async fn copy_entries(
                 // One entry at a time so each lands after the ones copied before it.
                 let row: NewId = diesel::sql_query(
                     "INSERT INTO meal_plan_entries
-                         (user_id, group_id, date, meal, position, recipe_id, text, servings, created_by)
-                     SELECT s.user_id, s.group_id, s.date + $2, s.meal,
+                         (user_id, group_id, date, slot_id, meal, position, recipe_id, text, servings, created_by)
+                     SELECT s.user_id, s.group_id, s.date + $2, s.slot_id, COALESCE($4, s.meal),
                             (SELECT COALESCE(MAX(t.position) + 1, 0) FROM meal_plan_entries t
                              WHERE (t.user_id = s.user_id OR t.group_id = s.group_id)
-                               AND t.date = s.date + $2 AND t.meal = s.meal),
+                               AND t.date = s.date + $2
+                               AND t.slot_id IS NOT DISTINCT FROM s.slot_id),
                             s.recipe_id, s.text, s.servings, $3
                      FROM meal_plan_entries s WHERE s.id = $1
                      RETURNING id",
@@ -658,6 +729,11 @@ async fn copy_entries(
                 .bind::<BigInt, _>(source_id)
                 .bind::<Integer, _>(offset)
                 .bind::<BigInt, _>(u_id)
+                .bind::<Nullable<Text>, _>(
+                    slot_id
+                        .and_then(|id| meal_of_slot(&slots, id))
+                        .map(Meal::as_db),
+                )
                 .get_result(conn)
                 .await?;
                 ids.push(row.id);

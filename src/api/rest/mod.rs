@@ -13,6 +13,7 @@ pub mod health;
 pub mod images;
 pub mod import;
 pub mod meal_plan;
+pub mod meal_slots;
 pub mod recipes;
 pub mod shopping;
 pub mod users;

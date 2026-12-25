@@ -312,6 +312,22 @@ diesel::table! {
         created_by -> Nullable<BigInt>,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        slot_id -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    meal_slots (id) {
+        id -> BigInt,
+        user_id -> Nullable<BigInt>,
+        group_id -> Nullable<BigInt>,
+        name -> Text,
+        icon -> Text,
+        color -> Text,
+        position -> Integer,
+        time -> Nullable<Text>,
+        default_servings -> Nullable<Numeric>,
+        standard_meal -> Nullable<Text>,
     }
 }
 
@@ -466,6 +482,7 @@ diesel::table! {
 }
 
 // Foreign-key relations used by DSL joins in the codebase.
+diesel::joinable!(meal_plan_entries -> meal_slots (slot_id));
 diesel::joinable!(recipe_ingredients -> sections (section_id));
 diesel::joinable!(recipe_ingredients -> ingredients (ingredient_id));
 diesel::joinable!(recipe_images -> images (image_id));
@@ -514,3 +531,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     image_uploaders,
     image_releases,
 );
+
+diesel::allow_tables_to_appear_in_same_query!(meal_plan_entries, meal_slots);
