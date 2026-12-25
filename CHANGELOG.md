@@ -4,6 +4,16 @@ Release-Ablauf und Versionsschema: Entscheidung 0009 im FE-Repo (`P1umPudding/Fo
 `docs/decisions/0009-releases.md`, dort auch `docs/deployment.md` Abschnitt 6). Die Version steht in `Cargo.toml`
 und wird von `GET /api/v1/health` als `version` geliefert.
 
+## 0.6.0 — 25.12.2026
+
+- Migration 033: Einladungslinks zu Rezepten mit Rolle, Ablauf und Begrenzung: `GET/POST /recipes/{id}/invites`,
+  `DELETE /recipes/{id}/invites/{inviteId}`, `GET /public/invites/{token}`, `POST /invites/{token}/accept`
+  (Foodly-FE #868).
+- `POST /recipes/from-public-link` speichert ein öffentlich geteiltes Rezept als eigene Kopie (Foodly-FE #869).
+- Migration 034: Einkaufslisten haben eine eigene Kategorien-Reihenfolge (`categoryOrder`,
+  `PUT /shopping-lists/{id}/category-order`) und merken sich pro Zutat eine andere Kategorie (`category` im `PATCH`
+  eines Artikels, `defaultCategory` in der Antwort) (Foodly-FE #856).
+
 ## 0.5.1 — 20.12.2026
 
 - Migration 032: alte SVG-Tags werden zu Varianten `Name~svg:<hash>`, die alten IDs bleiben als Aliase für Speichern
