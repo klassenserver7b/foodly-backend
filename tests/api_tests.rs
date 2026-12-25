@@ -2,7 +2,8 @@
 //!
 //! Each test gets a fresh, isolated database. The harness connects to the
 //! admin database, creates a uniquely-named test database, applies the
-//! embedded migrations, and hands back a diesel-async pool for it.
+//! embedded migrations, and hands back a diesel-async pool for it. The database
+//! is dropped with that pool, see [`test_db`].
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -12,7 +13,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use diesel_async::pooled_connection::AsyncDieselConnectionManager;
-use diesel_async::{AsyncConnection, AsyncPgConnection, SimpleAsyncConnection};
+use diesel_async::{AsyncPgConnection, SimpleAsyncConnection};
 use foodly_backend::db::DbPool;
 use foodly_backend::services::invites::{RegistrationMode, create_codes, list_codes};
 use foodly_backend::{AppState, app};
@@ -53,6 +54,14 @@ async fn test_pool() -> DbPool {
         }
         let _ = dotenvy::dotenv();
     });
+    let pool = test_db::TestDb::create(&admin_url()).await.into_pool();
+
+    foodly_backend::db::run_migrations(&pool).await.unwrap();
+    pool
+}
+
+/// The admin database, used only to create and drop the per-test databases.
+fn admin_url() -> String {
     let base = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
         let user = std::env::var("POSTGRES_USER").unwrap_or_else(|_| "postgres".to_string());
         let password =
@@ -62,38 +71,278 @@ async fn test_pool() -> DbPool {
         format!("postgres://{user}:{password}@{host}:{port}/foodly")
     });
 
-    // The admin database, used only to create/drop the per-test database.
-    let admin_url = match base.rsplit_once('/') {
+    match base.rsplit_once('/') {
         Some((prefix, _db)) => format!("{prefix}/postgres"),
-        None => base.clone(),
-    };
+        None => base,
+    }
+}
 
-    let n = DB_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let test_db = format!("foodly_test_{}_{}", std::process::id(), n);
-    let test_url = match base.rsplit_once('/') {
-        Some((prefix, _db)) => format!("{prefix}/{test_db}"),
-        None => base.clone(),
-    };
+/// Lifecycle of the per-test databases `foodly_test_<run>_<n>` (Foodly-FE #928).
+///
+/// A database is dropped together with the last clone of its pool, so also when the test panics.
+/// What a killed run leaves behind is swept by the next one.
+///
+/// `<run>` is a random number per test process. The process holds a Postgres advisory lock on it
+/// until it exits; the server releases the lock when the connection ends, however the process
+/// died. A free lock therefore proves that the run is over, which a process id (reusable, and
+/// meaningless across machines or containers) does not.
+mod test_db {
+    use std::collections::BTreeSet;
+    use std::sync::OnceLock;
+    use std::sync::atomic::Ordering;
 
-    {
-        let mut admin = AsyncPgConnection::establish(&admin_url).await.unwrap();
-        admin
-            .batch_execute(&format!("DROP DATABASE IF EXISTS {test_db}"))
-            .await
-            .unwrap();
-        admin
-            .batch_execute(&format!("CREATE DATABASE {test_db}"))
-            .await
-            .unwrap();
+    use diesel::sql_types::{BigInt, Bool, Text};
+    use diesel_async::pooled_connection::deadpool::Pool;
+    use diesel_async::pooled_connection::{AsyncDieselConnectionManager, ManagerConfig};
+    use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection};
+    use foodly_backend::db::DbPool;
+
+    use super::DB_COUNTER;
+
+    const PREFIX: &str = "foodly_test_";
+
+    #[derive(diesel::QueryableByName)]
+    struct Name {
+        #[diesel(sql_type = Text)]
+        name: String,
     }
 
-    let config = AsyncDieselConnectionManager::<AsyncPgConnection>::new(test_url);
-    let pool = diesel_async::pooled_connection::deadpool::Pool::builder(config)
-        .build()
-        .unwrap();
+    #[derive(diesel::QueryableByName)]
+    struct Flag {
+        #[diesel(sql_type = Bool)]
+        value: bool,
+    }
 
-    foodly_backend::db::run_migrations(&pool).await.unwrap();
-    pool
+    /// Owns one test database and drops it on `Drop`.
+    pub struct TestDb {
+        admin_url: String,
+        name: String,
+    }
+
+    impl TestDb {
+        pub async fn create(admin_url: &str) -> Self {
+            Self::create_for_run(admin_url, current_run(admin_url)).await
+        }
+
+        async fn create_for_run(admin_url: &str, run: u64) -> Self {
+            let n = DB_COUNTER.fetch_add(1, Ordering::SeqCst);
+            // Built before CREATE, so a failure from here on is cleaned up as well.
+            let db = Self {
+                admin_url: admin_url.to_string(),
+                name: format!("{PREFIX}{run:016x}_{n}"),
+            };
+            let mut admin = AsyncPgConnection::establish(admin_url).await.unwrap();
+            admin
+                .batch_execute(&format!("CREATE DATABASE {}", db.name))
+                .await
+                .unwrap();
+            db
+        }
+
+        /// A pool on this database that keeps it alive: the connection manager owns `self`
+        /// through its setup callback and goes away with the pool's last clone.
+        pub fn into_pool(self) -> DbPool {
+            let url = match self.admin_url.rsplit_once('/') {
+                Some((prefix, _db)) => format!("{prefix}/{}", self.name),
+                None => self.admin_url.clone(),
+            };
+            let mut config = ManagerConfig::<AsyncPgConnection>::default();
+            let connect = config.custom_setup;
+            config.custom_setup = Box::new(move |url| {
+                let _keep_alive = &self;
+                connect(url)
+            });
+            let manager = AsyncDieselConnectionManager::new_with_config(url, config);
+            Pool::builder(manager).build().unwrap()
+        }
+    }
+
+    impl Drop for TestDb {
+        fn drop(&mut self) {
+            let (admin_url, name) = (self.admin_url.clone(), self.name.clone());
+            // Drop runs inside the test's runtime, which cannot block on a future itself.
+            let result = std::thread::spawn(move || {
+                block_on(async {
+                    let mut admin = AsyncPgConnection::establish(&admin_url).await?;
+                    drop_database(&mut admin, &name).await?;
+                    anyhow::Ok(())
+                })
+            })
+            .join();
+            // No panic: during a failing test's unwinding it would abort the whole run.
+            if !matches!(result, Ok(Ok(()))) {
+                eprintln!("could not drop test database {}: {result:?}", self.name);
+            }
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    /// `FORCE` ends connections that are still open, e.g. those of the pool being dropped.
+    async fn drop_database(admin: &mut AsyncPgConnection, name: &str) -> diesel::QueryResult<()> {
+        assert!(name.starts_with(PREFIX), "not a test database: {name}");
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+            .await
+    }
+
+    /// This process's run number. The first call locks it and sweeps the leftovers of dead runs.
+    fn current_run(admin_url: &str) -> u64 {
+        static RUN: OnceLock<u64> = OnceLock::new();
+        *RUN.get_or_init(|| {
+            let run = rand::random();
+            let admin_url = admin_url.to_string();
+            let (ready, wait) = std::sync::mpsc::channel();
+            // A thread of its own, because the connection has to outlive the first test's runtime.
+            std::thread::spawn(move || {
+                block_on(async {
+                    let mut admin = AsyncPgConnection::establish(&admin_url).await.unwrap();
+                    assert!(try_lock(&mut admin, run).await, "run number {run} is taken");
+                    sweep(&mut admin).await;
+                    ready.send(()).unwrap();
+                    std::future::pending::<()>().await;
+                });
+            });
+            wait.recv().expect("test database setup failed");
+            run
+        })
+    }
+
+    /// The lock key is the run number's bit pattern. Advisory locks are per database, so these
+    /// (in the admin database) never meet the app's own.
+    async fn try_lock(admin: &mut AsyncPgConnection, run: u64) -> bool {
+        diesel::sql_query("SELECT pg_try_advisory_lock($1) AS value")
+            .bind::<BigInt, _>(run.cast_signed())
+            .get_result::<Flag>(admin)
+            .await
+            .unwrap()
+            .value
+    }
+
+    /// The run a database belongs to; `None` for names this harness does not produce. That
+    /// includes the older `foodly_test_<pid>_<n>`, whose runs hold no lock and so might be alive.
+    fn run_of(name: &str) -> Option<u64> {
+        let (run, n) = name.strip_prefix(PREFIX)?.split_once('_')?;
+        n.parse::<u32>().ok()?;
+        let run_number = u64::from_str_radix(run, 16).ok()?;
+        (format!("{run_number:016x}") == run).then_some(run_number)
+    }
+
+    /// Drops the databases of all runs whose lock is free. Holding that lock meanwhile keeps
+    /// other sweepers off the same run.
+    async fn sweep(admin: &mut AsyncPgConnection) {
+        let names: Vec<String> =
+            diesel::sql_query("SELECT datname::text AS name FROM pg_database ORDER BY datname")
+                .load::<Name>(admin)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|row| row.name)
+                .collect();
+        let runs: BTreeSet<u64> = names.iter().filter_map(|name| run_of(name)).collect();
+        for run in runs {
+            if !try_lock(admin, run).await {
+                continue;
+            }
+            for name in names.iter().filter(|name| run_of(name) == Some(run)) {
+                if let Err(error) = drop_database(admin, name).await {
+                    eprintln!("could not drop leftover test database {name}: {error}");
+                }
+            }
+            diesel::sql_query("SELECT pg_advisory_unlock($1)")
+                .bind::<BigInt, _>(run.cast_signed())
+                .execute(admin)
+                .await
+                .unwrap();
+        }
+    }
+
+    mod tests {
+        use super::*;
+
+        /// Goes through `test_pool` for its environment setup; returns the admin URL it used.
+        async fn admin_url() -> String {
+            drop(crate::test_pool().await);
+            crate::admin_url()
+        }
+
+        async fn exists(admin: &mut AsyncPgConnection, name: &str) -> bool {
+            diesel::sql_query("SELECT EXISTS (SELECT FROM pg_database WHERE datname = $1) AS value")
+                .bind::<Text, _>(name)
+                .get_result::<Flag>(admin)
+                .await
+                .unwrap()
+                .value
+        }
+
+        #[tokio::test]
+        async fn database_is_dropped_with_its_pool_despite_open_connections() {
+            let url = admin_url().await;
+            let mut admin = AsyncPgConnection::establish(&url).await.unwrap();
+            let db = TestDb::create(&url).await;
+            let name = db.name.clone();
+            let pool = db.into_pool();
+            let clone = pool.clone();
+            let _open = pool.get().await.unwrap();
+
+            drop(pool);
+            assert!(exists(&mut admin, &name).await, "a clone is still in use");
+            drop(clone);
+            assert!(!exists(&mut admin, &name).await);
+        }
+
+        #[tokio::test]
+        async fn database_is_dropped_when_the_test_panics() {
+            let url = admin_url().await;
+            let mut admin = AsyncPgConnection::establish(&url).await.unwrap();
+            let db = TestDb::create(&url).await;
+            let name = db.name.clone();
+            let failing = tokio::spawn(async move {
+                let pool = db.into_pool();
+                let _open = pool.get().await.unwrap();
+                panic!("expected by this test");
+            });
+            assert!(failing.await.unwrap_err().is_panic());
+            assert!(!exists(&mut admin, &name).await);
+        }
+
+        #[tokio::test]
+        async fn sweep_drops_dead_runs_and_spares_live_ones() {
+            let url = admin_url().await;
+            let mut admin = AsyncPgConnection::establish(&url).await.unwrap();
+            let mut other_run = AsyncPgConnection::establish(&url).await.unwrap();
+            let live = rand::random();
+            assert!(try_lock(&mut other_run, live).await);
+            let live_db = TestDb::create_for_run(&url, live).await;
+            let dead_db = TestDb::create_for_run(&url, rand::random()).await;
+
+            sweep(&mut admin).await;
+            assert!(!exists(&mut admin, &dead_db.name).await);
+            assert!(exists(&mut admin, &live_db.name).await);
+        }
+
+        #[test]
+        fn only_names_of_this_harness_belong_to_a_run() {
+            assert_eq!(run_of("foodly_test_00000000000000ff_7"), Some(255));
+            for name in [
+                "foodly",
+                "postgres",
+                "foodly_test_1234_7",
+                "foodly_test_00000000000000ff",
+                "foodly_test_00000000000000ff_x",
+                "foodly_test_00000000000000FF_7",
+                "other_00000000000000ff_7",
+            ] {
+                assert_eq!(run_of(name), None, "{name}");
+            }
+        }
+    }
 }
 
 async fn test_state() -> AppState {
