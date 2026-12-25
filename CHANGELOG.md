@@ -4,6 +4,21 @@ Release-Ablauf und Versionsschema: Entscheidung 0009 im FE-Repo (`P1umPudding/Fo
 `docs/decisions/0009-releases.md`, dort auch `docs/deployment.md` Abschnitt 6). Die Version steht in `Cargo.toml`
 und wird von `GET /api/v1/health` als `version` geliefert.
 
+## 0.8.0 — 25.12.2026
+
+- Migration 036: Kategorien lassen sich mit Personen und Gruppen teilen, ihre Rezepte sind dann für alle Beteiligten
+  sichtbar. `GET /categories?include=shared`, `/categories/{id}/members…` und `/groups…`, `PUT /categories/{id}/owner`,
+  `categoryShare` am Rezept, `GET /recipes/{id}/access` (Foodly-FE #870, #871).
+- Migration 037: Einladungslinks und öffentliche Links für Kategorien: `/categories/{id}/invites`,
+  `/categories/{id}/public-links`, `GET /public/categories/{token}` (Foodly-FE #872).
+- `PUT/DELETE /categories/{id}/recipes/{recipeId}`: Rezepte einzeln in Kategorien legen und entfernen, auch als
+  Bearbeiter. Höchstens 500 Rezepte je Kategorie (Foodly-FE #884).
+- Migration 038: Jeder Essensplan hat eigene Slots statt fester drei Mahlzeiten (`GET /meal-plan/slots`, `slotId` am
+  Eintrag). Bestehende Pläne bekommen Frühstück, Mittag und Abend, `meal` bleibt für ältere Apps (Foodly-FE #841).
+- Slots anlegen, ändern, sortieren und löschen: `POST/PATCH/DELETE /meal-plan/slots…`, `PUT /meal-plan/slots/order`
+  (Foodly-FE #842).
+- `POST /meal-plan/copy` kopiert mit `target` und `assignments` auch in einen anderen Plan (Foodly-FE #843).
+
 ## 0.7.0 — 25.12.2026
 
 - Migration 035: Einkaufslisten merken sich die Menge pro Rezept, und ein Rezept lässt sich wieder von der Liste nehmen
