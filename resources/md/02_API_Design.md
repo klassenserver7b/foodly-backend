@@ -1718,7 +1718,7 @@ about every 5 s with `If-None-Match` (a WebSocket may follow later) and checks o
 | Group    | every person of the group (owner, members) |
 
 Everyone else gets `404` for the list, its items and the group id. A list goes with its group (or, personal, its
-user); a deleted recipe only removes its entries in `sources`, the item stays.
+user); a deleted recipe only removes its entries in `sources`, the item stays as it is.
 
 **List** (`ShoppingList`, the answer of `GET /shopping-lists/:id` and of every write on a list, with its `ETag`):
 ```json
@@ -1732,10 +1732,10 @@ user); a deleted recipe only removes its entries in `sources`, the item stays.
       "defaultCategory": "milchprodukte_eier",
       "amount": 500, "unit": "g", "note": null,
       "checked": true, "checkedBy": 5, "checkedAt": "2026-12-16T18:00:00+00:00",
-      "createdBy": 2, "createdAt": "2026-12-16T17:00:00+00:00",
+      "createdBy": 2, "createdAt": "2026-12-16T17:00:00+00:00", "manual": false,
       "sources": [
-        { "recipeId": 7, "recipeName": "Kuchen", "mealPlanEntryId": 12 },
-        { "recipeId": 9, "recipeName": null, "mealPlanEntryId": null }
+        { "recipeId": 7, "recipeName": "Kuchen", "mealPlanEntryId": 12, "amount": 200, "unit": "g" },
+        { "recipeId": 9, "recipeName": null, "mealPlanEntryId": null, "amount": 0.3, "unit": "kg" }
       ]
     }
   ]
@@ -1747,7 +1747,10 @@ is the one that applies: the list's choice for the ingredient (see `PATCH` below
 `defaultCategory` is what a reset leads to: the ingredient's catalog category, `sonstiges` without an ingredient.
 `amount` has up to three decimals (whole values as JSON integers). `sources` are the recipes (and plan entries) an
 item was added for ("für A, B"; "Erstellt aus n Rezepten" = distinct `recipeId`s); `recipeName` is `null` without
-access to the recipe. `version` grows with every change of the list, its items or their sources, including cascades
+access to the recipe. A source's `amount` and `unit` are what it brought along, as sent (#886), shown with up to three decimals; an `amount` of `null`
+means without one, or unknown (sources from before migration 035, or parts that do not add up). Editing an item leaves
+them alone, so they need not add up to the item. `manual` is `true` once something without a `recipeId` went into the
+item. `version` grows with every change of the list, its items or their sources, including cascades
 (a deleted recipe or ingredient, a renamed recipe, an ingredient's changed catalog category); it can grow by more than one per request.
 
 ### `GET /api/v1/shopping-lists`
@@ -1797,7 +1800,8 @@ decimals); `unit` (≤ 40) and `note` (≤ 500) trimmed, blank = `null`. `recipe
 `mealPlanEntryId` (needs `recipeId`) an entry of the caller's plans for that recipe. **Merging on the server:**
 
 - An **open** item with the same `ingredientId` and the same unit (case-insensitive; both without unit counts as the
-  same) is summed up, if both have an amount or both have none, and gets the new source.
+  same) is summed up, if both have an amount or both have none, and gets the new source. The same recipe and plan
+  entry again add to their source by the same rules; a share that is unknown stays unknown.
 - Units of the same dimension are converted: mass (`g`, `kg`) and volume (`ml`, `l`); the sum is in the base unit
   (`200 g` + `0.3 kg` = `500 g`, `0.5 l` + `250 ml` = `750 ml`).
 - Everything else becomes its own line: other units, pieces against grams, free text (no `ingredientId`), an amount
@@ -1829,6 +1833,20 @@ same request the choice is remembered for the new name. `422` — an unknown cat
 ### `POST /api/v1/shopping-lists/:id/clear-checked`
 
 Deletes the checked items. **Response `200 OK`:** the list.
+
+### `DELETE /api/v1/shopping-lists/:id/recipes/:recipeId`
+
+Takes a recipe off the list (#886): all its sources go, for every plan entry. For each item it was a source of, open or
+checked:
+
+1. No other source and not `manual`: the item is deleted, also if its amount was edited.
+2. Otherwise the recipe's share is subtracted, with `g`/`kg` and `ml`/`l` converted.
+3. If nothing is left (≤ 0 after rounding): with other sources the item gets the sum of their shares, or keeps its
+   amount if one is unknown or they do not add up; without other sources it is deleted.
+4. If the share is unknown or in a unit that does not convert, the amount stays and only the source goes.
+
+Whoever may edit the list may do this, also without access to the recipe. **Response `200 OK`:** the list. `404` — the
+recipe is not on the list.
 
 ---
 
@@ -2389,6 +2407,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PATCH`  | `/api/v1/shopping-lists/:id/items/:itemId` | yes | Check, edit or move an item                  |
 | `DELETE` | `/api/v1/shopping-lists/:id/items/:itemId` | yes | Delete an item                               |
 | `POST`   | `/api/v1/shopping-lists/:id/clear-checked` | yes | Delete checked items                         |
+| `DELETE` | `/api/v1/shopping-lists/:id/recipes/:recipeId` | yes | Take a recipe off the list               |
 | `GET`    | `/api/v1/admin/users`                 | admin | List/search users                               |
 | `PATCH`  | `/api/v1/admin/users/:id`             | admin | Edit name/email                                 |
 | `POST`   | `/api/v1/admin/users/:id/reset-password` | admin | Temporary password, end sessions             |

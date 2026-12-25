@@ -710,6 +710,10 @@ Migration 034 (Foodly-FE #856) adds the list's category order and the categories
 latter outlive the items; free text is keyed by its name lower-cased in Rust, independent of the database's locale. A
 trigger on `ingredients.category` bumps the lists with that ingredient (their `defaultCategory` changes).
 
+Migration 035 (Foodly-FE #886) adds what each source contributes and `manual`. A share has six decimals, three more
+than an item: 0.3333 kg takes the 333.3 g off again that it added, not 333 g. `manual` is filled once, when the column is created
+(`true` for items without sources).
+
 ```sql
 CREATE TABLE shopping_lists (
     id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -738,13 +742,16 @@ CREATE TABLE shopping_list_items (
     checked_by     BIGINT REFERENCES users(id) ON DELETE SET NULL,
     checked_at     TIMESTAMPTZ,
     created_by     BIGINT REFERENCES users(id) ON DELETE SET NULL,
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    manual         BOOLEAN     NOT NULL DEFAULT false              -- something without a recipe went into it
 );
 
 CREATE TABLE shopping_list_item_sources (
     item_id             BIGINT NOT NULL REFERENCES shopping_list_items(id) ON DELETE CASCADE,
     recipe_id           BIGINT NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
     meal_plan_entry_id  BIGINT REFERENCES meal_plan_entries(id) ON DELETE SET NULL,
+    amount              NUMERIC(15,6) CHECK (amount > 0),      -- as sent; NULL = without or unknown
+    unit                TEXT,
     UNIQUE (item_id, recipe_id, meal_plan_entry_id)   -- NULLs distinct: deleting a plan entry never fails
 );
 
@@ -1030,7 +1037,8 @@ src/db/migrations/
 ├── 031_tag_variants.sql          -- tags.name, tags.icon + CHECK, trigger deriving them from the id (#763; 030 is Rust only)
 ├── 032_tag_aliases.sql           -- tag_aliases; legacy tags to variants and token rewrite as a one-off in Rust (#764)
 ├── 033_share_invites.sql         -- share_invites, share_invite_uses (#868)
-└── 034_shopping_list_categories.sql -- shopping_lists.category_order, shopping_list_item_categories + trigger on ingredients.category (#856)
+├── 034_shopping_list_categories.sql -- shopping_lists.category_order, shopping_list_item_categories + trigger on ingredients.category (#856)
+└── 035_shopping_list_shares.sql  -- shopping_list_item_sources.amount/unit, shopping_list_items.manual filled once (#886)
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every

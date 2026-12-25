@@ -11,18 +11,23 @@
 //! Each list has its own category order and remembers, per ingredient, a
 //! category other than the default (Foodly-FE #856, [`set_category`]).
 //!
+//! Each source keeps the amount it brought along, so a recipe can be taken
+//! off the list again (Foodly-FE #886, [`without_share`]).
+//!
 //! `GET /shopping-lists/{id}` answers `If-None-Match` with the list's
 //! `version` (kept current by triggers, migration 028) without building the
 //! list, for the FE's polling every few seconds.
 //!
-//! `amount` is NUMERIC(12,3): read as `float8`, written as `CAST(float8 AS
+//! `amount` is NUMERIC (12,3 for items, 15,6 for sources): read as `float8`, written as `CAST(float8 AS
 //! numeric)`, since diesel's `Numeric` needs the bigdecimal crate.
+use std::collections::HashMap;
+
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use diesel::prelude::*;
 use diesel::result::OptionalExtension;
@@ -36,7 +41,7 @@ use crate::models::shopping::{
     RenameShoppingList, SetCategoryOrder, ShoppingItem, ShoppingItemSource, ShoppingList,
     ShoppingListSummaries, ShoppingListSummary, UpdateShoppingItem, complete_category_order,
 };
-use crate::schema::{ingredients, shopping_list_items, shopping_lists};
+use crate::schema::{ingredients, shopping_list_item_sources, shopping_list_items, shopping_lists};
 use crate::{AppState, error::AppError};
 
 pub const MAX_LIST_NAME_CHARS: usize = 60;
@@ -58,6 +63,7 @@ pub fn router() -> Router<AppState> {
             patch(update_item).delete(delete_item),
         )
         .route("/{id}/clear-checked", post(clear_checked))
+        .route("/{id}/recipes/{recipe_id}", delete(remove_recipe))
 }
 
 fn list_not_found() -> AppError {
@@ -100,10 +106,22 @@ fn normalize_opt(field: &str, value: Option<&str>, max: usize) -> Result<Option<
     Ok(Some(value.to_owned()))
 }
 
+/// To the three decimals of NUMERIC(12,3).
+fn rounded(amount: f64) -> f64 {
+    (amount * 1000.0).round() / 1000.0
+}
+
+/// To three decimals after subtracting a share, a half down: adding it rounded
+/// that half up, so the two cancel out. The margin absorbs float noise and is
+/// below the last decimal of a share.
+fn rounded_rest(amount: f64) -> f64 {
+    amount.mul_add(1000.0, -0.5005).ceil() / 1000.0
+}
+
 /// What NUMERIC(12,3) stores of `amount` must be above 0 and fit.
 fn check_amount(amount: f64) -> Result<(), AppError> {
     // Checked as stored: NUMERIC(12,3) rounds, so 999999999.9995 would become 1e9 and overflow.
-    let stored = (amount * 1000.0).round() / 1000.0;
+    let stored = rounded(amount);
     if stored.is_finite() && stored > 0.0 && stored < 1e9 {
         Ok(())
     } else {
@@ -162,6 +180,50 @@ fn merged(
             (dim_a == dim_b).then(|| (Some(b.mul_add(fb, a * fa)), Some(dim_a.to_owned())))
         }
         _ => None,
+    }
+}
+
+/// Amount and unit of an item, or what one source contributes to it. Without
+/// an amount, a contribution is none or unknown.
+type Share = (Option<f64>, Option<String>);
+
+/// The sum of `shares`; unknown if one is, or if they do not add up.
+fn total(shares: impl IntoIterator<Item = Share>) -> Share {
+    shares
+        .into_iter()
+        .reduce(|a, b| {
+            merged((a.0, a.1.as_deref()), (b.0, b.1.as_deref()))
+                .filter(|(amount, _)| amount.is_none_or(|a| check_amount(a).is_ok()))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+}
+
+/// What is left of an item without the `removed` share, or `None` if it goes.
+/// `others` are the shares of its other recipes.
+fn without_share(item: Share, manual: bool, removed: &Share, others: Vec<Share>) -> Option<Share> {
+    if others.is_empty() && !manual {
+        return None;
+    }
+    let rest = removed.0.and_then(|amount| {
+        let (rest, unit) = merged(
+            (item.0, item.1.as_deref()),
+            (Some(-amount), removed.1.as_deref()),
+        )?;
+        Some((rounded_rest(rest?), unit))
+    });
+    match rest {
+        Some((amount, _)) if amount <= 0.0 => {
+            // Bought less than planned: what the others need, if that is known.
+            if others.is_empty() {
+                return None;
+            }
+            let needed = total(others);
+            Some(if needed.0.is_some() { needed } else { item })
+        }
+        // Too large only in the base unit (an edited 1000001 kg): not convertible.
+        Some((amount, unit)) if check_amount(amount).is_ok() => Some((Some(amount), unit)),
+        _ => Some(item),
     }
 }
 
@@ -229,6 +291,8 @@ struct ItemRow {
     created_by: Option<i64>,
     #[diesel(sql_type = Timestamptz)]
     created_at: chrono::DateTime<chrono::Utc>,
+    #[diesel(sql_type = Bool)]
+    manual: bool,
 }
 
 #[derive(QueryableByName)]
@@ -241,6 +305,10 @@ struct SourceRow {
     recipe_name: Option<String>,
     #[diesel(sql_type = Nullable<BigInt>)]
     meal_plan_entry_id: Option<i64>,
+    #[diesel(sql_type = Nullable<Double>)]
+    amount: Option<f64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    unit: Option<String>,
 }
 
 /// id, group, name, version, creator, last update, stored category order.
@@ -278,7 +346,7 @@ async fn fetch_list(
     let rows: Vec<ItemRow> = diesel::sql_query(
         "SELECT i.id, i.position, i.name, i.ingredient_id, i.category, g.category AS catalog_category,
                 i.amount::float8 AS amount, i.unit, i.note,
-                i.checked, i.checked_by, i.checked_at, i.created_by, i.created_at
+                i.checked, i.checked_by, i.checked_at, i.created_by, i.created_at, i.manual
          FROM shopping_list_items i
          LEFT JOIN ingredients g ON g.id = i.ingredient_id
          WHERE i.list_id = $1 ORDER BY i.position, i.id",
@@ -288,30 +356,39 @@ async fn fetch_list(
     .await?;
     // Sources in insertion order would need a column; recipe id order is stable.
     let sources: Vec<SourceRow> = diesel::sql_query(
-        "SELECT DISTINCT s.item_id, s.recipe_id, s.meal_plan_entry_id,
+        "SELECT s.item_id, s.recipe_id, s.meal_plan_entry_id, s.amount::float8 AS amount, s.unit,
                 CASE WHEN ra.user_id IS NOT NULL THEN r.name END AS recipe_name
          FROM shopping_list_item_sources s
          JOIN shopping_list_items i ON i.id = s.item_id
          JOIN recipes r ON r.id = s.recipe_id
          LEFT JOIN recipe_access ra ON ra.recipe_id = s.recipe_id AND ra.user_id = $2
          WHERE i.list_id = $1
-         ORDER BY s.item_id, s.recipe_id, s.meal_plan_entry_id NULLS FIRST",
+         ORDER BY s.item_id, s.recipe_id, s.meal_plan_entry_id NULLS FIRST, s.amount, s.unit",
     )
     .bind::<BigInt, _>(list_id)
     .bind::<BigInt, _>(u_id)
     .load(conn)
     .await?;
-    let mut by_item: std::collections::HashMap<i64, Vec<ShoppingItemSource>> =
-        std::collections::HashMap::new();
+    let mut by_item: HashMap<i64, Vec<ShoppingItemSource>> = HashMap::new();
     for s in sources {
-        by_item
-            .entry(s.item_id)
-            .or_default()
-            .push(ShoppingItemSource {
+        let of_item = by_item.entry(s.item_id).or_default();
+        // Equal sources (their plan entries were deleted) are one, with the sum of their shares.
+        if let Some(last) = of_item.last_mut()
+            && (last.recipe_id, last.meal_plan_entry_id) == (s.recipe_id, s.meal_plan_entry_id)
+        {
+            (last.amount, last.unit) = total([(last.amount, last.unit.take()), (s.amount, s.unit)]);
+        } else {
+            of_item.push(ShoppingItemSource {
                 recipe_id: s.recipe_id,
                 recipe_name: s.recipe_name,
                 meal_plan_entry_id: s.meal_plan_entry_id,
+                amount: s.amount,
+                unit: s.unit,
             });
+        }
+    }
+    for source in by_item.values_mut().flatten() {
+        source.amount = source.amount.map(rounded);
     }
 
     let items = rows
@@ -334,6 +411,7 @@ async fn fetch_list(
             checked_at: r.checked_at.map(|t| t.to_rfc3339()),
             created_by: r.created_by,
             created_at: r.created_at.to_rfc3339(),
+            manual: r.manual,
         })
         .collect();
     Ok(ShoppingList {
@@ -810,6 +888,12 @@ async fn add_item(
             ))
             .execute(conn)
             .await?;
+        if item.recipe_id.is_none() {
+            diesel::update(shopping_list_items::table.find(id))
+                .set(shopping_list_items::manual.eq(true))
+                .execute(conn)
+                .await?;
+        }
         id
     } else {
         let default = default_category(conn, item.ingredient_id)
@@ -839,6 +923,7 @@ async fn add_item(
                 shopping_list_items::unit.eq(&item.unit),
                 shopping_list_items::note.eq(&item.note),
                 shopping_list_items::created_by.eq(u_id),
+                shopping_list_items::manual.eq(item.recipe_id.is_none()),
             ))
             .returning(shopping_list_items::id)
             .get_result(conn)
@@ -847,19 +932,62 @@ async fn add_item(
     };
 
     if let Some(recipe_id) = item.recipe_id {
-        diesel::sql_query(
-            // NULLs are distinct in the unique key; the list lock makes this check race-free.
-            "INSERT INTO shopping_list_item_sources (item_id, recipe_id, meal_plan_entry_id)
-             SELECT $1, $2, $3 WHERE NOT EXISTS (
-                 SELECT 1 FROM shopping_list_item_sources
-                 WHERE item_id = $1 AND recipe_id = $2 AND meal_plan_entry_id IS NOT DISTINCT FROM $3)",
+        add_source(
+            conn,
+            item_id,
+            recipe_id,
+            item.meal_plan_entry_id,
+            (item.amount, item.unit),
         )
-        .bind::<BigInt, _>(item_id)
-        .bind::<BigInt, _>(recipe_id)
-        .bind::<Nullable<BigInt>, _>(item.meal_plan_entry_id)
-        .execute(conn)
         .await?;
     }
+    Ok(())
+}
+
+#[derive(QueryableByName)]
+struct ShareRow {
+    #[diesel(sql_type = Nullable<Double>)]
+    amount: Option<f64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    unit: Option<String>,
+}
+
+/// Adds `share` to the item's source for this recipe and plan entry, or adds
+/// the source. Rows that became equal (NULLs are distinct in the unique key)
+/// end up as one; the list lock makes this race-free.
+async fn add_source(
+    conn: &mut AsyncPgConnection,
+    item_id: i64,
+    recipe_id: i64,
+    entry_id: Option<i64>,
+    share: Share,
+) -> Result<(), AppError> {
+    let before: Vec<ShareRow> = diesel::sql_query(
+        "DELETE FROM shopping_list_item_sources
+         WHERE item_id = $1 AND recipe_id = $2 AND meal_plan_entry_id IS NOT DISTINCT FROM $3
+         RETURNING amount::float8 AS amount, unit",
+    )
+    .bind::<BigInt, _>(item_id)
+    .bind::<BigInt, _>(recipe_id)
+    .bind::<Nullable<BigInt>, _>(entry_id)
+    .load(conn)
+    .await?;
+    let (amount, unit) = total(
+        before
+            .into_iter()
+            .map(|r| (r.amount, r.unit))
+            .chain([share]),
+    );
+    diesel::insert_into(shopping_list_item_sources::table)
+        .values((
+            shopping_list_item_sources::item_id.eq(item_id),
+            shopping_list_item_sources::recipe_id.eq(recipe_id),
+            shopping_list_item_sources::meal_plan_entry_id.eq(entry_id),
+            shopping_list_item_sources::amount.eq(amount_value(amount)),
+            shopping_list_item_sources::unit.eq(unit),
+        ))
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -1098,9 +1226,199 @@ async fn clear_checked(
     respond_with_list(&mut conn, u_id, id, StatusCode::OK).await
 }
 
+#[derive(QueryableByName)]
+struct AffectedItem {
+    #[diesel(sql_type = BigInt)]
+    id: i64,
+    #[diesel(sql_type = Nullable<Double>)]
+    amount: Option<f64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    unit: Option<String>,
+    #[diesel(sql_type = Bool)]
+    manual: bool,
+}
+
+#[derive(QueryableByName)]
+struct ItemShare {
+    #[diesel(sql_type = BigInt)]
+    item_id: i64,
+    #[diesel(sql_type = Bool)]
+    removed: bool,
+    #[diesel(sql_type = Nullable<Double>)]
+    amount: Option<f64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    unit: Option<String>,
+}
+
+/// Takes a recipe off the list, with all its plan entries: its share leaves
+/// every item, open or checked ([`without_share`]). Access to the recipe is
+/// not needed, so a group can remove one it no longer sees.
+async fn remove_recipe(
+    State(state): State<AppState>,
+    Extension(u_id): Extension<i64>,
+    Path((id, recipe_id)): Path<(i64, i64)>,
+) -> Result<Response, AppError> {
+    let mut conn = state.pool.get().await?;
+    conn.transaction::<_, AppError, _>(async move |conn| {
+        accessible_list(conn, u_id, id, true).await?;
+        let affected: Vec<AffectedItem> = diesel::sql_query(
+            "SELECT i.id, i.amount::float8 AS amount, i.unit, i.manual FROM shopping_list_items i
+             WHERE i.list_id = $1 AND EXISTS (
+                 SELECT 1 FROM shopping_list_item_sources s WHERE s.item_id = i.id AND s.recipe_id = $2)",
+        )
+        .bind::<BigInt, _>(id)
+        .bind::<BigInt, _>(recipe_id)
+        .load(conn)
+        .await?;
+        if affected.is_empty() {
+            return Err(AppError::NotFound("Recipe not on this shopping list".into()));
+        }
+        let ids: Vec<i64> = affected.iter().map(|i| i.id).collect();
+        let shares: Vec<ItemShare> = diesel::sql_query(
+            "SELECT item_id, recipe_id = $2 AS removed, amount::float8 AS amount, unit
+             FROM shopping_list_item_sources WHERE item_id = ANY($1)
+             ORDER BY item_id, recipe_id, meal_plan_entry_id NULLS FIRST, amount, unit",
+        )
+        .bind::<Array<BigInt>, _>(&ids)
+        .bind::<BigInt, _>(recipe_id)
+        .load(conn)
+        .await?;
+        let mut by_item: HashMap<i64, (Vec<Share>, Vec<Share>)> = HashMap::new();
+        for s in shares {
+            let (removed, others) = by_item.entry(s.item_id).or_default();
+            let side = if s.removed { removed } else { others };
+            side.push((s.amount, s.unit));
+        }
+
+        diesel::delete(
+            shopping_list_item_sources::table
+                .filter(shopping_list_item_sources::item_id.eq_any(&ids))
+                .filter(shopping_list_item_sources::recipe_id.eq(recipe_id)),
+        )
+        .execute(conn)
+        .await?;
+        for item in affected {
+            let (removed, others) = by_item.remove(&item.id).unwrap_or_default();
+            let row = shopping_list_items::table.find(item.id);
+            let before = (item.amount, item.unit);
+            match without_share(before.clone(), item.manual, &total(removed), others) {
+                None => {
+                    diesel::delete(row).execute(conn).await?;
+                }
+                Some(rest) if rest != before => {
+                    diesel::update(row)
+                        .set((
+                            shopping_list_items::amount.eq(amount_value(rest.0)),
+                            shopping_list_items::unit.eq(rest.1),
+                        ))
+                        .execute(conn)
+                        .await?;
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    respond_with_list(&mut conn, u_id, id, StatusCode::OK).await
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{check_amount, merged};
+    use super::{Share, check_amount, merged, total, without_share};
+
+    fn share(amount: impl Into<Option<f64>>, unit: &str) -> Share {
+        (amount.into(), (!unit.is_empty()).then(|| unit.to_owned()))
+    }
+
+    #[test]
+    fn shares_add_up_or_are_unknown() {
+        assert_eq!(total([]), (None, None));
+        assert_eq!(
+            total([share(200.0, "g"), share(0.3, "kg")]),
+            share(500.0, "g")
+        );
+        assert_eq!(
+            total([share(None, "Prise"), share(None, "prise")]),
+            share(None, "Prise")
+        );
+        // Unknown stays unknown, whatever follows.
+        assert_eq!(
+            total([share(None, ""), share(5.0, "g"), share(5.0, "g")]),
+            (None, None)
+        );
+        assert_eq!(
+            total([share(1.0, "g"), share(1.0, "Stück"), share(1.0, "g")]),
+            (None, None)
+        );
+        assert_eq!(
+            total([share(9e8, "g"), share(9e8, "g")]),
+            (None, None),
+            "too large"
+        );
+    }
+
+    #[test]
+    fn removing_a_share() {
+        let g = |amount: f64| share(amount, "g");
+        // Rule 1: only this recipe, whatever the amount is by now.
+        assert_eq!(without_share(g(900.0), false, &g(200.0), vec![]), None);
+        // Rule 2: subtract, converted.
+        assert_eq!(
+            without_share(g(500.0), false, &g(200.0), vec![g(300.0)]),
+            Some(g(300.0))
+        );
+        assert_eq!(
+            without_share(g(300.0), true, &share(0.2, "KG"), vec![]),
+            Some(g(100.0))
+        );
+        assert_eq!(
+            without_share(share(1.0, "l"), true, &share(250.0, "ml"), vec![]),
+            Some(share(750.0, "ml"))
+        );
+        // What adding rounded up comes off again: 1 kg + 0.0625 kg is stored as 1.063 kg.
+        assert_eq!(
+            without_share(share(1.063, "kg"), true, &share(0.0625, "kg"), vec![]),
+            Some(share(1.0, "kg"))
+        );
+        assert_eq!(
+            without_share(share(1_000_001.0, "kg"), true, &g(200.0), vec![]),
+            Some(share(1_000_001.0, "kg")),
+            "too large in g"
+        );
+        // Rule 3: nothing left.
+        assert_eq!(without_share(g(150.0), true, &g(200.0), vec![]), None);
+        assert_eq!(
+            without_share(g(200.0004), true, &g(200.0), vec![]),
+            None,
+            "0 as stored"
+        );
+        assert_eq!(
+            without_share(g(150.0), false, &g(200.0), vec![g(100.0), share(0.2, "kg")]),
+            Some(g(300.0))
+        );
+        for unknown in [share(None, ""), share(2.0, "Stück")] {
+            assert_eq!(
+                without_share(g(150.0), true, &g(200.0), vec![g(100.0), unknown]),
+                Some(g(150.0))
+            );
+        }
+        // Rule 4: unknown or another unit.
+        for removed in [share(None, ""), share(2.0, "Stück")] {
+            assert_eq!(
+                without_share(g(500.0), false, &removed, vec![g(300.0)]),
+                Some(g(500.0))
+            );
+        }
+        assert_eq!(
+            without_share(share(None, ""), true, &g(5.0), vec![]),
+            Some(share(None, ""))
+        );
+        assert_eq!(
+            without_share(share(None, ""), true, &share(None, ""), vec![]),
+            Some(share(None, ""))
+        );
+    }
 
     #[test]
     fn amounts_are_checked_as_stored() {

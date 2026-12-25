@@ -264,6 +264,7 @@ diesel::table! {
         checked_at -> Nullable<Timestamptz>,
         created_by -> Nullable<BigInt>,
         created_at -> Timestamptz,
+        manual -> Bool,
     }
 }
 
@@ -272,6 +273,8 @@ diesel::table! {
         item_id -> BigInt,
         recipe_id -> BigInt,
         meal_plan_entry_id -> Nullable<BigInt>,
+        amount -> Nullable<Numeric>,
+        unit -> Nullable<Text>,
     }
 }
 

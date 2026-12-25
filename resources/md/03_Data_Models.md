@@ -327,7 +327,8 @@ A personal or group shopping list (Foodly-FE #659): `id`, `groupId` (`null` = pe
 | `note`         | `string \| null`      |                                                                       |
 | `checked`      | `boolean`             | With `checkedBy`/`checkedAt` while checked.                           |
 | `createdBy`, `createdAt` |             |                                                                       |
-| `sources`      | `{ recipeId, recipeName \| null, mealPlanEntryId \| null }[]` | `recipeName` only with access. |
+| `manual`       | `boolean`             | Something without a recipe went into the item (#886).                 |
+| `sources`      | `{ recipeId, recipeName \| null, mealPlanEntryId \| null, amount \| null, unit \| null }[]` | `recipeName` only with access. `amount`/`unit`: the recipe's share as sent; `null` = without an amount or unknown. |
 
 Permissions as in the planner: personal lists for their user, group lists for every person of the group.
 

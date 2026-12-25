@@ -71,6 +71,11 @@ pub struct ShoppingItemSource {
     pub recipe_id: i64,
     pub recipe_name: Option<String>,
     pub meal_plan_entry_id: Option<i64>,
+    /// What this source contributes, as sent; `null` = without an amount, or
+    /// unknown.
+    #[serde(serialize_with = "serialize_amount")]
+    pub amount: Option<f64>,
+    pub unit: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -95,6 +100,8 @@ pub struct ShoppingItem {
     pub checked_at: Option<String>,
     pub created_by: Option<i64>,
     pub created_at: String,
+    /// Something without a recipe went into this item.
+    pub manual: bool,
     pub sources: Vec<ShoppingItemSource>,
 }
 

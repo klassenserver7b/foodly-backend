@@ -13848,7 +13848,8 @@ mod shopping {
         let (_, bens) = call(&app, &ben, "GET", &format!("/shopping-lists/{id}"), None).await;
         assert_eq!(
             bens["items"][0]["sources"],
-            json!([{ "recipeId": private, "recipeName": null, "mealPlanEntryId": entry }])
+            json!([{ "recipeId": private, "recipeName": null, "mealPlanEntryId": entry,
+                     "amount": null, "unit": null }])
         );
         // Ben cannot reference Anna's personal plan entry either.
         let shared = recipe(&app, &ben, "Bens").await;
@@ -13908,11 +13909,12 @@ mod shopping {
             assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
         }
         let (_, body) = call(&app, &anna, "GET", &format!("/shopping-lists/{id}"), None).await;
-        for item in body["items"].as_array().unwrap() {
+        let shares = [(Value::Null, Value::Null), (json!(300), json!("g"))];
+        for (item, (amount, unit)) in body["items"].as_array().unwrap().iter().zip(shares) {
             assert_eq!(
                 item["sources"],
                 json!([{ "recipeId": private, "recipeName": "Annas Geheimrezept",
-                         "mealPlanEntryId": null }]),
+                         "mealPlanEntryId": null, "amount": amount, "unit": unit }]),
                 "equal sources show once: {item}"
             );
         }
@@ -14445,6 +14447,374 @@ mod shopping {
             let names: Vec<&str> = def.split('\'').skip(1).step_by(2).collect();
             assert_eq!(names, CATALOG_ORDER, "{def}");
         }
+    }
+
+    async fn remove_recipe(
+        app: &axum::Router,
+        token: &str,
+        list: i64,
+        recipe: i64,
+    ) -> (StatusCode, Value) {
+        let path = format!("/shopping-lists/{list}/recipes/{recipe}");
+        call(app, token, "DELETE", &path, None).await
+    }
+
+    /// `(recipeId, amount, unit)` per source of an item.
+    fn shares(item: &Value) -> Vec<(i64, Value, Value)> {
+        item["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["recipeId"].as_i64().unwrap(),
+                    s["amount"].clone(),
+                    s["unit"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// A list of Anna's and the catalog id of butter.
+    async fn butter_setup() -> (AppState, axum::Router, String, i64, i64) {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let id = list(&app, &anna, "Einkauf", None).await;
+        let (butter, _) = ingredient(&app, &anna, "Butter").await;
+        (state, app, anna, id, butter)
+    }
+
+    fn line(
+        ingredient: i64,
+        amount: Option<f64>,
+        unit: Option<&str>,
+        recipe: Option<i64>,
+    ) -> Value {
+        json!({ "name": "Butter", "ingredientId": ingredient, "amount": amount, "unit": unit,
+                "recipeId": recipe })
+    }
+
+    /// Foodly-FE #886: each source keeps what it brought along.
+    #[tokio::test]
+    async fn removing_a_recipe_subtracts_its_share() {
+        let (_, app, anna, id, butter) = butter_setup().await;
+        let a = recipe(&app, &anna, "A").await;
+        let b = recipe(&app, &anna, "B").await;
+        let (flour, _) = ingredient(&app, &anna, "Weizenmehl Type 405").await;
+        let g = |amount: f64, recipe| line(butter, Some(amount), Some("g"), recipe);
+
+        let batch = json!([
+            g(200.0, Some(a)),
+            line(butter, Some(0.3), Some("kg"), Some(b)),
+            { "name": "Kerzen", "amount": 2 }
+        ]);
+        let (_, body) = add(&app, &anna, id, batch).await;
+        assert_eq!(
+            items(&body)[0],
+            ("Butter".into(), json!(500), json!("g"), 2)
+        );
+        assert_eq!(
+            shares(&body["items"][0]),
+            vec![(a, json!(200), json!("g")), (b, json!(0.3), json!("kg"))]
+        );
+        assert_eq!(body["items"][0]["manual"], false);
+        assert_eq!(body["items"][1]["manual"], true);
+        let (status, body) = remove_recipe(&app, &anna, id, a).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            items(&body)[0],
+            ("Butter".into(), json!(300), json!("g"), 1)
+        );
+        assert_eq!(
+            shares(&body["items"][0]),
+            vec![(b, json!(0.3), json!("kg"))]
+        );
+
+        // Not on the list (any more): nothing changes.
+        for unknown in [a, 999_999] {
+            let (status, _) = remove_recipe(&app, &anna, id, unknown).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        assert_eq!(get(&app, &anna, id).await["version"], body["version"]);
+
+        // Added twice: one source with the sum. Its only recipe takes the item along, also checked.
+        let (_, body) = add(&app, &anna, id, json!([g(50.0, Some(b))])).await;
+        assert_eq!(shares(&body["items"][0]), vec![(b, json!(350), json!("g"))]);
+        patch_item(
+            &app,
+            &anna,
+            id,
+            &body["items"][0],
+            json!({ "checked": true }),
+        )
+        .await;
+        let (_, body) = add(&app, &anna, id, json!([g(10.0, Some(b))])).await;
+        assert_eq!(body["items"].as_array().unwrap().len(), 3);
+        let (_, body) = remove_recipe(&app, &anna, id, b).await;
+        assert_eq!(
+            items(&body),
+            vec![("Kerzen".into(), json!(2), Value::Null, 0)]
+        );
+
+        // By hand first or last: that part stays.
+        for order in [[None, Some(a)], [Some(a), None]] {
+            let batch = order.map(|r| g(if r.is_some() { 200.0 } else { 100.0 }, r));
+            let (_, body) = add(&app, &anna, id, json!(batch)).await;
+            assert_eq!(body["items"][1]["amount"], 300);
+            assert_eq!(body["items"][1]["manual"], true);
+            let (_, body) = remove_recipe(&app, &anna, id, a).await;
+            assert_eq!(
+                items(&body)[1],
+                ("Butter".into(), json!(100), json!("g"), 0)
+            );
+            let path = format!("/shopping-lists/{id}/items/{}", body["items"][1]["id"]);
+            call(&app, &anna, "DELETE", &path, None).await;
+        }
+        let batch = json!([
+            line(butter, None, None, None),
+            line(butter, None, None, Some(a))
+        ]);
+        add(&app, &anna, id, batch).await;
+        let (_, body) = remove_recipe(&app, &anna, id, a).await;
+        assert_eq!(
+            items(&body)[1],
+            ("Butter".into(), Value::Null, Value::Null, 0)
+        );
+
+        // More decimals than an item stores: exactly what was added comes off again.
+        let batch = json!([
+            g(500.0, None),
+            line(butter, Some(1.0 / 3.0), Some("kg"), Some(a))
+        ]);
+        let (_, body) = add(&app, &anna, id, batch).await;
+        assert_eq!(body["items"][2]["amount"], 833.333);
+        assert_eq!(
+            shares(&body["items"][2]),
+            vec![(a, json!(0.333), json!("kg"))]
+        );
+        let (_, body) = remove_recipe(&app, &anna, id, a).await;
+        assert_eq!(body["items"][2]["amount"], 500);
+        let batch = json!([
+            { "name": "Mehl", "ingredientId": flour, "amount": 1, "unit": "kg" },
+            { "name": "Mehl", "ingredientId": flour, "amount": 0.0625, "unit": "kg", "recipeId": a }
+        ]);
+        let (_, body) = add(&app, &anna, id, batch).await;
+        assert_eq!(body["items"][3]["amount"], 1.063);
+        let (_, body) = remove_recipe(&app, &anna, id, a).await;
+        assert_eq!(body["items"][3]["amount"], 1);
+    }
+
+    /// The amount was edited by hand, so the shares no longer add up to it.
+    #[tokio::test]
+    async fn removing_a_recipe_after_editing() {
+        let (_, app, anna, id, butter) = butter_setup().await;
+        let a = recipe(&app, &anna, "A").await;
+        let b = recipe(&app, &anna, "B").await;
+        let g = |amount: f64, recipe| line(butter, Some(amount), Some("g"), recipe);
+        let only_a = json!([g(200.0, Some(a))]);
+        let both = json!([g(200.0, Some(a)), g(300.0, Some(b))]);
+        let and_hand = json!([g(200.0, Some(a)), g(100.0, None)]);
+        for (batch, edit, left) in [
+            (&only_a, json!({ "amount": 900 }), None),
+            (
+                &both,
+                json!({ "amount": 450 }),
+                Some((json!(250), json!("g"))),
+            ),
+            // Less than A's share: what B needs.
+            (
+                &both,
+                json!({ "amount": 150 }),
+                Some((json!(300), json!("g"))),
+            ),
+            (
+                &and_hand,
+                json!({ "amount": 250 }),
+                Some((json!(50), json!("g"))),
+            ),
+            (&and_hand, json!({ "amount": 200 }), None),
+            (
+                &both,
+                json!({ "amount": 2, "unit": "Stück" }),
+                Some((json!(2), json!("Stück"))),
+            ),
+            (
+                &both,
+                json!({ "amount": null }),
+                Some((Value::Null, json!("g"))),
+            ),
+        ] {
+            let (_, body) = add(&app, &anna, id, batch.clone()).await;
+            let before = shares(&body["items"][0]);
+            let (_, body) = patch_item(&app, &anna, id, &body["items"][0], edit.clone()).await;
+            assert_eq!(
+                shares(&body["items"][0]),
+                before,
+                "editing leaves the shares"
+            );
+            let version = body["version"].clone();
+            let (status, body) = remove_recipe(&app, &anna, id, a).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_ne!(body["version"], version, "also if only the source goes");
+            let now = body["items"].get(0);
+            let now = now.map(|i| (i["amount"].clone(), i["unit"].clone()));
+            assert_eq!(now, left, "{batch} {edit}");
+            if let Some(item) = body["items"].get(0) {
+                let path = format!("/shopping-lists/{id}/items/{}", item["id"]);
+                call(&app, &anna, "DELETE", &path, None).await;
+            }
+        }
+    }
+
+    /// A recipe deleted in the app leaves nothing by hand behind: the last recipe takes the whole item along.
+    #[tokio::test]
+    async fn removing_the_last_recipe_after_another_was_deleted() {
+        let (_, app, anna, id, butter) = butter_setup().await;
+        let a = recipe(&app, &anna, "A").await;
+        let b = recipe(&app, &anna, "B").await;
+        let batch = json!([
+            line(butter, Some(200.0), Some("g"), Some(a)),
+            line(butter, Some(300.0), Some("g"), Some(b))
+        ]);
+        add(&app, &anna, id, batch).await;
+        call(&app, &anna, "DELETE", &format!("/recipes/{a}"), None).await;
+        let body = get(&app, &anna, id).await;
+        assert_eq!(
+            items(&body),
+            vec![("Butter".into(), json!(500), json!("g"), 1)]
+        );
+        let (status, body) = remove_recipe(&app, &anna, id, b).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"], json!([]));
+    }
+
+    /// All plan entries go at once, a member needs no access to the recipe, outsiders get 404.
+    #[tokio::test]
+    async fn removing_a_planned_recipe_from_a_group_list() {
+        let (_, app, anna, own, butter) = butter_setup().await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+        let wg = group(&app, &anna, &[ben_id]).await;
+        let id = list(&app, &anna, "WG", Some(wg)).await;
+        let private = recipe(&app, &anna, "Geheim").await;
+        let mut entries = Vec::new();
+        for day in ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"] {
+            let body = json!({ "date": day, "meal": "dinner", "recipeId": private });
+            let (_, entry) = call(&app, &anna, "POST", "/meal-plan/entries", Some(body)).await;
+            entries.push(entry["id"].clone());
+            let mut item = line(butter, Some(100.0), Some("g"), Some(private));
+            item["mealPlanEntryId"] = entry["id"].clone();
+            add(&app, &anna, id, json!([item])).await;
+        }
+        let (_, body) = add(
+            &app,
+            &ben,
+            id,
+            json!([line(butter, Some(5.0), Some("g"), None)]),
+        )
+        .await;
+        assert_eq!(
+            items(&body),
+            vec![("Butter".into(), json!(405), json!("g"), 4)]
+        );
+        // Two sources that lost their entry and one added without: a single one with the sum.
+        for entry in &entries[..2] {
+            let path = format!("/meal-plan/entries/{entry}");
+            call(&app, &anna, "DELETE", &path, None).await;
+        }
+        let more = json!([line(butter, Some(100.0), Some("g"), Some(private))]);
+        let (_, body) = add(&app, &anna, id, more).await;
+        let g = |amount: i64| (private, json!(amount), json!("g"));
+        assert_eq!(shares(&body["items"][0]), vec![g(300), g(100), g(100)]);
+        // A checked item loses its share like an open one.
+        patch_item(
+            &app,
+            &anna,
+            id,
+            &body["items"][0],
+            json!({ "checked": true }),
+        )
+        .await;
+
+        let (_, tag, _) = get_with_etag(&app, &ben, id, None).await;
+        let (status, _) = remove_recipe(&app, &carl, id, private).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = remove_recipe(&app, &ben, own, private).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, _) = get_with_etag(&app, &ben, id, tag.as_deref()).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        let (status, body) = remove_recipe(&app, &ben, id, private).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            items(&body),
+            vec![("Butter".into(), json!(5), json!("g"), 0)]
+        );
+        let (status, _, _) = get_with_etag(&app, &ben, id, tag.as_deref()).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// Sources from before migration 035 have no share, items without sources count as added by hand.
+    #[tokio::test]
+    async fn shares_migration() {
+        let (state, app, anna, id, butter) = butter_setup().await;
+        let a = recipe(&app, &anna, "A").await;
+        let b = recipe(&app, &anna, "B").await;
+        let (milk, _) = ingredient(&app, &anna, "Milch").await;
+        let batch = json!([
+            line(butter, Some(200.0), Some("g"), Some(a)),
+            line(butter, Some(300.0), Some("g"), Some(b)),
+            line(milk, Some(1.0), Some("l"), Some(a)),
+            { "name": "Kerzen" }
+        ]);
+        add(&app, &anna, id, batch).await;
+        exec_sql(
+            &state,
+            "ALTER TABLE shopping_list_items DROP COLUMN manual;
+             ALTER TABLE shopping_list_item_sources DROP COLUMN amount, DROP COLUMN unit",
+        )
+        .await;
+        let mut seen = None;
+        for _ in 0..2 {
+            foodly_backend::db::run_migrations(&state.pool)
+                .await
+                .unwrap();
+            let body = get(&app, &anna, id).await;
+            let manual: Vec<&Value> = body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| &i["manual"])
+                .collect();
+            assert_eq!(manual, [false, false, true]);
+            assert_eq!(*seen.get_or_insert_with(|| body.clone()), body);
+        }
+
+        // An unknown share stays unknown when more is added; removing keeps the amount.
+        let more = json!([line(butter, Some(50.0), Some("g"), Some(a))]);
+        let (_, body) = add(&app, &anna, id, more).await;
+        assert_eq!(
+            shares(&body["items"][0]),
+            vec![(a, Value::Null, Value::Null), (b, Value::Null, Value::Null)]
+        );
+        let (status, body) = remove_recipe(&app, &anna, id, a).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            items(&body),
+            vec![
+                ("Butter".into(), json!(550), json!("g"), 1),
+                ("Kerzen".into(), Value::Null, Value::Null, 0),
+            ]
+        );
+
+        // A deleted recipe leaves its items without sources; the next start does not make them manual.
+        call(&app, &anna, "DELETE", &format!("/recipes/{b}"), None).await;
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        let body = get(&app, &anna, id).await;
+        assert_eq!(body["items"][0]["sources"], json!([]));
+        assert_eq!(body["items"][0]["manual"], false);
     }
 
     #[tokio::test]
