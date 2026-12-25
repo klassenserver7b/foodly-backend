@@ -24,7 +24,8 @@ impl UserRating {
 }
 
 /// A user's effective role on a recipe: the highest over ownership, direct
-/// shares and group shares (view `recipe_access`, Foodly-FE #598).
+/// shares, group shares and shared categories (view `recipe_access`,
+/// Foodly-FE #598, #870).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RecipeRole {
@@ -221,6 +222,10 @@ pub struct Recipe {
     /// The requesting user's effective role.
     #[serde(default)]
     pub my_role: Option<RecipeRole>,
+    /// The highest role (`editor` or `viewer`) shared categories pass on for
+    /// this recipe, to anyone; `null` = not shared through a category.
+    #[serde(default)]
+    pub category_share: Option<RecipeRole>,
 }
 
 /// One entry of `GET /recipes/sync-state`: what a client compares to decide
@@ -265,6 +270,8 @@ pub struct RecipePreview {
     pub sync_version: i64,
     pub my_access_since: Option<String>,
     pub my_role: Option<RecipeRole>,
+    /// See [`Recipe::category_share`].
+    pub category_share: Option<RecipeRole>,
 }
 
 impl From<Recipe> for RecipePreview {
@@ -292,6 +299,7 @@ impl From<Recipe> for RecipePreview {
             sync_version: recipe.sync_version,
             my_access_since: recipe.my_access_since,
             my_role: recipe.my_role,
+            category_share: recipe.category_share,
         }
     }
 }
@@ -381,7 +389,8 @@ pub struct RecipeFilters {
     pub max_work_time: Option<i32>,
     pub access_rights: Option<Vec<RecipeAccessRights>>,
     pub share_states: Option<Vec<RecipeShareState>>,
-    /// Recipes shared with this group (`recipe_groups`), in either role.
+    /// Recipes shared with this group, directly or through a category, in
+    /// either role.
     pub group: Option<i64>,
 }
 

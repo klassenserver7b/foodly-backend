@@ -519,7 +519,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
   }
 }
 ```
-*(All fields are optional. Filters use strict AND logic where arrays are provided. The ID/string filter arrays (`categories`, `tags`, `ingredients`) accept at most **100** entries; the enum filter arrays (`accessRights`, `shareStates`) accept at most **10** entries (duplicates are deduped and there are only three variants each). `accessRights` matches the user's **effective role** (`myRole`): a direct viewer who is editor through a group counts as `editor` only. `shareStates` counts direct and group shares: `shared` = has viewers or viewer groups, `collaborative` = has editors or editor groups, `private` = own recipe with neither. Requests exceeding a cap are rejected with `422 Unprocessable` (`"categories accepts at most 100 entries"`, `"accessRights accepts at most 10 entries"`, etc.). `group` (a group id) keeps only recipes **shared with that group** (as editor or viewer group, see [`PUT /recipes/:id/groups`](#put-apiv1recipesidgroups)); recipes shared with every person of the group one by one do not count, and a group of just its owner does not list all of the owner's recipes. *(This replaces decision F1 a, "shared with every person of the group", Foodly-FE #598.)* It combines with all other filters and sorts, and `total` counts with it. A group the requesting user cannot see (neither owner nor member, or unknown) is rejected with `404 Not Found`. Sort fields are case-sensitive; the snake_case spellings `work_time`, `total_time`, `created_at` and `updated_at` are accepted as aliases of `workTime`, `totalTime`, `createdAt` and `updatedAt`. Every sort ends with `id ASC` as tie-breaker, so paging never repeats or skips a recipe. `rating` sorts by the average of all ratings (quarter steps count); recipes without a rating come last in **both** directions.)*
+*(All fields are optional. Filters use strict AND logic where arrays are provided. The ID/string filter arrays (`categories`, `tags`, `ingredients`) accept at most **100** entries; the enum filter arrays (`accessRights`, `shareStates`) accept at most **10** entries (duplicates are deduped and there are only three variants each). `accessRights` matches the user's **effective role** (`myRole`): a direct viewer who is editor through a group counts as `editor` only. `shareStates` counts direct, group and category shares, the latter with the role they pass on: `shared` = has viewers or viewer groups, `collaborative` = has editors or editor groups, `private` = own recipe with neither. `categories` takes the user's own categories and those shared with them; any other id matches nothing. Requests exceeding a cap are rejected with `422 Unprocessable` (`"categories accepts at most 100 entries"`, `"accessRights accepts at most 10 entries"`, etc.). `group` (a group id) keeps only recipes **shared with that group** (as editor or viewer group, see [`PUT /recipes/:id/groups`](#put-apiv1recipesidgroups), or through a category shared with it); recipes shared with every person of the group one by one do not count, and a group of just its owner does not list all of the owner's recipes. *(This replaces decision F1 a, "shared with every person of the group", Foodly-FE #598.)* It combines with all other filters and sorts, and `total` counts with it. A group the requesting user cannot see (neither owner nor member, or unknown) is rejected with `404 Not Found`. Sort fields are case-sensitive; the snake_case spellings `work_time`, `total_time`, `created_at` and `updated_at` are accepted as aliases of `workTime`, `totalTime`, `createdAt` and `updatedAt`. Every sort ends with `id ASC` as tie-breaker, so paging never repeats or skips a recipe. `rating` sorts by the average of all ratings (quarter steps count); recipes without a rating come last in **both** directions.)*
 
 **Response `200 OK`:**
 ```json
@@ -555,13 +555,15 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
 }
 ```
 
-> **Scope:** The backend **only returns recipes where the user is `owner`, `editor`, or `viewer`**, directly or through a group the recipe is shared with. The frontend does not need to filter by access itself. The `cursor` in the response represents the next page number as a string, or `null` if there are no more pages. `total` is the number of matches across all pages with the same filters (independent of `page`/`limit`; `limit=1` is a cheap way to count). `GET /recipes` returns it too.
+> **Scope:** The backend **only returns recipes where the user is `owner`, `editor`, or `viewer`**, directly, through a group the recipe is shared with or through a [shared category](#shared-categories). The frontend does not need to filter by access itself. The `cursor` in the response represents the next page number as a string, or `null` if there are no more pages. `total` is the number of matches across all pages with the same filters (independent of `page`/`limit`; `limit=1` is a cheap way to count). `GET /recipes` returns it too.
 
-> **`myRole`:** the *requesting* user's effective role, `"owner"`, `"editor"` or `"viewer"`: the highest over ownership, the direct lists and every group the recipe is shared with that the user currently belongs to (as owner or member of the group). The frontend uses it instead of deriving the role itself.
+> **`myRole`:** the *requesting* user's effective role, `"owner"`, `"editor"` or `"viewer"`: the highest over ownership, the direct lists, every group the recipe is shared with that the user currently belongs to (as owner or member of the group), and every [shared category](#shared-categories). The frontend uses it instead of deriving the role itself.
 
-> **`myAccessSince`:** when the *requesting* user gained access to the recipe, the **earliest** over all their access paths: for the `owner` it equals `createdAt`; for a direct editor/viewer it is the share's `added_at`; through a group it is the later of the group share's `added_at` and the user joining the group (the group owner counts from the share). Use it for "recently shared with you" ordering; `sort.field = "accessSince"` orders by the same value.
+> **`myAccessSince`:** when the *requesting* user gained access to the recipe, the **earliest** over all their access paths: for the `owner` it equals `createdAt`; for a direct editor/viewer it is the share's `added_at`; through a group it is the later of the group share's `added_at` and the user joining the group (the group owner counts from the share); through a category it is the latest of the share, joining the group and the recipe being added. Use it for "recently shared with you" ordering; `sort.field = "accessSince"` orders by the same value.
 
-> **`syncVersion`** (preview and detail, Foodly-FE #624): a counter that grows with **every** change visible in `GET /recipes/:id` for any user: content (`PUT`, incl. tags, sections, ingredients, steps, nutrition, source, images and main image), ratings of any user (set and delete), editors and viewers (set, leave via `members/me`), group shares, ownership transfer, and the shared rows the detail shows by reference (catalog name of a linked ingredient, image name). It can grow by more than one per request; compare for equality only. It does **not** change for per-user data outside the detail (personal notes, comments, categories, public links) nor for `myRole`/`myAccessSince` (see `GET /recipes/sync-state`). `updatedAt` stays the content timestamp: ratings and shares do not move it, so the conflict check (`baseUpdatedAt`) is unaffected. Existing recipes start at 1.
+> **`categoryShare`** (preview and detail, Foodly-FE #870): the highest role, `"editor"` or `"viewer"`, that [shared categories](#shared-categories) pass on for this recipe, to anyone; `null` when none passes it on. The same for every user, and it never names the category.
+
+> **`syncVersion`** (preview and detail, Foodly-FE #624): a counter that grows with **every** change visible in `GET /recipes/:id` for any user: content (`PUT`, incl. tags, sections, ingredients, steps, nutrition, source, images and main image), ratings of any user (set and delete), editors and viewers (set, leave via `members/me`), group shares, everything that can change `categoryShare` (it may also grow when the value stays the same), ownership transfer, and the shared rows the detail shows by reference (catalog name of a linked ingredient, image name). It can grow by more than one per request; compare for equality only. It does **not** change for per-user data outside the detail (personal notes, comments, categories that are not shared, the order within a category, public links) nor for `myRole`/`myAccessSince` (see `GET /recipes/sync-state`). `updatedAt` stays the content timestamp: ratings and shares do not move it, so the conflict check (`baseUpdatedAt`) is unaffected. Existing recipes start at 1.
 
 **Errors:**
 - `400 Bad Request` — malformed query string (`page` / `limit` not integers), or a request body that is not valid JSON syntax. Both are rejected by the axum extractors before the handler runs.
@@ -662,7 +664,7 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
 
 ### `GET /api/v1/recipes/sync-state`
 
-Compact state of **every** recipe the user can read (owner, direct share, group share; the same access rule as
+Compact state of **every** recipe the user can read (owner, direct, group or category share; the same access rule as
 everywhere else), ordered by `id`, **not paginated**. For the frontend's delta sync (Foodly-FE #624): it reloads
 `GET /recipes/:id` only for entries where any of the three values differs from its cache, and drops cached
 recipes that are missing here (deleted, or access revoked).
@@ -673,7 +675,7 @@ recipes that are missing here (deleted, or access revoked).
 ```
 
 > `myRole` and `myAccessSince` are per user and can change without a new `syncVersion`, e.g. when the user joins
-> or leaves a group the recipe is shared with. Same semantics as in the previews. No further fields.
+> or leaves a group the recipe is shared with, or a category is shared with them. Same semantics as in the previews. No further fields.
 
 **Errors:** `401 Unauthorized`.
 
@@ -1368,6 +1370,19 @@ not belong to this recipe.
 
 Categories are **per-user** — each user has their own set. The authenticated user can only access their own categories.
 
+### Shared categories
+
+The access model knows categories shared with people and groups, as `editor` or `viewer` (Foodly-FE #870). There is no
+endpoint to share one yet (Foodly-FE #871). For the recipes in a shared category:
+
+- Everyone in the category (its owner, the people, everyone in the groups) sees the recipe in the **weaker** of two
+  roles: their own role in the category, and the role the person who **added** the recipe has on it as owner, through a
+  direct or a group share. Owners count as editors, so nobody becomes the owner of a recipe through a category.
+- Access through a category is not passed on through another one.
+- A recipe stops counting when the person who added it leaves the category, is removed or loses their access to the
+  recipe. When they become a viewer of the category, it stays.
+- Roles over all paths combine as everywhere: the highest wins (`myRole`), the earliest access counts (`myAccessSince`).
+
 ### `GET /api/v1/categories`
 
 List all categories of the authenticated user, ordered by `order`.
@@ -1454,7 +1469,8 @@ Delete a category. Recipes in it are **not** deleted; they become uncategorized.
 
 ### `PUT /api/v1/categories/:id/recipes`
 
-Set the ordered list of recipe IDs in this category (replaces the current list).
+Set the ordered list of recipe IDs in this category (replaces the current list). A recipe that stays in the list keeps
+who added it and when.
 
 **Bound:** at most **500** recipe IDs per request (`422 Unprocessable` beyond that).
 

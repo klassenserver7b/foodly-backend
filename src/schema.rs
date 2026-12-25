@@ -208,6 +208,8 @@ diesel::table! {
         category_id -> BigInt,
         recipe_id -> BigInt,
         position -> Integer,
+        added_by -> BigInt,
+        added_at -> Timestamptz,
     }
 }
 
@@ -355,7 +357,40 @@ diesel::table! {
     }
 }
 
-// View from migration 019, not emitted by `diesel print-schema`: the
+// Views from migration 036, not emitted by `diesel print-schema`: every share
+// of a recipe through a category, and the role of a user on a category.
+diesel::table! {
+    recipe_category_shares (recipe_id, category_id) {
+        recipe_id -> BigInt,
+        category_id -> BigInt,
+        group_id -> Nullable<BigInt>,
+        role -> Text,
+    }
+}
+
+diesel::table! {
+    category_access (category_id, user_id) {
+        category_id -> BigInt,
+        user_id -> BigInt,
+        role -> Text,
+    }
+}
+
+// The rows of `user_category_recipes` that count; `rank` is the role the
+// category passes on (2 editor, 1 viewer, `NULL` nothing).
+diesel::table! {
+    category_active_recipes (category_id, recipe_id) {
+        category_id -> BigInt,
+        recipe_id -> BigInt,
+        position -> Integer,
+        owner_id -> BigInt,
+        added_by -> BigInt,
+        added_at -> Timestamptz,
+        rank -> Nullable<Integer>,
+    }
+}
+
+// View from migration 036, not emitted by `diesel print-schema`: the
 // effective role (`owner`, `editor`, `viewer`) of a user on a recipe.
 diesel::table! {
     recipe_access (recipe_id, user_id) {
@@ -425,6 +460,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     group_members,
     recipe_groups,
     recipe_access,
+    recipe_category_shares,
+    category_access,
+    category_active_recipes,
     recipe_public_links,
     share_invites,
     share_invite_uses,

@@ -267,24 +267,20 @@ async fn update_category_recipes(
     let u_id = user_id;
     let mut conn = state.pool.get().await?;
 
-    // Verify category belongs to user
-    let category_exists = user_categories::table
-        .filter(user_categories::id.eq(id))
-        .filter(user_categories::user_id.eq(u_id))
-        .select(user_categories::id)
-        .first::<i64>(&mut conn)
-        .await
-        .optional()?
-        .is_some();
-
-    if !category_exists {
-        return Err(AppError::NotFound("Category not found".into()));
-    }
-
-    // Replace the mapping atomically: a failure between DELETE and INSERT
-    // must not leave the category emptied.
     let category = conn
         .transaction::<_, AppError, _>(async |conn| {
+            // The row lock lets concurrent changes of the list apply one after
+            // the other.
+            user_categories::table
+                .filter(user_categories::id.eq(id))
+                .filter(user_categories::user_id.eq(u_id))
+                .select(user_categories::id)
+                .for_no_key_update()
+                .first::<i64>(conn)
+                .await
+                .optional()?
+                .ok_or_else(|| AppError::NotFound("Category not found".into()))?;
+
             // Verify user has access to all recipes (any role in `recipe_access`).
             // Must run inside this transaction so a share revoked concurrently
             // cannot slip a mapping row in between the check and the INSERT.
@@ -310,28 +306,43 @@ async fn update_category_recipes(
                 }
             }
 
+            // Adding and removing each bump the `sync_version` of their recipes
+            // in a shared category (036). Locking all of them in id order
+            // first keeps two such requests from deadlocking.
+            diesel::sql_query(
+                "SELECT r.id FROM recipes r \
+                 WHERE (EXISTS (SELECT 1 FROM user_category_members WHERE category_id = $1) \
+                        OR EXISTS (SELECT 1 FROM user_category_groups WHERE category_id = $1)) \
+                   AND (r.id = ANY($2) \
+                        OR r.id IN (SELECT recipe_id FROM user_category_recipes WHERE category_id = $1)) \
+                 ORDER BY r.id FOR NO KEY UPDATE OF r",
+            )
+            .bind::<diesel::sql_types::BigInt, _>(id)
+            .bind::<diesel::sql_types::Array<diesel::sql_types::BigInt>, _>(&payload.recipe_ids)
+            .execute(conn)
+            .await?;
+
+            // Only the differences: a recipe that stays keeps who added it
+            // and when, which its access through the category depends on.
             diesel::delete(user_category_recipes::table)
                 .filter(user_category_recipes::category_id.eq(id))
+                .filter(diesel::dsl::not(
+                    user_category_recipes::recipe_id.eq_any(&payload.recipe_ids),
+                ))
                 .execute(conn)
                 .await?;
-
-            let values: Vec<_> = payload
-                .recipe_ids
-                .iter()
-                .enumerate()
-                .map(|(i, r_id)| {
-                    (
-                        user_category_recipes::category_id.eq(id),
-                        user_category_recipes::recipe_id.eq(*r_id),
-                        user_category_recipes::position.eq(i as i32),
-                    )
-                })
-                .collect();
-
-            diesel::insert_into(user_category_recipes::table)
-                .values(&values)
-                .execute(conn)
-                .await?;
+            diesel::sql_query(
+                "INSERT INTO user_category_recipes (category_id, recipe_id, position, added_by) \
+                 SELECT $1, v.id, v.ord - 1, $3 \
+                 FROM unnest($2::bigint[]) WITH ORDINALITY AS v(id, ord) \
+                 ON CONFLICT (category_id, recipe_id) DO UPDATE SET position = EXCLUDED.position \
+                 WHERE user_category_recipes.position <> EXCLUDED.position",
+            )
+            .bind::<diesel::sql_types::BigInt, _>(id)
+            .bind::<diesel::sql_types::Array<diesel::sql_types::BigInt>, _>(&payload.recipe_ids)
+            .bind::<diesel::sql_types::BigInt, _>(u_id)
+            .execute(conn)
+            .await?;
 
             fetch_category(conn, id).await
         })

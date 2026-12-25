@@ -49,6 +49,7 @@
 | `editorGroups`   | `GroupId[]`       | Groups whose current people can edit (Foodly-FE #598).                          |
 | `viewerGroups`   | `GroupId[]`       | Groups whose current people can view.                                           |
 | `myRole`         | `'owner' \| 'editor' \| 'viewer'` | The requesting user's effective role (highest over all access paths). |
+| `categoryShare`  | `'editor' \| 'viewer' \| null` | Highest role shared categories pass on for the recipe, to anyone (Foodly-FE #870). |
 | `name`           | `string`          | Recipe title. May contain `{tagId}` tokens for inline tag rendering.            |
 | `tags`           | `TagId[]`         | Array of tag IDs (= tag names).                                                 |
 | `source`         | `string \| null`  | URL or freetext source attribution.                                             |
@@ -378,7 +379,7 @@ What `POST /invites/:token/accept` returns: `kind`, `id` (of the recipe), `role`
 
 One entry of `GET /recipes/sync-state` (Foodly-FE #624): `{ id, syncVersion, myRole, myAccessSince }` for every
 recipe the user can read. A cached recipe is stale when any of the three differs; `myRole`/`myAccessSince` are per
-user and can change without a new `syncVersion` (group membership).
+user and can change without a new `syncVersion` (group membership, shared categories).
 
 ### PublicRecipe (Response-only)
 
@@ -407,8 +408,8 @@ no reference to the original.
 | Delete any comment     | ✅     | ❌      | ❌      | ❌     |
 | Delete own comment     | ✅     | ✅      | ✅      | ❌     |
 
-The columns are the user's **effective** role (`myRole`): the highest over ownership, `editors`/`viewers` and the
-groups the recipe is shared with. All access checks, lists and searches use one source for it, the database view
+The columns are the user's **effective** role (`myRole`): the highest over ownership, `editors`/`viewers`, the
+groups the recipe is shared with and shared categories (at most the role of the person who added the recipe there). All access checks, lists and searches use one source for it, the database view
 `recipe_access`.
 
 `editors` and `viewers` exclude each other: putting a user into one list removes them from the other. A user who

@@ -529,12 +529,15 @@ async fn set_group_owner(
                 .set(groups::owner_id.eq(target))
                 .execute(conn)
                 .await?;
-            // The old owner's access through the group's recipe shares
-            // counted from each share (`recipe_access`); as a member it counts
+            // The old owner's access through the group's recipe and category
+            // shares counted from each share (`recipe_access`); as a member it counts
             // from the later of share and joining. Joining no later than the
             // earliest share keeps their `myAccessSince` as it was.
             diesel::sql_query(
-                "INSERT INTO group_members (group_id, user_id, added_at)                  SELECT $1, $2, LEAST($3, (SELECT min(added_at) FROM recipe_groups                                            WHERE group_id = $1))",
+                "INSERT INTO group_members (group_id, user_id, added_at) \
+                 SELECT $1, $2, LEAST($3, \
+                     (SELECT min(added_at) FROM recipe_groups WHERE group_id = $1), \
+                     (SELECT min(added_at) FROM user_category_groups WHERE group_id = $1))",
             )
             .bind::<BigInt, _>(g_id)
             .bind::<BigInt, _>(owner)

@@ -15,8 +15,8 @@ use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use std::collections::{HashMap, HashSet};
 
 use crate::schema::{
-    image_uploaders, images, ingredients, recipe_access, recipe_images, recipe_ingredients,
-    recipe_tags, recipes, sections, steps,
+    image_uploaders, images, ingredients, recipe_access, recipe_category_shares, recipe_images,
+    recipe_ingredients, recipe_tags, recipes, sections, steps,
 };
 
 /// Rejects payloads over the field limits in [`crate::services::validation`]:
@@ -728,7 +728,7 @@ pub(super) async fn fetch_images(
 }
 
 /// The recipe's owner and the user's effective role on it (view
-/// `recipe_access`: owner, direct and group shares, highest role wins), `None`
+/// `recipe_access`: owner, direct, group and category shares, highest role wins), `None`
 /// without access. 404 when the recipe does not exist. Every access check
 /// goes through here, so no route derives roles on its own.
 pub(super) async fn effective_role(
@@ -749,6 +749,34 @@ pub(super) async fn effective_role(
         .optional()?
         .ok_or_else(|| AppError::NotFound("Recipe not found".into()))?;
     Ok((owner_id, role.as_deref().and_then(RecipeRole::from_db)))
+}
+
+/// The highest role shared categories pass on, for each of `r_ids` that is in
+/// one (Foodly-FE #870).
+pub(super) async fn category_shares(
+    r_ids: &[i64],
+    conn: &mut AsyncPgConnection,
+) -> Result<HashMap<i64, RecipeRole>, AppError> {
+    let mut shares = HashMap::new();
+    if r_ids.is_empty() {
+        return Ok(shares);
+    }
+    let rows: Vec<(i64, String)> = recipe_category_shares::table
+        .filter(recipe_category_shares::recipe_id.eq_any(r_ids))
+        .select((
+            recipe_category_shares::recipe_id,
+            recipe_category_shares::role,
+        ))
+        .distinct()
+        .load(conn)
+        .await?;
+    for (r_id, role) in rows {
+        if let Some(role) = RecipeRole::from_db(&role) {
+            let share = shares.entry(r_id).or_insert(role);
+            *share = role.max(*share);
+        }
+    }
+    Ok(shares)
 }
 
 /// Read access as for `GET /recipes/{id}`: 404 when the recipe does not exist,

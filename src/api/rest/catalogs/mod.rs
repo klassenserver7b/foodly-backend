@@ -108,11 +108,12 @@ async fn list_tags(
     let mut conn = state.pool.get().await?;
 
     // Counts over all recipes; `visible_count` only decides what the plain list shows.
+    // `IN` evaluates `recipe_access` once for the user, `EXISTS` would once per recipe.
     let counts = "SELECT t.id, t.name, t.icon, t.svg, \
                 count(r.id) AS recipe_count, \
                 count(r.id) FILTER (WHERE r.owner_id = $1) AS own_count, \
-                count(r.id) FILTER (WHERE EXISTS ( \
-                    SELECT 1 FROM recipe_access a WHERE a.recipe_id = r.id AND a.user_id = $1) \
+                count(r.id) FILTER (WHERE r.id IN ( \
+                    SELECT a.recipe_id FROM recipe_access a WHERE a.user_id = $1) \
                 ) AS visible_count \
          FROM tags t \
          LEFT JOIN recipe_tags rt ON rt.tag_id = t.id \

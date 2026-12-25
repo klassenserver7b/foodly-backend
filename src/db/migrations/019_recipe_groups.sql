@@ -16,14 +16,14 @@ CREATE INDEX IF NOT EXISTS idx_recipe_groups_group ON recipe_groups(group_id);
 -- (`myAccessSince`). Rows from before this migration get its run time.
 ALTER TABLE group_members ADD COLUMN IF NOT EXISTS added_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
--- The one place that derives a user's effective role on a recipe: owner,
--- direct editor/viewer and every group share, highest role wins
+-- A user's role on a recipe through ownership, direct shares and group shares, highest role wins
 -- (owner > editor > viewer). `since` is the earliest access over all paths.
--- Every access check, list and search reads this view.
--- Migrations re-run on every start: a later change to this view's columns must
--- DROP VIEW IF EXISTS and CREATE it in the new migration and change this one to
--- `DROP VIEW IF EXISTS recipe_access;`, or re-running 019 fails on start.
-CREATE OR REPLACE VIEW recipe_access AS
+-- Access checks read `recipe_access`, which adds shared categories (036, Foodly-FE #870). Until then this migration
+-- created `recipe_access` itself. It must not do so any more: migrations re-run on every start, one transaction each,
+-- and access through categories would be missing until 036 has run.
+-- A later change to this view's columns needs DROP VIEW ... CASCADE in the new migration and `DROP VIEW IF EXISTS`
+-- plus the views on top of it here, or re-running 019 fails on start.
+CREATE OR REPLACE VIEW recipe_base_access AS
 SELECT p.recipe_id,
        p.user_id,
        (ARRAY['viewer', 'editor', 'owner'])[max(p.rank)] AS role,
