@@ -6,6 +6,7 @@ pub mod auth;
 pub mod catalogs;
 pub mod categories;
 pub mod category_links;
+pub mod category_recipes;
 pub mod category_sharing;
 pub mod etag;
 pub mod groups;

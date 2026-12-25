@@ -13611,6 +13611,462 @@ mod shared_categories {
         seen_category(app, token, category).await.unwrap()["recipes"].clone()
     }
 
+    // ─── Single recipes (Foodly-FE #884) ────────────────────────────────
+
+    async fn put_recipe(app: &axum::Router, token: &str, c: i64, r: i64) -> (StatusCode, Value) {
+        call(
+            app,
+            token,
+            "PUT",
+            &format!("/categories/{c}/recipes/{r}"),
+            None,
+        )
+        .await
+    }
+
+    async fn delete_recipe(app: &axum::Router, token: &str, c: i64, r: i64) -> StatusCode {
+        let path = format!("/categories/{c}/recipes/{r}");
+        call(app, token, "DELETE", &path, None).await.0
+    }
+
+    /// `(recipe, added_by)` in order, also rows that do not count.
+    async fn rows(state: &AppState, category: i64) -> Vec<(i64, i64)> {
+        use diesel::prelude::*;
+        use diesel_async::RunQueryDsl;
+        use foodly_backend::schema::user_category_recipes::dsl;
+        let mut conn = state.pool.get().await.unwrap();
+        dsl::user_category_recipes
+            .filter(dsl::category_id.eq(category))
+            .order(dsl::position.asc())
+            .select((dsl::recipe_id, dsl::added_by))
+            .load(&mut conn)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn owner_and_editors_add_single_recipes() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, carl_id) = user(&app, "Carl").await;
+        let (dora, _) = user(&app, "Dora").await;
+        let soup = recipe(&app, &anna, "Suppe").await;
+        let cake = recipe(&app, &ben, "Kuchen").await;
+        let tea = recipe(&app, &carl, "Tee").await;
+        let c = category(&app, &anna, &[soup]).await;
+        member(&state, c, ben_id, Some("editor")).await;
+        member(&state, c, carl_id, Some("viewer")).await;
+
+        let (status, body) = put_recipe(&app, &ben, c, cake).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["recipes"], json!([soup, cake]));
+        assert_eq!(body["myRecipes"], json!([cake]));
+        assert_eq!(role(&app, &anna, cake).await.as_deref(), Some("editor"));
+        let expected = [(carl, StatusCode::FORBIDDEN), (dora, StatusCode::NOT_FOUND)];
+        for (token, status) in &expected {
+            assert_eq!(put_recipe(&app, token, c, tea).await.0, *status);
+            assert_eq!(delete_recipe(&app, token, c, cake).await, *status);
+        }
+
+        // Already there: nothing changes, not even who added it.
+        let before = (rows(&state, c).await, version(&app, &ben, cake).await);
+        for token in [&anna, &ben] {
+            for r in [soup, cake] {
+                let (status, body) = put_recipe(&app, token, c, r).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+            }
+        }
+        let after = (rows(&state, c).await, version(&app, &ben, cake).await);
+        assert_eq!(after, before);
+        assert_eq!(after.0, [(soup, anna_id), (cake, ben_id)]);
+    }
+
+    /// Into someone else's category only with a base role, into the own one
+    /// everything visible.
+    #[tokio::test]
+    async fn editors_add_only_what_they_may_pass_on() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (cook, _) = user(&app, "Cook").await;
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let via_category = recipe(&app, &cook, "Nur Kategorie").await;
+        let viewed = recipe(&app, &cook, "Direkt").await;
+        let grouped = recipe(&app, &cook, "Gruppe").await;
+        let hidden = recipe(&app, &cook, "Fremd").await;
+        let cooks = category(&app, &cook, &[via_category]).await;
+        member(&state, cooks, ben_id, Some("editor")).await;
+        let body = json!({ "userIds": [ben_id] });
+        let path = format!("/recipes/{viewed}/viewers");
+        ok(&app, &cook, "PUT", &path, Some(body)).await;
+        let wg = group(&app, &cook, &[ben_id]).await;
+        let path = format!("/recipes/{grouped}/groups");
+        let body = json!({ "editors": [], "viewers": [wg] });
+        ok(&app, &cook, "PUT", &path, Some(body)).await;
+
+        let c = category(&app, &anna, &[]).await;
+        member(&state, c, ben_id, Some("editor")).await;
+        for r in [viewed, grouped] {
+            assert_eq!(put_recipe(&app, &ben, c, r).await.0, StatusCode::OK);
+        }
+        for r in [via_category, hidden, 999_999] {
+            let (status, body) = put_recipe(&app, &ben, c, r).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(body["error"]["code"], "RECIPE_NOT_SHAREABLE");
+        }
+        let own = category(&app, &ben, &[]).await;
+        let (status, body) = put_recipe(&app, &ben, own, via_category).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["privateRecipes"], json!([via_category]));
+        for r in [hidden, 999_999] {
+            let (status, body) = put_recipe(&app, &ben, own, r).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_ne!(body["error"]["code"], "RECIPE_NOT_SHAREABLE");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_row_that_stopped_counting_is_taken_over() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (cook, _) = user(&app, "Cook").await;
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, carl_id) = user(&app, "Carl").await;
+        let soup = recipe(&app, &cook, "Suppe").await;
+        let pie = recipe(&app, &cook, "Pastete").await;
+        let editors = format!("/recipes/{soup}/editors");
+        let body = json!({ "userIds": [anna_id, ben_id, carl_id] });
+        ok(&app, &cook, "PUT", &editors, Some(body)).await;
+        let last = recipe(&app, &anna, "Nachtisch").await;
+        let c = category(&app, &anna, &[]).await;
+        for id in [ben_id, carl_id] {
+            member(&state, c, id, Some("editor")).await;
+        }
+        assert_eq!(put_recipe(&app, &ben, c, soup).await.0, StatusCode::OK);
+        assert_eq!(put_recipe(&app, &anna, c, last).await.0, StatusCode::OK);
+
+        // Ben lost his access to the recipe: Carl adds it again, at the end.
+        let body = json!({ "userIds": [anna_id, carl_id] });
+        ok(&app, &cook, "PUT", &editors, Some(body)).await;
+        let category = seen_category(&app, &carl, c).await.unwrap();
+        assert_eq!(category["recipes"], json!([last]));
+        exec_sql(
+            &state,
+            "UPDATE user_category_recipes SET added_at = '2026-01-01Z';
+             UPDATE user_category_members SET added_at = '2026-01-01Z'",
+        )
+        .await;
+        let before = version(&app, &cook, soup).await.0;
+        let (_, body) = put_recipe(&app, &carl, c, soup).await;
+        assert_eq!(body["recipes"], json!([last, soup]));
+        assert!(version(&app, &cook, soup).await.0 > before);
+        // Access through the category starts now, not when Ben added it.
+        member(&state, c, ben_id, Some("viewer")).await;
+        let (_, since) = access(&app, &ben, soup).await.unwrap();
+        assert!(!since.starts_with("2026-01-01"), "{since}");
+        assert_eq!(rows(&state, c).await, [(last, anna_id), (soup, carl_id)]);
+
+        // Carl left: the owner's list with it makes it hers. What she cannot
+        // read stays as it is and is no error.
+        let body = json!({ "userIds": [carl_id] });
+        let path = format!("/recipes/{pie}/viewers");
+        ok(&app, &cook, "PUT", &path, Some(body)).await;
+        assert_eq!(put_recipe(&app, &carl, c, pie).await.0, StatusCode::OK);
+        member(&state, c, carl_id, None).await;
+        set_recipes(&app, &anna, c, &[pie, soup, last]).await;
+        let expected = [(pie, carl_id), (soup, anna_id), (last, anna_id)];
+        assert_eq!(rows(&state, c).await, expected);
+        let category = seen_category(&app, &anna, c).await.unwrap();
+        assert_eq!(category["recipes"], json!([soup, last]));
+        assert_eq!(role(&app, &anna, pie).await, None);
+    }
+
+    #[tokio::test]
+    async fn editors_remove_only_their_own() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (cook, _) = user(&app, "Cook").await;
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, carl_id) = user(&app, "Carl").await;
+        let soup = recipe(&app, &anna, "Suppe").await;
+        let cake = recipe(&app, &ben, "Kuchen").await;
+        let bread = recipe(&app, &ben, "Brot").await;
+        let tea = recipe(&app, &carl, "Tee").await;
+        // Anna has it only through a category, so nobody else sees it in hers.
+        let private = recipe(&app, &cook, "Privat").await;
+        let cooks = category(&app, &cook, &[private]).await;
+        member(&state, cooks, anna_id, Some("viewer")).await;
+        let c = category(&app, &anna, &[soup, private]).await;
+        for id in [ben_id, carl_id] {
+            member(&state, c, id, Some("editor")).await;
+        }
+        for (token, r) in [(&ben, cake), (&ben, bread), (&carl, tea)] {
+            assert_eq!(put_recipe(&app, token, c, r).await.0, StatusCode::OK);
+        }
+
+        for r in [soup, tea] {
+            assert_eq!(delete_recipe(&app, &ben, c, r).await, StatusCode::FORBIDDEN);
+        }
+        // Not there, or not visible there, look the same.
+        for r in [private, 999_999] {
+            assert_eq!(
+                delete_recipe(&app, &ben, c, r).await,
+                StatusCode::NO_CONTENT
+            );
+        }
+        assert_eq!(rows(&state, c).await.len(), 5);
+        for _ in 0..2 {
+            let status = delete_recipe(&app, &ben, c, cake).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
+        assert_eq!(role(&app, &anna, cake).await, None);
+
+        // As a viewer not even his own.
+        member(&state, c, ben_id, Some("viewer")).await;
+        assert_eq!(
+            delete_recipe(&app, &ben, c, bread).await,
+            StatusCode::FORBIDDEN
+        );
+        for r in [bread, tea, private, soup, 999_999] {
+            assert_eq!(
+                delete_recipe(&app, &anna, c, r).await,
+                StatusCode::NO_CONTENT
+            );
+        }
+        assert_eq!(rows(&state, c).await, []);
+        assert_eq!(role(&app, &ben, bread).await.as_deref(), Some("owner"));
+    }
+
+    /// An older app sends the list it knows.
+    #[tokio::test]
+    async fn the_whole_list_never_removes_what_others_added() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let mut own = Vec::new();
+        for name in ["Eins", "Zwei", "Drei"] {
+            own.push(recipe(&app, &anna, name).await);
+        }
+        let cake = recipe(&app, &ben, "Kuchen").await;
+        let bread = recipe(&app, &ben, "Brot").await;
+        let c = category(&app, &anna, &own[..2]).await;
+        member(&state, c, ben_id, Some("editor")).await;
+        for r in [cake, bread] {
+            assert_eq!(put_recipe(&app, &ben, c, r).await.0, StatusCode::OK);
+        }
+        let path = format!("/categories/{c}/recipes");
+        let list = json!({ "recipeIds": [own[1]] });
+        let (status, _) = call(&app, &ben, "PUT", &path, Some(list)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // One of her own out, one in, the editor's two unknown to the app.
+        let versions = (
+            version(&app, &anna, own[1]).await.0,
+            version(&app, &ben, cake).await.0,
+        );
+        set_recipes(&app, &anna, c, &[own[2], own[1]]).await;
+        let expected = [
+            (own[2], anna_id),
+            (own[1], anna_id),
+            (cake, ben_id),
+            (bread, ben_id),
+        ];
+        assert_eq!(rows(&state, c).await, expected);
+        // Sorting among her own and his, nothing else changes.
+        set_recipes(&app, &anna, c, &[bread, own[1], cake, own[2]]).await;
+        let expected = [
+            (bread, ben_id),
+            (own[1], anna_id),
+            (cake, ben_id),
+            (own[2], anna_id),
+        ];
+        assert_eq!(rows(&state, c).await, expected);
+        let after = (
+            version(&app, &anna, own[1]).await.0,
+            version(&app, &ben, cake).await.0,
+        );
+        assert_eq!(after, versions);
+
+        // A new one without access is refused as a whole.
+        let hidden = recipe(&app, &ben, "Geheim").await;
+        for list in [vec![own[1], hidden], vec![own[1], own[1]]] {
+            let list = json!({ "recipeIds": list });
+            let (status, _) = call(&app, &anna, "PUT", &path, Some(list)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        assert_eq!(rows(&state, c).await, expected);
+    }
+
+    /// A recipe the owner added and can no longer read stays sortable.
+    #[tokio::test]
+    async fn the_list_may_keep_recipes_without_access() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (cook, _) = user(&app, "Cook").await;
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let soup = recipe(&app, &cook, "Suppe").await;
+        let own = recipe(&app, &anna, "Eigenes").await;
+        let viewers = format!("/recipes/{soup}/viewers");
+        let body = json!({ "userIds": [anna_id] });
+        ok(&app, &cook, "PUT", &viewers, Some(body)).await;
+        let c = category(&app, &anna, &[soup, own]).await;
+        let body = json!({ "userIds": [] });
+        ok(&app, &cook, "PUT", &viewers, Some(body)).await;
+        set_recipes(&app, &anna, c, &[own, soup]).await;
+        assert_eq!(rows(&state, c).await, [(own, anna_id), (soup, anna_id)]);
+    }
+
+    /// What only the owner sees there does not keep an editor from adding it.
+    #[tokio::test]
+    async fn an_editor_makes_a_private_recipe_visible() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (cook, _) = user(&app, "Cook").await;
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, carl_id) = user(&app, "Carl").await;
+        let private = recipe(&app, &cook, "Privat").await;
+        let own = recipe(&app, &anna, "Eigenes").await;
+        let cooks = category(&app, &cook, &[private]).await;
+        member(&state, cooks, anna_id, Some("viewer")).await;
+        let body = json!({ "userIds": [ben_id] });
+        let path = format!("/recipes/{private}/viewers");
+        ok(&app, &cook, "PUT", &path, Some(body)).await;
+        let c = category(&app, &anna, &[private, own]).await;
+        share(&app, &anna, c, ("members", ben_id), "editor").await;
+        share(&app, &anna, c, ("members", carl_id), "viewer").await;
+        let link = public_link(&app, &anna, c).await;
+        for token in [&ben, &carl] {
+            assert_eq!(rows_in(&app, token, c).await, json!([own]));
+        }
+
+        let (status, body) = put_recipe(&app, &ben, c, private).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["recipes"], json!([private, own]));
+        assert_eq!(rows(&state, c).await, [(private, ben_id), (own, anna_id)]);
+        let annas = seen_category(&app, &anna, c).await.unwrap();
+        assert_eq!(annas["privateRecipes"], json!([]));
+        assert_eq!(rows_in(&app, &carl, c).await, json!([private, own]));
+        assert_eq!(role(&app, &carl, private).await.as_deref(), Some("viewer"));
+        // Ben may only view it, so it stays out of public links.
+        assert_eq!(shown(&app, &link).await, [own]);
+
+        // Now it is his: it goes when he removes it, and when he leaves.
+        for leaves in [false, true] {
+            if leaves {
+                // Anna's again, for her only, until Ben adds it once more.
+                let (_, body) = put_recipe(&app, &anna, c, private).await;
+                assert_eq!(body["privateRecipes"], json!([private]));
+                assert_eq!(rows_in(&app, &carl, c).await, json!([own]));
+                let (status, _) = put_recipe(&app, &ben, c, private).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(rows_in(&app, &carl, c).await, json!([own, private]));
+                let path = format!("/categories/{c}/members/me");
+                ok(&app, &ben, "DELETE", &path, None).await;
+            } else {
+                let status = delete_recipe(&app, &ben, c, private).await;
+                assert_eq!(status, StatusCode::NO_CONTENT);
+            }
+            let annas = seen_category(&app, &anna, c).await.unwrap();
+            assert_eq!(annas["recipes"], json!([own]));
+            assert_eq!(annas["privateRecipes"], json!([]));
+            assert_eq!(rows_in(&app, &carl, c).await, json!([own]));
+            assert_eq!(role(&app, &carl, private).await, None);
+            // The recipe itself stays, also Anna's other way to it.
+            assert_eq!(role(&app, &cook, private).await.as_deref(), Some("owner"));
+            assert_eq!(role(&app, &anna, private).await.as_deref(), Some("viewer"));
+        }
+    }
+
+    /// The last place, taken by someone whose request has not finished yet.
+    #[tokio::test]
+    async fn the_recipe_limit_holds_for_parallel_additions() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let c = category(&app, &anna, &[]).await;
+        let last = recipe(&app, &anna, "Letztes").await;
+        let more = recipe(&app, &anna, "Zu viel").await;
+        exec_sql(
+            &state,
+            &format!(
+                "INSERT INTO recipes (name, owner_id) SELECT 'R', {anna_id} FROM generate_series(1, 499);
+                 INSERT INTO user_category_recipes (category_id, recipe_id, position, added_by)
+                 SELECT {c}, id, id, {anna_id} FROM recipes WHERE name = 'R'"
+            ),
+        )
+        .await;
+        let first = format!(
+            "SELECT id FROM user_categories WHERE id = {c} FOR NO KEY UPDATE;
+             INSERT INTO user_category_recipes (category_id, recipe_id, position, added_by)
+             VALUES ({c}, {last}, 9999, {anna_id})"
+        );
+        let request = {
+            let app = app.clone();
+            async move { put_recipe(&app, &anna, c, more).await.0 }
+        };
+        let status = overtaken_by(&state, &first, "SELECT 1", request).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn parallel_adds_all_count_up_to_the_limit() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let first = recipe(&app, &anna, "Eins").await;
+        let second = recipe(&app, &ben, "Zwei").await;
+        let third = recipe(&app, &anna, "Drei").await;
+        let c = category(&app, &anna, &[third]).await;
+        member(&state, c, ben_id, Some("editor")).await;
+        let (a, b, d) = tokio::join!(
+            put_recipe(&app, &anna, c, first),
+            put_recipe(&app, &ben, c, second),
+            delete_recipe(&app, &anna, c, third),
+        );
+        assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
+        assert_eq!(d, StatusCode::NO_CONTENT);
+        let mut now = rows(&state, c).await;
+        now.sort_unstable();
+        assert_eq!(now, [(first, anna_id), (second, ben_id)]);
+
+        exec_sql(
+            &state,
+            &format!(
+                "INSERT INTO recipes (name, owner_id) SELECT 'R', {anna_id} FROM generate_series(1, 498);
+                 INSERT INTO user_category_recipes (category_id, recipe_id, position, added_by)
+                 SELECT {c}, id, 100 + id, {anna_id} FROM recipes WHERE name = 'R'"
+            ),
+        )
+        .await;
+        for (token, r) in [(&anna, third), (&ben, recipe(&app, &ben, "Vier").await)] {
+            let (status, body) = put_recipe(&app, token, c, r).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        }
+        // With the editor's recipe the owner's 500 are one too many.
+        let mine: Vec<i64> = rows(&state, c)
+            .await
+            .into_iter()
+            .filter(|(_, by)| *by == anna_id)
+            .map(|(r, _)| r)
+            .collect();
+        let path = format!("/categories/{c}/recipes");
+        let full = [&mine[..], &[third]].concat();
+        let full = json!({ "recipeIds": full });
+        let (status, _) = call(&app, &anna, "PUT", &path, Some(full)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        // One out, one in still works.
+        let swapped = [&mine[1..], &[third]].concat();
+        set_recipes(&app, &anna, c, &swapped).await;
+        assert_eq!(rows(&state, c).await.len(), 500);
+    }
+
     // ─── Invite links and public links (Foodly-FE #872) ─────────────────
 
     async fn create(

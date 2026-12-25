@@ -2,13 +2,12 @@
 //! Who may do what follows their role on the category (view
 //! `category_access`): strangers get 404, participants 403 for what only the
 //! owner may do. Sharing is in [`super::category_sharing`], links are in
-//! [`super::category_links`].
-use super::{category_links, category_sharing};
+//! [`super::category_links`], the recipes in [`super::category_recipes`].
+use super::{category_links, category_recipes, category_sharing};
 use crate::api::rest::recipes::public_links::LINK_ACTIVE;
 use crate::api::rest::recipes::{MAX_PAGE, PaginatedResponse};
 use crate::models::category::{
     Category, CategoryOrderPair, CategoryOrderResponse, CreateCategory, ReorderCategories,
-    UpdateCategoryRecipes,
 };
 use crate::models::recipe::RecipeRole;
 use crate::schema::{category_access, category_active_recipes};
@@ -23,15 +22,6 @@ use diesel::result::OptionalExtension;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
 use crate::schema::user_categories;
-use crate::schema::user_category_recipes;
-
-/// Row shape for the raw access-check count query (`QueryableByName` is
-/// required by `diesel::sql_query`, which cannot deserialize into tuples).
-#[derive(Debug, QueryableByName)]
-struct CountRow {
-    #[diesel(sql_type = diesel::sql_types::BigInt)]
-    count: i64,
-}
 
 /// Row shape for the bulk reorder `UPDATE ... RETURNING` query.
 #[derive(Debug, QueryableByName)]
@@ -54,8 +44,8 @@ pub fn router() -> Router<AppState> {
         )
         .route("/order", put(reorder_categories))
         .route("/{id}", put(update_category).delete(delete_category))
-        .route("/{id}/recipes", put(update_category_recipes))
         .merge(category_links::router())
+        .merge(category_recipes::router())
         .merge(category_sharing::router())
 }
 
@@ -402,99 +392,6 @@ async fn delete_category(
     .await?;
 
     Ok(axum::http::StatusCode::NO_CONTENT)
-}
-
-/// Upper bound on the recipe IDs accepted in one update request, keeping the
-/// single bulk INSERT's statement size bounded.
-const MAX_RECIPE_IDS: usize = 500;
-
-async fn update_category_recipes(
-    State(state): State<AppState>,
-    Extension(user_id): Extension<i64>,
-    Path(id): Path<i64>,
-    Json(payload): Json<UpdateCategoryRecipes>,
-) -> Result<Json<Category>, AppError> {
-    if payload.recipe_ids.len() > MAX_RECIPE_IDS {
-        return Err(AppError::Unprocessable(format!(
-            "recipeIds accepts at most {MAX_RECIPE_IDS} entries"
-        )));
-    }
-
-    let u_id = user_id;
-    let mut conn = state.pool.get().await?;
-
-    let category = conn
-        .transaction::<_, AppError, _>(async |conn| {
-            lock_as_owner(conn, id, u_id).await?;
-
-            // Verify user has access to all recipes (any role in `recipe_access`).
-            // Must run inside this transaction so a share revoked concurrently
-            // cannot slip a mapping row in between the check and the INSERT.
-            if !payload.recipe_ids.is_empty() {
-                let r_ids: Vec<i64> = payload.recipe_ids.clone();
-
-                let count = diesel::sql_query(
-                    r"
-                    SELECT COUNT(DISTINCT a.recipe_id) AS count
-                    FROM recipe_access a
-                    WHERE a.recipe_id = ANY($1) AND a.user_id = $2
-                    ",
-                )
-                .bind::<diesel::sql_types::Array<diesel::sql_types::BigInt>, _>(&r_ids)
-                .bind::<diesel::sql_types::BigInt, _>(u_id)
-                .get_result::<CountRow>(conn)
-                .await?;
-
-                if count.count != r_ids.len() as i64 {
-                    return Err(AppError::Unprocessable(
-                        "One or more recipes not accessible".into(),
-                    ));
-                }
-            }
-
-            // Adding and removing each bump the `sync_version` of their recipes
-            // in a shared category (036). Locking all of them in id order
-            // first keeps two such requests from deadlocking.
-            diesel::sql_query(
-                "SELECT r.id FROM recipes r \
-                 WHERE (EXISTS (SELECT 1 FROM user_category_members WHERE category_id = $1) \
-                        OR EXISTS (SELECT 1 FROM user_category_groups WHERE category_id = $1)) \
-                   AND (r.id = ANY($2) \
-                        OR r.id IN (SELECT recipe_id FROM user_category_recipes WHERE category_id = $1)) \
-                 ORDER BY r.id FOR NO KEY UPDATE OF r",
-            )
-            .bind::<diesel::sql_types::BigInt, _>(id)
-            .bind::<diesel::sql_types::Array<diesel::sql_types::BigInt>, _>(&payload.recipe_ids)
-            .execute(conn)
-            .await?;
-
-            // Only the differences: a recipe that stays keeps who added it
-            // and when, which its access through the category depends on.
-            diesel::delete(user_category_recipes::table)
-                .filter(user_category_recipes::category_id.eq(id))
-                .filter(diesel::dsl::not(
-                    user_category_recipes::recipe_id.eq_any(&payload.recipe_ids),
-                ))
-                .execute(conn)
-                .await?;
-            diesel::sql_query(
-                "INSERT INTO user_category_recipes (category_id, recipe_id, position, added_by) \
-                 SELECT $1, v.id, v.ord - 1, $3 \
-                 FROM unnest($2::bigint[]) WITH ORDINALITY AS v(id, ord) \
-                 ON CONFLICT (category_id, recipe_id) DO UPDATE SET position = EXCLUDED.position \
-                 WHERE user_category_recipes.position <> EXCLUDED.position",
-            )
-            .bind::<diesel::sql_types::BigInt, _>(id)
-            .bind::<diesel::sql_types::Array<diesel::sql_types::BigInt>, _>(&payload.recipe_ids)
-            .bind::<diesel::sql_types::BigInt, _>(u_id)
-            .execute(conn)
-            .await?;
-
-            fetch_category(conn, id, u_id).await
-        })
-        .await?;
-
-    Ok(Json(category))
 }
 
 /// Upper bound on the category IDs accepted in one reorder request.

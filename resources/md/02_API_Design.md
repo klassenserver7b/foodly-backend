@@ -1393,7 +1393,8 @@ not belong to this recipe.
 ## User Categories
 
 A category belongs to one user, its owner, who can share it with people and groups (Foodly-FE #871). Everyone else gets
-`404` for it, participants get `403` for what only the owner may do: name, colors, recipe list, shares, transfer, delete.
+`404` for it, participants get `403` for what only the owner may do: name, colors, setting the whole recipe list, shares, transfer,
+delete.
 
 ### Shared categories
 
@@ -1514,10 +1515,19 @@ the access to recipes they had only through it. Only the owner (`403` for partic
 
 ### `PUT /api/v1/categories/:id/recipes`
 
-Set the ordered list of recipe IDs in this category (replaces the current list). A recipe that stays in the list keeps
-who added it and when.
+Set order and content of the owner's category as a whole: for sorting, and for older apps. New apps add and remove single
+recipes with the endpoints below.
 
-**Bound:** at most **500** recipe IDs per request (`422 Unprocessable` beyond that).
+- Recipes the owner added and that are missing in the list are removed.
+- Recipes **others** added are never removed: the list may come from an app that does not know them yet. Missing ones go to
+  the end.
+- Recipes already in the category may be in the list even if the owner has no access to them any more. They keep who added
+  them and when.
+- If the row of a recipe in the list stopped counting (see [Shared categories](#shared-categories)), it becomes the
+  owner's if they can read the recipe, and stays as it is otherwise.
+
+**Bound:** at most **500** recipe IDs per request and 500 recipes in the category (`422 Unprocessable` beyond that). Rows
+that do not count at the moment are not part of the 500, so when someone comes back it can be more.
 
 **Request:**
 ```json
@@ -1536,7 +1546,39 @@ who added it and when.
 **Errors:**
 - `403 Forbidden` — the category is only shared with the user.
 - `404 Not Found` — category does not exist or the user has no access to it.
-- `422 Unprocessable` — recipe IDs that the user doesn't have access to, or more than 500 recipe IDs in the request.
+- `422 Unprocessable` — new recipe IDs that the user doesn't have access to, an ID twice, more than 500 recipe IDs in the
+  request, or new ones that would make more than 500 recipes in the category.
+
+---
+
+### `PUT /api/v1/categories/:id/recipes/:recipeId`
+
+Add one recipe at the end, for the owner and editors of the category (Foodly-FE #884). No request body.
+
+- Already in the category: nothing changes, not even who added it.
+- Its row stopped counting: it becomes the caller's, at the end and with the current time.
+- Only the owner sees it there (`privateRecipes`) and an editor adds it: it becomes the editor's too, so everyone sees it,
+  but keeps its place. From then on it leaves the category like every recipe of the editor.
+
+**Response `200 OK`:** *(full category object)*
+
+**Errors:**
+- `403 Forbidden` for viewers, `404 Not Found` without access to the category.
+- `422 Unprocessable` with code `RECIPE_NOT_SHAREABLE` — an editor has no access to the recipe as its owner, directly or
+  through a group. What they see only through a category cannot be passed on.
+- `422 Unprocessable` — the owner cannot read the recipe, or the category already has 500 recipes. In their own category
+  owners may add every recipe they can read.
+
+---
+
+### `DELETE /api/v1/categories/:id/recipes/:recipeId`
+
+Remove one recipe. The owner removes any, an editor only those they added.
+
+**Response `204 No Content`**, also when the recipe is not in the category.
+
+**Errors:** `403 Forbidden` for viewers and for editors on a recipe someone else added, `404 Not Found` without access to
+the category.
 
 ---
 
@@ -2670,7 +2712,9 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `POST`   | `/api/v1/categories`                  | yes  | Create category                                  |
 | `PUT`    | `/api/v1/categories/:id`              | yes  | Update category metadata                         |
 | `DELETE` | `/api/v1/categories/:id`              | yes  | Delete category                                  |
-| `PUT`    | `/api/v1/categories/:id/recipes`      | yes  | Set recipes in category                          |
+| `PUT`    | `/api/v1/categories/:id/recipes`      | yes  | Set order and recipes of a category (owner)      |
+| `PUT`    | `/api/v1/categories/:id/recipes/:rid` | yes  | Add a recipe (owner/editor)                      |
+| `DELETE` | `/api/v1/categories/:id/recipes/:rid` | yes  | Remove a recipe (owner, editor own ones)         |
 | `PUT`    | `/api/v1/categories/order`            | yes  | Reorder categories                               |
 | `GET`    | `/api/v1/categories/:id/members`      | yes  | People and groups of a category                  |
 | `PUT`    | `/api/v1/categories/:id/members/:uid` | yes  | Share with a person, change the role (owner)     |

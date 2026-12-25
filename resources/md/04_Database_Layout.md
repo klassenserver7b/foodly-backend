@@ -872,7 +872,7 @@ and `meal_plan_entry_id`.
 `recipe_access` is the single source of a user's effective role on a recipe: one row per `(recipe_id, user_id)` with
 `role` (`owner` > `editor` > `viewer`, highest path wins) and `since` (earliest access over all paths). Every access
 check, `GET /recipes`, `POST /recipes/search` (visibility, `accessRights`, `accessSince`) and the category
-assignment check read this view.
+assignment check read this view. Only adding to someone else's category asks `recipe_base_access` instead (#884).
 
 - `recipe_base_access` (019) has the paths without categories: the owner (`recipes.created_at`),
   `recipe_editors`/`recipe_viewers` (`added_at`) and, for every `recipe_groups` row, the group owner (share `added_at`)
