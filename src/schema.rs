@@ -353,6 +353,18 @@ diesel::table! {
 }
 
 diesel::table! {
+    category_public_links (id) {
+        id -> BigInt,
+        category_id -> BigInt,
+        token -> Text,
+        created_by -> Nullable<BigInt>,
+        created_at -> Timestamptz,
+        expires_at -> Nullable<Timestamptz>,
+        revoked_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
     share_invites (id) {
         id -> BigInt,
         recipe_id -> Nullable<BigInt>,
@@ -495,6 +507,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     category_access,
     category_active_recipes,
     recipe_public_links,
+    category_public_links,
     share_invites,
     share_invite_uses,
     invite_codes,

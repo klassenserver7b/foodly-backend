@@ -1,8 +1,10 @@
 //! Categories of the requesting user, their own and those shared with them.
 //! Who may do what follows their role on the category (view
 //! `category_access`): strangers get 404, participants 403 for what only the
-//! owner may do. Sharing is in [`super::category_sharing`].
-use super::category_sharing;
+//! owner may do. Sharing is in [`super::category_sharing`], links are in
+//! [`super::category_links`].
+use super::{category_links, category_sharing};
+use crate::api::rest::recipes::public_links::LINK_ACTIVE;
 use crate::api::rest::recipes::{MAX_PAGE, PaginatedResponse};
 use crate::models::category::{
     Category, CategoryOrderPair, CategoryOrderResponse, CreateCategory, ReorderCategories,
@@ -53,6 +55,7 @@ pub fn router() -> Router<AppState> {
         .route("/order", put(reorder_categories))
         .route("/{id}", put(update_category).delete(delete_category))
         .route("/{id}/recipes", put(update_category_recipes))
+        .merge(category_links::router())
         .merge(category_sharing::router())
 }
 
@@ -140,6 +143,8 @@ struct CategoryRow {
     role: String,
     #[diesel(sql_type = diesel::sql_types::Bool)]
     shared: bool,
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    has_public_link: bool,
 }
 
 /// The user's categories in their order. One shared with them that they have
@@ -153,7 +158,9 @@ async fn load_categories(
         "SELECT c.id, c.user_id, c.name, COALESCE(m.sort_order, 0) AS sort_order,
                 c.color, c.color_light, c.color_dark, m.role,
                 (EXISTS (SELECT 1 FROM user_category_members s WHERE s.category_id = c.id)
-                 OR EXISTS (SELECT 1 FROM user_category_groups s WHERE s.category_id = c.id)) AS shared
+                 OR EXISTS (SELECT 1 FROM user_category_groups s WHERE s.category_id = c.id)) AS shared,
+                EXISTS (SELECT 1 FROM category_public_links l
+                        WHERE l.category_id = c.id AND {LINK_ACTIVE}) AS has_public_link
          FROM (
              SELECT id, sort_order, 'owner' AS role FROM user_categories WHERE user_id = $1
              UNION ALL
@@ -222,7 +229,7 @@ async fn load_categories(
                 color_dark: row.color_dark,
                 my_role: stored_role(&row.role)?,
                 shared: row.shared,
-                has_public_link: false,
+                has_public_link: row.has_public_link,
             })
         })
         .collect()
@@ -275,7 +282,12 @@ pub(super) async fn lock_as_owner(
     id: i64,
     u_id: i64,
 ) -> Result<(), AppError> {
-    match lock_category(conn, id, u_id).await? {
+    only_owner(lock_category(conn, id, u_id).await?)
+}
+
+/// 403 for participants.
+pub(super) const fn only_owner(role: RecipeRole) -> Result<(), AppError> {
+    match role {
         RecipeRole::Owner => Ok(()),
         _ => Err(AppError::Forbidden),
     }

@@ -1,4 +1,5 @@
-//! Invite links (Foodly-FE #868): accepting one gives a role on a recipe.
+//! Invite links (Foodly-FE #868): accepting one gives a role on a recipe or a
+//! category (#872).
 use serde::{Deserialize, Serialize};
 
 use crate::models::public_link::PublicAuthor;
@@ -19,7 +20,7 @@ pub struct ShareInvite {
     pub uses: i64,
 }
 
-/// Body of `POST /recipes/{id}/invites`. Kept as raw JSON so a wrong type gets
+/// Body of `POST /recipes/{id}/invites` and `POST /categories/{id}/invites`. Kept as raw JSON so a wrong type gets
 /// the same JSON error as a wrong value.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,16 +33,18 @@ pub struct CreateShareInvite {
     pub max_uses: Option<serde_json::Value>,
 }
 
-/// What an invite leads to. Categories follow with Foodly-FE #872.
+/// What an invite leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum InviteKind {
     Recipe,
+    Category,
 }
 
 /// What `GET /public/invites/{token}` shows without an account: enough to
 /// decide, no user ids and nothing of the recipe beyond title and image.
-/// `recipeCount` is for categories, `null` for a recipe.
+/// `recipeCount` is for categories, `null` for a recipe; `image` the other way
+/// round.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvitePreview {

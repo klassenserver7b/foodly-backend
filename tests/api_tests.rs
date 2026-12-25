@@ -13610,6 +13610,555 @@ mod shared_categories {
     async fn rows_in(app: &axum::Router, token: &str, category: i64) -> Value {
         seen_category(app, token, category).await.unwrap()["recipes"].clone()
     }
+
+    // ─── Invite links and public links (Foodly-FE #872) ─────────────────
+
+    async fn create(
+        app: &axum::Router,
+        token: &str,
+        c: i64,
+        kind: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        call(
+            app,
+            token,
+            "POST",
+            &format!("/categories/{c}/{kind}"),
+            Some(body),
+        )
+        .await
+    }
+
+    async fn invite(app: &axum::Router, owner: &str, c: i64, body: Value) -> Value {
+        let (status, link) = create(app, owner, c, "invites", body).await;
+        assert_eq!(status, StatusCode::CREATED, "{link}");
+        link
+    }
+
+    async fn public_link(app: &axum::Router, owner: &str, c: i64) -> Value {
+        let (status, link) = create(app, owner, c, "public-links", json!({})).await;
+        assert_eq!(status, StatusCode::CREATED, "{link}");
+        link
+    }
+
+    async fn accept(app: &axum::Router, token: &str, link: &Value) -> (StatusCode, Value) {
+        let path = format!("/invites/{}/accept", link["token"].as_str().unwrap());
+        call(app, token, "POST", &path, None).await
+    }
+
+    /// Without authentication.
+    async fn public(app: &axum::Router, link: &Value, rest: &str) -> (StatusCode, Value) {
+        let token = link["token"].as_str().unwrap();
+        let path = format!("/api/v1/public/categories/{token}{rest}");
+        send_json(app, "GET", &path, None, None).await
+    }
+
+    async fn shown(app: &axum::Router, link: &Value) -> Vec<i64> {
+        let (status, body) = public(app, link, "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let list = body["recipes"].as_array().unwrap().iter();
+        list.map(|r| r["id"].as_i64().unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_manages_links() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+        let c = category(&app, &anna, &[]).await;
+        let other = category(&app, &anna, &[]).await;
+        share(&app, &anna, c, ("members", ben_id), "editor").await;
+
+        for (kind, body) in [
+            ("invites", json!({ "role": "viewer" })),
+            ("public-links", json!({})),
+        ] {
+            let mut created = Vec::new();
+            for _ in 0..20 {
+                let (status, link) = create(&app, &anna, c, kind, body.clone()).await;
+                assert_eq!(status, StatusCode::CREATED, "{link}");
+                assert_eq!(link["createdBy"], anna_id);
+                created.insert(0, link);
+            }
+            let (status, answer) = create(&app, &anna, c, kind, body.clone()).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let message = answer["error"]["message"].as_str().unwrap();
+            assert!(message.starts_with("a category has"), "{message}");
+            let (status, _) = create(&app, &anna, other, kind, body.clone()).await;
+            assert_eq!(status, StatusCode::CREATED);
+
+            let path = format!("/categories/{c}/{kind}");
+            let list = ok(&app, &anna, "GET", &path, None).await;
+            assert_eq!(list["data"], json!(created));
+            let first = format!("{path}/{}", created[0]["id"]);
+            for (token, expected) in [
+                (&ben, StatusCode::FORBIDDEN),
+                (&carl, StatusCode::NOT_FOUND),
+            ] {
+                let statuses = [
+                    call(&app, token, "GET", &path, None).await.0,
+                    create(&app, token, c, kind, body.clone()).await.0,
+                    call(&app, token, "DELETE", &first, None).await.0,
+                ];
+                assert_eq!(statuses, [expected; 3], "{kind}");
+            }
+            // Only through its own category; twice is fine.
+            let foreign = format!("/categories/{other}/{kind}/{}", created[0]["id"]);
+            let (status, _) = call(&app, &anna, "DELETE", &foreign, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            for _ in 0..2 {
+                ok(&app, &anna, "DELETE", &first, None).await;
+            }
+            let list = ok(&app, &anna, "GET", &path, None).await;
+            assert_eq!(list["data"], json!(created[1..]));
+        }
+        let past = json!({ "role": "viewer", "expiresAt": "2020-01-01T00:00:00Z" });
+        for (kind, body, expected) in [
+            ("invites", past.clone(), StatusCode::BAD_REQUEST),
+            ("public-links", past, StatusCode::BAD_REQUEST),
+            (
+                "invites",
+                json!({ "role": "owner" }),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "invites",
+                json!({ "role": "viewer", "maxUses": 0 }),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let (status, _) = create(&app, &anna, other, kind, body).await;
+            assert_eq!(status, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn accepting_an_invite_to_a_category() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, carl_id) = user(&app, "Carl").await;
+        let (dora, _) = user(&app, "Dora").await;
+        let soup = recipe(&app, &anna, "Suppe").await;
+        let c = category(&app, &anna, &[soup]).await;
+        let viewer = invite(&app, &anna, c, json!({ "role": "viewer", "maxUses": 1 })).await;
+        let editor = invite(&app, &anna, c, json!({ "role": "editor" })).await;
+        let answer = |role: &str, changed: bool| json!({ "kind": "category", "id": c, "role": role, "changed": changed });
+
+        let own = accept(&app, &anna, &editor).await;
+        assert_eq!(own, (StatusCode::OK, answer("owner", false)));
+        let first = accept(&app, &ben, &viewer).await;
+        assert_eq!(first, (StatusCode::OK, answer("viewer", true)));
+        assert_eq!(role(&app, &ben, soup).await.as_deref(), Some("viewer"));
+        // Again, also though it is used up.
+        let again = accept(&app, &ben, &viewer).await;
+        assert_eq!(again, (StatusCode::OK, answer("viewer", false)));
+        let (status, body) = accept(&app, &dora, &viewer).await;
+        assert_eq!(status, StatusCode::GONE);
+        assert_eq!(body["error"]["code"], "INVITE_USED_UP");
+
+        // Up to editor, with the date from before; never down again.
+        let members = format!("/categories/{c}/members");
+        let before = ok(&app, &anna, "GET", &members, None).await;
+        let up = accept(&app, &ben, &editor).await;
+        assert_eq!(up, (StatusCode::OK, answer("editor", true)));
+        let after = ok(&app, &anna, "GET", &members, None).await;
+        assert_eq!(after["members"][0]["role"], "editor");
+        assert_eq!(
+            after["members"][0]["addedAt"],
+            before["members"][0]["addedAt"]
+        );
+        let down = accept(&app, &ben, &viewer).await;
+        assert_eq!(down, (StatusCode::OK, answer("editor", false)));
+
+        // Through a group: the same or a higher role changes nothing.
+        let wg = group(&app, &anna, &[carl_id]).await;
+        share(&app, &anna, c, ("groups", wg), "editor").await;
+        let via_group = accept(&app, &carl, &editor).await;
+        assert_eq!(via_group, (StatusCode::OK, answer("editor", false)));
+        share(&app, &anna, c, ("groups", wg), "viewer").await;
+        let direct = accept(&app, &carl, &editor).await;
+        assert_eq!(direct, (StatusCode::OK, answer("editor", true)));
+
+        let list = ok(
+            &app,
+            &anna,
+            "GET",
+            &format!("/categories/{c}/invites"),
+            None,
+        )
+        .await;
+        let uses: Vec<_> = list["data"].as_array().unwrap().iter().collect();
+        assert_eq!((&uses[0]["uses"], &uses[1]["uses"]), (&json!(2), &json!(1)));
+
+        // Removed: the same link does not let him back in.
+        share(&app, &anna, c, ("members", ben_id), "viewer").await;
+        let path = format!("{members}/{ben_id}");
+        ok(&app, &anna, "DELETE", &path, None).await;
+        let (status, body) = accept(&app, &ben, &editor).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "INVITE_ALREADY_USED");
+
+        // Expired and revoked, also for participants; roles stay.
+        let path = format!("/categories/{c}/invites/{}", editor["id"]);
+        ok(&app, &anna, "DELETE", &path, None).await;
+        exec_sql(
+            &state,
+            &format!(
+                "UPDATE share_invites SET expires_at = now() - interval '1 s' WHERE id = {}",
+                viewer["id"]
+            ),
+        )
+        .await;
+        for link in [&editor, &viewer] {
+            let (status, body) = accept(&app, &carl, link).await;
+            assert_eq!(status, StatusCode::GONE);
+            assert_eq!(body["error"]["code"], "LINK_GONE");
+        }
+        assert_eq!(role(&app, &carl, soup).await.as_deref(), Some("editor"));
+        let unknown = json!({ "token": "nope" });
+        assert_eq!(accept(&app, &carl, &unknown).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_full_category_refuses_an_invite_without_counting() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, _) = user(&app, "Ben").await;
+        let c = category(&app, &anna, &[]).await;
+        let link = invite(&app, &anna, c, json!({ "role": "viewer" })).await;
+        exec_sql(
+            &state,
+            &format!(
+                "INSERT INTO users (name, email, password_hash)
+                 SELECT 'U' || g, 'u' || g || '@example.com', 'x' FROM generate_series(1, 100) g;
+                 INSERT INTO user_category_members (category_id, user_id, role)
+                 SELECT {c}, id, 'viewer' FROM users WHERE email LIKE 'u%@example.com'"
+            ),
+        )
+        .await;
+        let (status, body) = accept(&app, &ben, &link).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "CONFLICT");
+        let list = ok(
+            &app,
+            &anna,
+            "GET",
+            &format!("/categories/{c}/invites"),
+            None,
+        )
+        .await;
+        assert_eq!(list["data"][0]["uses"], 0);
+    }
+
+    /// Anna's category with a recipe only she sees there, one of an editor who
+    /// may only view it, and one of hers.
+    #[tokio::test]
+    async fn links_show_what_the_people_behind_them_may_pass_on() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (cook, _) = user(&app, "Cook").await;
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (dora, _) = user(&app, "Dora").await;
+        let private = recipe(&app, &cook, "Privat").await;
+        let cooks = category(&app, &cook, &[private]).await;
+        share(&app, &cook, cooks, ("members", anna_id), "viewer").await;
+        let viewed = recipe(&app, &cook, "Nur ansehen").await;
+        let edited = recipe(&app, &cook, "Bearbeiten").await;
+        let ben_only = json!({ "userIds": [ben_id] });
+        for (r, list) in [(viewed, "viewers"), (edited, "editors")] {
+            let path = format!("/recipes/{r}/{list}");
+            ok(&app, &cook, "PUT", &path, Some(ben_only.clone())).await;
+        }
+        let soup = recipe(&app, &anna, "Suppe").await;
+        exec_sql(
+            &state,
+            &format!(
+                "INSERT INTO tags (id) VALUES ('Zuerst'), ('Danach') ON CONFLICT DO NOTHING;
+                 INSERT INTO recipe_tags (recipe_id, tag_id, position)
+                 VALUES ({soup}, 'Zuerst', 0), ({soup}, 'Danach', 1);
+                 INSERT INTO images (hash, name, owner_id) VALUES ('abc', 'Bild', {anna_id});
+                 UPDATE recipes SET work_minutes = 10, overall_minutes = 30, time_display = 'kurz',
+                        main_image_id = (SELECT id FROM images WHERE hash = 'abc')
+                 WHERE id = {soup}"
+            ),
+        )
+        .await;
+        let c = category(&app, &anna, &[soup, private]).await;
+        share(&app, &anna, c, ("members", ben_id), "editor").await;
+        for r in [viewed, edited] {
+            added(&state, c, r, ben_id).await;
+        }
+
+        // The preview counts what a new participant sees.
+        let link = invite(&app, &anna, c, json!({ "role": "editor" })).await;
+        let path = format!("/api/v1/public/invites/{}", link["token"].as_str().unwrap());
+        let (_, preview) = send_json(&app, "GET", &path, None, None).await;
+        let expected = json!({
+            "kind": "category", "title": "Backen", "image": null, "recipeCount": 3,
+            "role": "editor", "inviter": { "displayName": "Anna" }, "expiresAt": null
+        });
+        assert_eq!(preview, expected);
+        accept(&app, &dora, &link).await;
+        let doras = seen_category(&app, &dora, c).await.unwrap();
+        assert_eq!(doras["recipes"].as_array().unwrap().len(), 3);
+
+        // Public: only what the person who added it may edit.
+        let link = public_link(&app, &anna, c).await;
+        let (status, body) = public(&app, &link, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let detail = ok(&app, &anna, "GET", &format!("/recipes/{soup}"), None).await;
+        let mut keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        let expected = [
+            "color",
+            "colorDark",
+            "colorLight",
+            "name",
+            "owner",
+            "recipes",
+        ];
+        assert_eq!(keys, expected);
+        assert_eq!(body["owner"], json!({ "displayName": "Anna" }));
+        assert_eq!(detail["tags"], json!(["Zuerst", "Danach"]));
+        assert_eq!(detail["mainImage"]["hash"], "abc");
+        let expected = json!({
+            "id": soup, "name": "Suppe", "tags": detail["tags"], "time": "kurz",
+            "workMinutes": 10, "overallMinutes": 30, "mainImage": detail["mainImage"]
+        });
+        assert_eq!(body["recipes"][0], expected);
+        assert_eq!(shown(&app, &link).await, [soup, edited]);
+
+        // A recipe opens like through its own link, the others are not there.
+        let own_link = ok(
+            &app,
+            &anna,
+            "POST",
+            &format!("/recipes/{soup}/public-links"),
+            Some(json!({})),
+        )
+        .await;
+        let path = format!(
+            "/api/v1/public/recipes/{}",
+            own_link["token"].as_str().unwrap()
+        );
+        let direct = send_json(&app, "GET", &path, None, None).await;
+        assert_eq!(
+            public(&app, &link, &format!("/recipes/{soup}")).await,
+            direct
+        );
+        for r in [private, viewed, 999_999] {
+            let (status, _) = public(&app, &link, &format!("/recipes/{r}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            let body = json!({ "categoryToken": link["token"], "recipeId": r });
+            let (status, _) =
+                call(&app, &dora, "POST", "/recipes/from-public-link", Some(body)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+
+        // Ben may only view it from now on, then again edit it, then leaves.
+        let path = format!("/recipes/{edited}/viewers");
+        ok(&app, &cook, "PUT", &path, Some(ben_only.clone())).await;
+        assert_eq!(shown(&app, &link).await, [soup]);
+        let path = format!("/recipes/{edited}/editors");
+        ok(&app, &cook, "PUT", &path, Some(ben_only)).await;
+        assert_eq!(shown(&app, &link).await, [soup, edited]);
+        let path = format!("/categories/{c}/members/me");
+        ok(&app, &ben, "DELETE", &path, None).await;
+        assert_eq!(shown(&app, &link).await, [soup]);
+    }
+
+    /// Editor of the recipe and part of the category only through groups.
+    #[tokio::test]
+    async fn public_link_counts_roles_through_groups() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (cook, _) = user(&app, "Cook").await;
+        let (anna, _) = user(&app, "Anna").await;
+        let (_, ben_id) = user(&app, "Ben").await;
+        let r = recipe(&app, &cook, "Gruppe").await;
+        let kitchen = group(&app, &cook, &[ben_id]).await;
+        let family = group(&app, &anna, &[ben_id]).await;
+        let groups = format!("/recipes/{r}/groups");
+        let body = json!({ "editors": [kitchen], "viewers": [] });
+        ok(&app, &cook, "PUT", &groups, Some(body)).await;
+        let c = category(&app, &anna, &[]).await;
+        share(&app, &anna, c, ("groups", family), "editor").await;
+        added(&state, c, r, ben_id).await;
+        let link = public_link(&app, &anna, c).await;
+        assert_eq!(shown(&app, &link).await, [r]);
+
+        let body = json!({ "editors": [], "viewers": [kitchen] });
+        ok(&app, &cook, "PUT", &groups, Some(body)).await;
+        assert_eq!(shown(&app, &link).await, [0; 0]);
+        let body = json!({ "editors": [kitchen], "viewers": [] });
+        ok(&app, &cook, "PUT", &groups, Some(body)).await;
+        assert_eq!(shown(&app, &link).await, [r]);
+        set_members(&app, &anna, family, &[]).await;
+        assert_eq!(shown(&app, &link).await, [0; 0]);
+    }
+
+    #[tokio::test]
+    async fn the_limit_holds_for_an_invite_accepted_meanwhile() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (_, ben_id) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+        let c = category(&app, &anna, &[]).await;
+        let link = invite(&app, &anna, c, json!({ "role": "viewer" })).await;
+        exec_sql(
+            &state,
+            &format!(
+                "INSERT INTO users (name, email, password_hash)
+                 SELECT 'U' || g, 'u' || g || '@example.com', 'x' FROM generate_series(1, 99) g;
+                 INSERT INTO user_category_members (category_id, user_id, role)
+                 SELECT {c}, id, 'viewer' FROM users WHERE email LIKE 'u%@example.com'"
+            ),
+        )
+        .await;
+        let first = format!(
+            "SELECT id FROM user_categories WHERE id = {c} FOR NO KEY UPDATE;
+             INSERT INTO user_category_members (category_id, user_id, role)
+             VALUES ({c}, {ben_id}, 'viewer')"
+        );
+        let request = {
+            let app = app.clone();
+            async move { accept(&app, &carl, &link).await.0 }
+        };
+        let status = overtaken_by(&state, &first, "SELECT 1", request).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn saving_a_recipe_from_a_public_category() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let soup = recipe(&app, &anna, "Suppe").await;
+        let c = category(&app, &anna, &[soup]).await;
+        let link = public_link(&app, &anna, c).await;
+        let save = async |body: Value| {
+            call(&app, &ben, "POST", "/recipes/from-public-link", Some(body)).await
+        };
+        let body = json!({ "categoryToken": link["token"], "recipeId": soup });
+        let (status, copy) = save(body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{copy}");
+        assert_eq!(copy["owner"], ben_id);
+        assert_eq!(copy["name"], "Suppe");
+        assert_eq!(role(&app, &ben, soup).await, None);
+
+        let recipe_token = json!("abc");
+        for wrong in [
+            json!({}),
+            json!({ "categoryToken": link["token"] }),
+            json!({ "recipeId": soup }),
+            json!({ "recipeToken": recipe_token, "recipeId": soup }),
+            json!({ "recipeToken": recipe_token, "categoryToken": link["token"], "recipeId": soup }),
+        ] {
+            let (status, answer) = save(wrong).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        }
+        let path = format!("/categories/{c}/public-links/{}", link["id"]);
+        ok(&app, &anna, "DELETE", &path, None).await;
+        let (status, answer) = save(body).await;
+        assert_eq!(status, StatusCode::GONE);
+        assert_eq!(answer["error"]["code"], "LINK_GONE");
+    }
+
+    #[tokio::test]
+    async fn everyone_in_the_category_learns_of_a_public_link() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let c = category(&app, &anna, &[]).await;
+        let own = category(&app, &anna, &[]).await;
+        share(&app, &anna, c, ("members", ben_id), "viewer").await;
+        let has = async |category: i64| {
+            let mut has = Vec::new();
+            for token in [&anna, &ben] {
+                if let Some(c) = seen_category(&app, token, category).await {
+                    has.push(c["hasPublicLink"].as_bool().unwrap());
+                }
+            }
+            has
+        };
+        assert_eq!(has(c).await, [false, false]);
+        // An invite is not public.
+        invite(&app, &anna, c, json!({ "role": "viewer" })).await;
+        assert_eq!(has(c).await, [false, false]);
+        let first = public_link(&app, &anna, c).await;
+        let second = public_link(&app, &anna, c).await;
+        assert_eq!(has(c).await, [true, true]);
+        assert_eq!(has(own).await, [false]);
+
+        let path = format!("/categories/{c}/public-links/{}", first["id"]);
+        ok(&app, &anna, "DELETE", &path, None).await;
+        assert_eq!(has(c).await, [true, true]);
+        let expire = format!(
+            "UPDATE category_public_links SET expires_at = now() WHERE id = {}",
+            second["id"]
+        );
+        exec_sql(&state, &expire).await;
+        assert_eq!(has(c).await, [false, false]);
+        for link in [&first, &second] {
+            for rest in ["", "/recipes/1"] {
+                let (status, body) = public(&app, link, rest).await;
+                assert_eq!(status, StatusCode::GONE);
+                assert_eq!(body["error"]["code"], "LINK_GONE");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn links_stay_with_the_category() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+        let soup = recipe(&app, &anna, "Suppe").await;
+        let c = category(&app, &anna, &[soup]).await;
+        share(&app, &anna, c, ("members", ben_id), "editor").await;
+        let invited = invite(&app, &anna, c, json!({ "role": "viewer" })).await;
+        let link = public_link(&app, &anna, c).await;
+        let path = format!("/categories/{c}/owner");
+        let body = json!({ "userId": ben_id });
+        ok(&app, &anna, "PUT", &path, Some(body)).await;
+
+        let (_, body) = public(&app, &link, "").await;
+        assert_eq!(body["owner"]["displayName"], "Ben");
+        assert_eq!(shown(&app, &link).await, [soup]);
+        assert_eq!(accept(&app, &carl, &invited).await.0, StatusCode::OK);
+        for (kind, link) in [("invites", &invited), ("public-links", &link)] {
+            let path = format!("/categories/{c}/{kind}");
+            let (status, _) = call(&app, &anna, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            let list = ok(&app, &ben, "GET", &path, None).await;
+            assert_eq!(list["data"][0]["id"], link["id"]);
+            ok(
+                &app,
+                &ben,
+                "DELETE",
+                &format!("{path}/{}", link["id"]),
+                None,
+            )
+            .await;
+        }
+        assert_eq!(public(&app, &link, "").await.0, StatusCode::GONE);
+
+        let link = public_link(&app, &ben, c).await;
+        ok(&app, &ben, "DELETE", &format!("/categories/{c}"), None).await;
+        assert_eq!(public(&app, &link, "").await.0, StatusCode::NOT_FOUND);
+    }
 }
 
 mod delta_sync {

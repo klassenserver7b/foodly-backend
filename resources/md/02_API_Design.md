@@ -5,7 +5,7 @@ a future phase for real-time live editing.
 
 All endpoints require a valid JWT in the `Authorization: Bearer <token>` header,
 except the public ones (`/health`, `/auth/register`, `/auth/login`, `/auth/refresh`,
-`GET /images/:hash`, `GET /public/recipes/:token` and `GET /public/invites/:token`). Responses use standard HTTP status codes and a consistent
+`GET /images/:hash` and everything under `/public/`). Responses use standard HTTP status codes and a consistent
 JSON error envelope.
 
 Every authenticated request also checks the account in the database: a token of a deleted account gets `401`,
@@ -897,7 +897,8 @@ Create a personal copy of a recipe. The authenticated user becomes the owner of 
 Saves a publicly shared recipe as the caller's own (Foodly-FE #869). The link stands in for read access: the caller gets
 the copy and no access to the original.
 
-**Request:** `{ "recipeToken": "q5Yv…" }`, the token of a [public link](#public-recipe-links).
+**Request:** `{ "recipeToken": "q5Yv…" }`, the token of a [public link](#public-recipe-links), or
+`{ "categoryToken": "q5Yv…", "recipeId": 12 }` for a recipe a [public link to a category](#public-category-links) shows.
 
 The copy has the content [`GET /public/recipes/:token`](#get-apiv1publicrecipestoken) shows, under exactly the same name
 (no ` (Copy)`): sections, ingredients with their catalog link and `displayName`, tags, nutrition, images, source, notes.
@@ -909,9 +910,10 @@ As with every save, `{…}` tag tokens in texts take the spelling of the stored 
 
 **Errors:**
 - `401 Unauthorized` — not signed in.
-- `404 Not Found` — unknown token (also after the recipe was deleted).
+- `404 Not Found` — unknown token (also after the recipe or category was deleted), or the category's link does not show
+  this recipe.
 - `410 Gone` — code `LINK_GONE`: the link was revoked or has expired.
-- `422 Unprocessable` — `recipeToken` missing or not a string.
+- `422 Unprocessable` — neither of the two forms, both at once, or a wrong type.
 
 ---
 
@@ -1178,7 +1180,7 @@ Reachability: CORS allows `GET` from the configured `CORS_ALLOWED_ORIGINS` (the 
 
 Whoever accepts an invite link becomes a direct editor or viewer of the recipe. Owner and editors (effective role) manage
 the links; viewers get `403`. An invite belongs to the recipe, not to its creator. Not to be confused with the
-registration codes under `/admin/invites`. Invites to categories follow with Foodly-FE #872.
+registration codes under `/admin/invites`. For categories see [Invite links to categories](#invite-links-to-categories).
 
 Removing someone from the recipe does not revoke its invites: whoever knows an active link they never redeemed can still
 accept it. To keep a removed person out, revoke the active invites as well.
@@ -1246,19 +1248,22 @@ Revokes an invite; from then on it answers `410`. Whoever accepted it keeps thei
 }
 ```
 
-`image` is the recipe's main image or `null`. `recipeCount` is for categories, `null` for a recipe. `inviter` is the
-creator, or the recipe's owner once the creator's account no longer exists. No user ids, emails or recipe content.
+`image` is the recipe's main image or `null`. For a category `kind` is `"category"`, `title` its name, `image` `null` and
+`recipeCount` the number of recipes the invited person will see (`null` for a recipe). `inviter` is the
+creator, or the owner of the recipe or category once the creator's account no longer exists. No user ids, emails or recipe content.
 
 A used-up invite still answers `200`, because without authentication the server cannot tell whether a participant asks;
 accepting it reports `INVITE_USED_UP`.
 
-**Errors:** `404` (unknown token, also after the recipe was deleted), `410` (code `LINK_GONE`: revoked or expired), `429`.
+**Errors:** `404` (unknown token, also after the recipe or category was deleted), `410` (code `LINK_GONE`: revoked or
+expired), `429`.
 
 ### `POST /api/v1/invites/:token/accept`
 
-Makes the caller a direct editor or viewer. No request body.
+Makes the caller a direct editor or viewer of the recipe or category. No request body.
 
-**Response `200 OK`:** `{ "kind": "recipe", "id": 12, "role": "editor", "changed": true }`
+**Response `200 OK`:** `{ "kind": "recipe", "id": 12, "role": "editor", "changed": true }`, for a category with `kind`
+`"category"` and its id.
 
 `role` is the caller's effective role afterwards. `changed` is `false` when they already had the same or a higher
 effective role (also as owner or through a group): nothing changes and nothing is counted. A viewer becomes an editor
@@ -1270,7 +1275,7 @@ through an editor invite and keeps their `added_at` (`myAccessSince`).
 - `409 Conflict` — code `INVITE_ALREADY_USED`: the caller redeemed this invite before and no longer has its role (left,
   removed or given a lower one). They need a new invite.
 - `410 Gone` — code `INVITE_USED_UP`: `maxUses` people have accepted it.
-- `409 Conflict` — code `CONFLICT`: the recipe already has 100 editors or viewers; not counted.
+- `409 Conflict` — code `CONFLICT`: the recipe already has 100 editors or viewers, the category 100 people; not counted.
 
 ---
 
@@ -1433,7 +1438,7 @@ shared with them. A shared one they have not sorted yet comes last.
       "shared": true,
       "myRecipes": [1, 6, 8, 13],
       "privateRecipes": [6],
-      "hasPublicLink": false
+      "hasPublicLink": true
     }
   ],
   "cursor": "2"
@@ -1448,7 +1453,8 @@ shared with them. A shared one they have not sorted yet comes last.
 - `privateRecipes`: of `recipes`, those the owner added but cannot pass on, because they see them only through another
   category or not at all any more. Only the owner gets them, for others they are missing in `recipes` and this list is
   empty.
-- `hasPublicLink`: always `false` until Foodly-FE #872.
+- `hasPublicLink`: the category has an active [public link](#public-category-links). Everyone in it learns that, for
+  instance before adding a recipe; the link itself only the owner sees.
 
 > `cursor` is the next `page` number when more data is available, otherwise `null`. Pass it back as `page` to fetch the next page.
 
@@ -1631,6 +1637,66 @@ added them, so they no longer count.
 **Errors:**
 - `403 Forbidden` for participants, `404 Not Found` without access.
 - `422 Unprocessable` — the target is no direct editor of the category.
+
+---
+
+### Invite links to categories
+
+`GET /api/v1/categories/:id/invites`, `POST /api/v1/categories/:id/invites`,
+`DELETE /api/v1/categories/:id/invites/:inviteId` (Foodly-FE #872)
+
+Whoever accepts one becomes a direct editor or viewer of the category. Requests, responses, errors and limits are those of
+the [invite links to recipes](#invite-links-foodly-fe-868), preview and accept use the same endpoints. Different is who
+manages them: only the category's **owner** (`403` for participants, `404` without access). After a transfer that is the
+new owner, and the links stay valid.
+
+---
+
+### Public category links
+
+`GET /api/v1/categories/:id/public-links`, `POST /api/v1/categories/:id/public-links`,
+`DELETE /api/v1/categories/:id/public-links/:linkId` (Foodly-FE #872)
+
+Read-only links to a category for people without an account. Like the [public recipe links](#public-recipe-links), but
+managed only by the category's **owner** (`403` for participants, `404` without access).
+
+### `GET /api/v1/public/categories/:token`
+
+**No authentication.** Same headers and rate limit as [`GET /public/recipes/:token`](#get-apiv1publicrecipestoken).
+
+```json
+{
+  "name": "Backen",
+  "color": "#0ea5e9",
+  "colorLight": null,
+  "colorDark": null,
+  "owner": { "displayName": "Anna" },
+  "recipes": [
+    {
+      "id": 12,
+      "name": "Apfelkuchen",
+      "tags": ["vegan"],
+      "time": null,
+      "workMinutes": 20,
+      "overallMinutes": 60,
+      "mainImage": { "id": 3, "hash": "ab12…", "name": null }
+    }
+  ]
+}
+```
+
+`recipes` are in the order of the category, all at once. Only those are in it whose person who **added** them is owner or
+editor of the recipe, directly or through a group: nobody publishes what was only shown to them. When they lose that role
+or leave the category, the recipe is gone with the next request. **Not included:** who takes part, user ids, emails.
+
+**Errors:** `404` (unknown token, also after the category was deleted), `410` (code `LINK_GONE`), `429`.
+
+### `GET /api/v1/public/categories/:token/recipes/:recipeId`
+
+**No authentication.** One of the recipes above, as `PublicRecipe` like
+[`GET /public/recipes/:token`](#get-apiv1publicrecipestoken).
+
+**Errors:** as above; `404` also for a recipe the list does not show, whether it exists or not.
 
 ---
 
@@ -2504,6 +2570,8 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `DELETE` | `/api/v1/recipes/:id/invites/:inviteId` | yes | Revoke invite link (owner/editor)               |
 | `GET`    | `/api/v1/public/invites/:token`       | no   | Preview an invite link (rate limited)            |
 | `POST`   | `/api/v1/invites/:token/accept`       | yes  | Accept an invite link                            |
+| `GET`    | `/api/v1/public/categories/:token`    | no   | Read category via public link (rate limited)     |
+| `GET`    | `/api/v1/public/categories/:token/recipes/:rid` | no | One of its recipes (rate limited)        |
 | `PUT`    | `/api/v1/recipes/:id/ratings/me`      | yes  | Set own rating                                   |
 | `DELETE` | `/api/v1/recipes/:id/ratings/me`      | yes  | Remove own rating                                |
 | `GET`    | `/api/v1/recipes/:id/notes/me`        | yes  | Own private note                                 |
@@ -2524,6 +2592,12 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PUT`    | `/api/v1/categories/:id/groups/:gid`  | yes  | Share with a group, change the role (owner)      |
 | `DELETE` | `/api/v1/categories/:id/groups/:gid`  | yes  | Remove a group (owner)                           |
 | `PUT`    | `/api/v1/categories/:id/owner`        | yes  | Transfer the category to an editor               |
+| `GET`    | `/api/v1/categories/:id/invites`      | yes  | List active invite links (owner)                 |
+| `POST`   | `/api/v1/categories/:id/invites`      | yes  | Create invite link (owner)                       |
+| `DELETE` | `/api/v1/categories/:id/invites/:iid` | yes  | Revoke invite link (owner)                       |
+| `GET`    | `/api/v1/categories/:id/public-links` | yes  | List active public links (owner)                 |
+| `POST`   | `/api/v1/categories/:id/public-links` | yes  | Create public link (owner)                       |
+| `DELETE` | `/api/v1/categories/:id/public-links/:lid` | yes | Revoke public link (owner)                   |
 | `GET`    | `/api/v1/groups`                      | yes  | List own groups                                  |
 | `GET`    | `/api/v1/groups/:id`                  | yes  | Get one group                                    |
 | `POST`   | `/api/v1/groups`                      | yes  | Create group                                     |

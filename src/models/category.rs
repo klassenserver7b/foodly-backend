@@ -28,7 +28,8 @@ pub struct Category {
     /// Of `recipes`, those the owner cannot pass on, so nobody else sees them
     /// here. Only the owner gets them, for others the list is empty.
     pub private_recipes: Vec<i64>,
-    /// Whether the category has an active public link (Foodly-FE #872).
+    /// Whether the category has an active public link (Foodly-FE #872). Everyone
+    /// in it learns that, the link itself only the owner sees.
     pub has_public_link: bool,
 }
 

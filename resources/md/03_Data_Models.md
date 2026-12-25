@@ -261,7 +261,7 @@ needs to render — the `hash` for the serve URL and the display `name` — and 
 | `shared`     | `bool`                 | Shared with at least one person or group.    |
 | `myRecipes`  | `RecipeId[]`           | Of `recipes`, those the user added.          |
 | `privateRecipes` | `RecipeId[]`       | Of `recipes`, those the owner cannot pass on. Empty for everyone else. |
-| `hasPublicLink` | `bool`              | Always `false` until Foodly-FE #872.         |
+| `hasPublicLink` | `bool`              | The category has an active public link (Foodly-FE #872). |
 
 > New accounts start with one ordinary category `Favoriten` (`order` 0, `#e11d48`, empty); see `POST /auth/register`.
 
@@ -342,7 +342,8 @@ Permissions as in the planner: personal lists for their user, group lists for ev
 
 ### PublicLink
 
-A public read-only link to a recipe (Foodly-FE #515). Belongs to the recipe, not to its creator.
+A public read-only link to a recipe (Foodly-FE #515) or a category (#872). Belongs to the recipe or category, not to its
+creator.
 
 | Field       | Type             | Description                                                        |
 |-------------|------------------|--------------------------------------------------------------------|
@@ -352,11 +353,12 @@ A public read-only link to a recipe (Foodly-FE #515). Belongs to the recipe, not
 | `createdBy` | `UserId \| null` | Who created it; `null` once that account no longer exists.         |
 | `expiresAt` | `string \| null` | RFC 3339; `null` = never expires.                                  |
 
-Stored in `recipe_public_links` with `revoked_at`; only active links (not revoked, not expired) are returned.
+Stored in `recipe_public_links` and `category_public_links` with `revoked_at`; only active links (not revoked, not expired) are returned.
 
 ### Invite
 
-An invite link to a recipe (Foodly-FE #868): accepting it gives `role`. Belongs to the recipe, not to its creator.
+An invite link to a recipe (Foodly-FE #868) or a category (#872): accepting it gives `role`. Belongs to the recipe or
+category, not to its creator.
 
 | Field       | Type                   | Description                                                        |
 |-------------|------------------------|--------------------------------------------------------------------|
@@ -373,12 +375,12 @@ Stored in `share_invites` (with `revoked_at`) and `share_invite_uses`; only acti
 
 ### InvitePreview (Response-only)
 
-What `GET /public/invites/:token` returns: `kind` (`"recipe"`), `title`, `image` (`ImageRef | null`), `recipeCount`
-(`null` for a recipe), `role`, `inviter: { displayName }`, `expiresAt`.
+What `GET /public/invites/:token` returns: `kind` (`"recipe"` or `"category"`), `title`, `image` (`ImageRef | null`,
+`null` for a category), `recipeCount` (`null` for a recipe), `role`, `inviter: { displayName }`, `expiresAt`.
 
 ### AcceptedInvite (Response-only)
 
-What `POST /invites/:token/accept` returns: `kind`, `id` (of the recipe), `role` (effective role afterwards), `changed`.
+What `POST /invites/:token/accept` returns: `kind`, `id` (of the recipe or category), `role` (effective role afterwards), `changed`.
 
 ### RecipeSyncState (Response-only)
 
@@ -393,8 +395,14 @@ What `GET /public/recipes/:token` returns: the recipe content (`name`, `tags`, `
 `author: { displayName }`. Each `ingredient` in `sections` is `{ id, name, plural, weightPlural }`, the last two as in the
 catalog's `Ingredient` (`null` when it has none). No recipe id, no user ids, no shares, ratings, comments or personal notes.
 
-`POST /recipes/from-public-link` (`{ recipeToken }`) saves exactly this content as a `Recipe` of the caller. The copy keeps
+`POST /recipes/from-public-link` (`{ recipeToken }` or `{ categoryToken, recipeId }`) saves exactly this content as a `Recipe` of the caller. The copy keeps
 no reference to the original.
+
+### PublicCategory (Response-only)
+
+What `GET /public/categories/:token` returns (Foodly-FE #872): `name`, `color`, `colorLight`, `colorDark`,
+`owner: { displayName }` and `recipes`, each `{ id, name, tags, time, workMinutes, overallMinutes, mainImage }` with the
+fields of `Recipe`. Nobody the category is shared with, no user ids.
 
 ## Permissions Matrix
 

@@ -5,8 +5,8 @@
 mod comments;
 mod helpers;
 mod notes;
-mod public_links;
-mod share_invites;
+pub(super) mod public_links;
+pub(super) mod share_invites;
 mod sharing;
 
 pub use public_links::{PUBLIC_RATE_LIMIT_BURST, public_router};

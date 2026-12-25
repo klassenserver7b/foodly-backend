@@ -674,10 +674,17 @@ CREATE INDEX idx_recipe_public_links_recipe ON recipe_public_links(recipe_id);
 
 ---
 
+### `category_public_links`
+
+Public read-only links to a category (Foodly-FE #872, migration 037): like `recipe_public_links`, with `category_id`
+(`REFERENCES user_categories(id) ON DELETE CASCADE`) instead of `recipe_id`.
+
+---
+
 ### `share_invites`
 
 Invite links (Foodly-FE #868, migration 033): accepting one gives `role`. Token, `created_by`, expiry and revocation as
-in `recipe_public_links`. Exactly one of `recipe_id` and `category_id` is set; categories follow with Foodly-FE #872.
+in `recipe_public_links`. Exactly one of `recipe_id` and `category_id` is set (categories: Foodly-FE #872).
 
 ```sql
 CREATE TABLE share_invites (
@@ -1113,7 +1120,8 @@ src/db/migrations/
 ├── 033_share_invites.sql         -- share_invites, share_invite_uses (#868)
 ├── 034_shopping_list_categories.sql -- shopping_lists.category_order, shopping_list_item_categories + trigger on ingredients.category (#856)
 ├── 035_shopping_list_shares.sql  -- shopping_list_item_sources.amount/unit, shopping_list_items.manual filled once (#886)
-└── 036_shared_categories.sql     -- user_category_members/_groups/_positions, user_category_recipes.added_by/added_at, recipe_access with categories (#870)
+├── 036_shared_categories.sql     -- user_category_members/_groups/_positions, user_category_recipes.added_by/added_at, recipe_access with categories (#870)
+└── 037_category_public_links.sql -- category_public_links (#872)
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every
