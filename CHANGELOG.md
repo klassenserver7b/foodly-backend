@@ -4,6 +4,13 @@ Release-Ablauf und Versionsschema: Entscheidung 0009 im FE-Repo (`P1umPudding/Fo
 `docs/decisions/0009-releases.md`, dort auch `docs/deployment.md` Abschnitt 6). Die Version steht in `Cargo.toml`
 und wird von `GET /api/v1/health` als `version` geliefert.
 
+## 0.7.0 — 25.12.2026
+
+- Migration 035: Einkaufslisten merken sich die Menge pro Rezept, und ein Rezept lässt sich wieder von der Liste nehmen
+  (Foodly-FE #886).
+- Die öffentliche Rezeptansicht liefert die Mehrzahl der Zutaten aus dem Katalog (Foodly-FE #896).
+- Tests räumen ihre Datenbanken selbst auf (Foodly-FE #928).
+
 ## 0.6.0 — 25.12.2026
 
 - Migration 033: Einladungslinks zu Rezepten mit Rolle, Ablauf und Begrenzung: `GET/POST /recipes/{id}/invites`,
