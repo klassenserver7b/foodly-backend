@@ -863,7 +863,7 @@ pub(super) fn create_recipe_copy(original: Recipe) -> CreateRecipe {
         notes: original.notes,
         main_image: original.main_image.map(|img| img.id),
         images: original.images.into_iter().map(|img| img.id).collect(),
-        sections: copy_sections(original.sections),
+        sections: copy_sections(original.sections, |ing| ing.id),
         nutrition: Some(original.nutrition),
         base_updated_at: None,
     }
@@ -885,13 +885,13 @@ pub(super) fn create_public_recipe_copy(original: PublicRecipe) -> CreateRecipe 
         notes: original.notes,
         main_image: original.main_image.map(|img| img.id),
         images: original.images.into_iter().map(|img| img.id).collect(),
-        sections: copy_sections(original.sections),
+        sections: copy_sections(original.sections, |ing| ing.id),
         nutrition: Some(original.nutrition),
         base_updated_at: None,
     }
 }
 
-fn copy_sections(sections: Vec<Section>) -> Vec<CreateSection> {
+fn copy_sections<I>(sections: Vec<Section<I>>, id_of: fn(I) -> i64) -> Vec<CreateSection> {
     sections
         .into_iter()
         .map(|s| CreateSection {
@@ -900,7 +900,7 @@ fn copy_sections(sections: Vec<Section>) -> Vec<CreateSection> {
                 .ingredients
                 .into_iter()
                 .map(|i| crate::models::recipe::CreateRecipeIngredient {
-                    ingredient: i.ingredient.map(|ing| ing.id),
+                    ingredient: i.ingredient.map(id_of),
                     text: i.text,
                     amount: i.amount,
                     amount_prefix: i.amount_prefix,

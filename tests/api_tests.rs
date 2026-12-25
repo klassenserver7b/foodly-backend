@@ -9569,6 +9569,97 @@ mod public_links {
         assert_eq!(status, StatusCode::OK);
     }
 
+    /// The catalog needs a login, so the public view brings the plural along
+    /// (Foodly-FE #896); the signed-in recipe stays as it was.
+    #[tokio::test]
+    async fn public_read_includes_the_plural_of_ingredients() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (owner, _) = user(&app, "Owner").await;
+        exec_sql(
+            &state,
+            "INSERT INTO ingredients (name, name_plural, weight_plural) VALUES
+                 ('Testrübe', 'Testrüben', true),
+                 ('Testbrust', 'Testbrüste', false),
+                 ('Testkeule', 'Testkeulen', NULL),
+                 ('Testsalz', NULL, NULL)",
+        )
+        .await;
+        let lines: Vec<Value> = [
+            "Testrübe",
+            "Testbrust",
+            "Testkeule",
+            "Testsalz",
+            "nach Belieben",
+            "Testrübe",
+        ]
+        .iter()
+        .map(|text| serde_json::json!({ "text": text, "amount": "3", "unit": null }))
+        .collect();
+        let body = serde_json::json!({
+            "name": "Eintopf", "tags": [], "notes": [], "images": [],
+            "sections": [
+                { "name": null, "ingredients": lines[..3], "steps": [] },
+                { "name": "Dazu", "ingredients": lines[3..], "steps": ["Kochen"] }
+            ]
+        });
+        let (status, recipe) =
+            send_json(&app, "POST", "/api/v1/recipes", Some(&owner), Some(body)).await;
+        assert!(status.is_success(), "{recipe}");
+        let id = recipe["id"].as_i64().unwrap();
+        let (_, link) = create_link(&app, &owner, id, Value::Null).await;
+
+        let (status, _, public) = public_get(&app, link["token"].as_str().unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{public}");
+        let refs: Vec<&Value> = public["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s["ingredients"].as_array().unwrap())
+            .map(|i| &i["ingredient"])
+            .collect();
+        let expected = [
+            Some((
+                "Testrübe",
+                serde_json::json!("Testrüben"),
+                Value::Bool(true),
+            )),
+            Some((
+                "Testbrust",
+                serde_json::json!("Testbrüste"),
+                Value::Bool(false),
+            )),
+            Some(("Testkeule", serde_json::json!("Testkeulen"), Value::Null)),
+            Some(("Testsalz", Value::Null, Value::Null)),
+            None,
+            Some((
+                "Testrübe",
+                serde_json::json!("Testrüben"),
+                Value::Bool(true),
+            )),
+        ];
+        assert_eq!(refs.len(), expected.len());
+        for (actual, expected) in refs.iter().zip(expected) {
+            let Some((name, plural, weight_plural)) = expected else {
+                assert!(actual.is_null(), "{actual}");
+                continue;
+            };
+            // Compared as a whole: the keys are there even when `null`, and
+            // nothing else of the catalog is public.
+            assert_eq!(
+                **actual,
+                serde_json::json!({
+                    "id": actual["id"], "name": name,
+                    "plural": plural, "weightPlural": weight_plural
+                })
+            );
+        }
+
+        let first = &recipe["sections"][0]["ingredients"][0]["ingredient"];
+        assert_eq!(first["name"], "Testrübe");
+        assert!(first.get("plural").is_none(), "{first}");
+    }
+
     #[tokio::test]
     async fn public_read_shows_content_only_and_ends_with_the_link() {
         let state = test_state().await;
@@ -9859,7 +9950,16 @@ mod public_links {
         assert_eq!(status, StatusCode::OK, "{copy}");
 
         let (_, _, public) = public_get(&app, link["token"].as_str().unwrap()).await;
-        assert_eq!(content(&copy), content(&public));
+        // Only the public view brings the plural along (#896).
+        let mut public = content(&public);
+        for section in public["sections"].as_array_mut().unwrap() {
+            for line in section["ingredients"].as_array_mut().unwrap() {
+                let ingredient = line["ingredient"].as_object_mut().unwrap();
+                assert!(ingredient.remove("plural").is_some());
+                assert!(ingredient.remove("weightPlural").is_some());
+            }
+        }
+        assert_eq!(content(&copy), public);
         assert_eq!(copy["name"], "Ofengemüse");
         let line = &copy["sections"][0]["ingredients"][0];
         assert_eq!(line["ingredient"]["id"], 900_001);

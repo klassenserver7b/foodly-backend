@@ -383,7 +383,8 @@ user and can change without a new `syncVersion` (group membership).
 
 What `GET /public/recipes/:token` returns: the recipe content (`name`, `tags`, `source`, `time`, `workMinutes`,
 `overallMinutes`, `sizeNumber`, `sizeText`, `sizeNote`, `notes`, `mainImage`, `images`, `sections`, `nutrition`, `updatedAt`) plus
-`author: { displayName }`. No recipe id, no user ids, no shares, ratings, comments or personal notes.
+`author: { displayName }`. Each `ingredient` in `sections` is `{ id, name, plural, weightPlural }`, the last two as in the
+catalog's `Ingredient` (`null` when it has none). No recipe id, no user ids, no shares, ratings, comments or personal notes.
 
 `POST /recipes/from-public-link` (`{ recipeToken }`) saves exactly this content as a `Recipe` of the caller. The copy keeps
 no reference to the original.

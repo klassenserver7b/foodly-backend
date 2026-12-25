@@ -6,6 +6,7 @@
 //! Links belong to the recipe, not to their creator.
 //! `GET /public/recipes/{token}` (no auth): the current recipe content.
 //! `POST /recipes/from-public-link`: that content as a recipe of the caller.
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{
@@ -26,10 +27,11 @@ use tower_governor::governor::GovernorConfigBuilder;
 
 use super::{PaginatedResponse, helpers, share_invites};
 use crate::models::public_link::{
-    CopyFromPublicLink, CreatePublicLink, PublicAuthor, PublicLink, PublicRecipe,
+    CopyFromPublicLink, CreatePublicLink, PublicAuthor, PublicIngredientRef, PublicLink,
+    PublicRecipe,
 };
-use crate::models::recipe::Recipe;
-use crate::schema::{recipe_public_links, recipes, users};
+use crate::models::recipe::{IngredientRef, Recipe, RecipeIngredient, Section};
+use crate::schema::{ingredients, recipe_public_links, recipes, users};
 use crate::{
     AppState, RateLimitMode, SecureClientIpKeyExtractor, error::AppError, governor_error_response,
 };
@@ -352,6 +354,7 @@ async fn load_public_recipe(
     let tags = helpers::fetch_tags(r_id, conn).await?;
     let (main_image, images) = helpers::fetch_images(r_id, main_image_id, conn).await?;
     let sections = helpers::fetch_sections(r_id, conn).await?;
+    let sections = with_plurals(sections, conn).await?;
 
     Ok(PublicRecipe {
         name,
@@ -373,6 +376,59 @@ async fn load_public_recipe(
         nutrition: helpers::nutrition_from_json(nutrition),
         updated_at: updated_at.to_rfc3339(),
     })
+}
+
+/// Adds the catalog's plural data to every ingredient line.
+async fn with_plurals(
+    sections: Vec<Section>,
+    conn: &mut AsyncPgConnection,
+) -> Result<Vec<Section<PublicIngredientRef>>, AppError> {
+    let ids: Vec<i64> = sections
+        .iter()
+        .flat_map(|s| &s.ingredients)
+        .filter_map(|i| i.ingredient.as_ref().map(|ing| ing.id))
+        .collect();
+    let plurals: HashMap<i64, (Option<String>, Option<bool>)> = ingredients::table
+        .filter(ingredients::id.eq_any(ids))
+        .select((
+            ingredients::id,
+            (ingredients::name_plural, ingredients::weight_plural),
+        ))
+        .load(conn)
+        .await?
+        .into_iter()
+        .collect();
+
+    let to_public = |ing: IngredientRef| {
+        let (plural, weight_plural) = plurals.get(&ing.id).cloned().unwrap_or_default();
+        PublicIngredientRef {
+            id: ing.id,
+            name: ing.name,
+            plural,
+            weight_plural,
+        }
+    };
+    Ok(sections
+        .into_iter()
+        .map(|s| Section {
+            id: s.id,
+            name: s.name,
+            ingredients: s
+                .ingredients
+                .into_iter()
+                .map(|i| RecipeIngredient {
+                    id: i.id,
+                    ingredient: i.ingredient.map(to_public),
+                    text: i.text,
+                    amount: i.amount,
+                    amount_prefix: i.amount_prefix,
+                    unit: i.unit,
+                    display_name: i.display_name,
+                })
+                .collect(),
+            steps: s.steps,
+        })
+        .collect())
 }
 
 /// Every public response (also errors and 429) must not be indexed or cached:

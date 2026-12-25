@@ -136,10 +136,10 @@ pub struct ImageRef {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RecipeIngredient {
+pub struct RecipeIngredient<I = IngredientRef> {
     #[serde(skip_deserializing, default)]
     pub id: i64,
-    pub ingredient: Option<IngredientRef>,
+    pub ingredient: Option<I>,
     pub text: Option<String>,
     pub amount: Option<String>,
     pub amount_prefix: Option<String>,
@@ -152,11 +152,11 @@ pub struct RecipeIngredient {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Section {
+pub struct Section<I = IngredientRef> {
     #[serde(skip_deserializing, default)]
     pub id: i64,
     pub name: Option<String>,
-    pub ingredients: Vec<RecipeIngredient>,
+    pub ingredients: Vec<RecipeIngredient<I>>,
     pub steps: Vec<String>,
 }
 

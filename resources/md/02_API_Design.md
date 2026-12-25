@@ -1134,6 +1134,10 @@ Revokes a link (sets its `revoked_at`); from then on it answers `410`. Revoking 
 }
 ```
 
+The ingredient lines are those of [`GET /recipes/:id`](#get-apiv1recipesid), but `ingredient` also carries the plural from the catalog, which
+needs a login: `{ "id": 12, "name": "Karotte", "plural": "Karotten", "weightPlural": true }`. Both are `null` as in
+[`GET /ingredients`](#get-apiv1ingredients) when the catalog has none (Foodly-FE #896).
+
 `notes` are the recipe's own notes (shown under the title, part of the content). **Not included:** the recipe id, owner and any other user id, editors, viewers, groups, ratings, comments, personal notes (`/notes/me`), `myRole`, `myAccessSince`.
 
 Every response of `/api/v1/public/*` (also errors and `429`) carries `X-Robots-Tag: noindex` and `Cache-Control: no-store`. Rate limited per client IP (same key as the auth limits, see `RATE_LIMIT_MODE`): a burst of 30 requests, then one per second (60 per minute sustained); beyond that `429`.

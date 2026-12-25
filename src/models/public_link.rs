@@ -41,6 +41,18 @@ pub struct PublicAuthor {
     pub display_name: String,
 }
 
+/// A catalog ingredient in the public view. The catalog itself needs a login,
+/// so the plural comes along, with names and `null`s as in `GET /ingredients`
+/// (Foodly-FE #896).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicIngredientRef {
+    pub id: i64,
+    pub name: String,
+    pub plural: Option<String>,
+    pub weight_plural: Option<bool>,
+}
+
 /// A recipe as `GET /public/recipes/{token}` shows it: the recipe content
 /// only. No ids of users, no shares, ratings, comments or personal notes.
 /// `notes` are the recipe's own notes (its description), not personal notes.
@@ -61,7 +73,7 @@ pub struct PublicRecipe {
     pub notes: Vec<String>,
     pub main_image: Option<ImageRef>,
     pub images: Vec<ImageRef>,
-    pub sections: Vec<Section>,
+    pub sections: Vec<Section<PublicIngredientRef>>,
     pub nutrition: Option<Nutrition>,
     pub updated_at: String,
 }
