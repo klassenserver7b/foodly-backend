@@ -18,7 +18,7 @@ use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::{patch, post},
+    routing::{patch, post, put},
 };
 use chrono::{Datelike, NaiveDate};
 use diesel::prelude::*;
@@ -28,7 +28,7 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
 use crate::api::rest::groups::visible_group;
 use crate::api::rest::meal_slots::{
-    self, meal_of_slot, plan_slots, slot_not_in_plan, slot_of_meal,
+    self, PlanLock, locked_plan, meal_of_slot, plan_slots, slot_not_in_plan, slot_of_meal,
 };
 use crate::models::meal_plan::{
     CopyMealPlan, CreateMealPlanEntry, Meal, MealPlanCopyResult, MealPlanEntry, MealPlanList,
@@ -51,7 +51,15 @@ pub fn router() -> Router<AppState> {
         .route("/entries", post(create_entry))
         .route("/entries/{id}", patch(update_entry).delete(delete_entry))
         .route("/copy", post(copy_entries))
-        .route("/slots", axum::routing::get(meal_slots::list_slots))
+        .route(
+            "/slots",
+            axum::routing::get(meal_slots::list_slots).post(meal_slots::create_slot),
+        )
+        .route("/slots/order", put(meal_slots::order_slots))
+        .route(
+            "/slots/{id}",
+            patch(meal_slots::update_slot).delete(meal_slots::delete_slot),
+        )
 }
 
 /// The plan an entry belongs to.
@@ -74,22 +82,6 @@ impl Plan {
             Self::Personal(_) => None,
             Self::Group(g_id) => Some(g_id),
         }
-    }
-}
-
-/// The caller's personal plan, or the group's plan if the caller is one of
-/// its persons (404 otherwise).
-async fn plan_for(
-    conn: &mut AsyncPgConnection,
-    u_id: i64,
-    group_id: Option<i64>,
-) -> Result<Plan, AppError> {
-    match group_id {
-        Some(g_id) => {
-            visible_group(conn, g_id, u_id).await?;
-            Ok(Plan::Group(g_id))
-        }
-        None => Ok(Plan::Personal(u_id)),
     }
 }
 
@@ -375,7 +367,7 @@ async fn place(
         )),
         (Some(Some(id)), None) => {
             let slots = plan_slots(conn, plan).await?;
-            let meal = meal_of_slot(&slots, id).ok_or_else(slot_not_in_plan)?;
+            let meal = meal_of_slot(&slots, id).ok_or_else(|| slot_not_in_plan("slotId"))?;
             Ok((Some(id), meal))
         }
         (Some(None), None) => Ok((None, current.map_or(Meal::Dinner, |(_, meal)| meal))),
@@ -446,7 +438,7 @@ async fn create_entry(
     let mut conn = state.pool.get().await?;
     let id = conn
         .transaction::<_, AppError, _>(async move |conn| {
-            let plan = plan_for(conn, u_id, payload.group_id).await?;
+            let plan = locked_plan(conn, u_id, payload.group_id, PlanLock::Entries).await?;
             if let Some(recipe_id) = payload.recipe_id {
                 check_recipe_visible(conn, plan, recipe_id).await?;
             }
@@ -475,7 +467,7 @@ async fn create_entry(
     Ok((StatusCode::CREATED, Json(entry)))
 }
 
-type ServingsValue = diesel::expression::SqlLiteral<
+pub type ServingsValue = diesel::expression::SqlLiteral<
     Nullable<diesel::sql_types::Numeric>,
     diesel::expression::UncheckedBind<
         diesel::expression::SqlLiteral<Nullable<diesel::sql_types::Numeric>>,
@@ -484,7 +476,7 @@ type ServingsValue = diesel::expression::SqlLiteral<
 >;
 
 /// `servings` for an insert or update (see the module docs).
-fn servings_value(servings: Option<f64>) -> ServingsValue {
+pub fn servings_value(servings: Option<f64>) -> ServingsValue {
     diesel::dsl::sql::<Nullable<diesel::sql_types::Numeric>>("CAST(")
         .bind::<Nullable<Double>, _>(servings)
         .sql(" AS numeric)")
@@ -507,38 +499,37 @@ async fn editable_entry(
     id: i64,
 ) -> Result<Editable, AppError> {
     let not_found = || AppError::NotFound("Meal plan entry not found".into());
-    let (user_id, group_id, date, slot_id, meal, recipe_id): (
-        Option<i64>,
-        Option<i64>,
-        NaiveDate,
-        Option<i64>,
-        String,
-        Option<i64>,
-    ) = meal_plan_entries::table
-        .filter(meal_plan_entries::id.eq(id))
-        .select((
-            meal_plan_entries::user_id,
-            meal_plan_entries::group_id,
-            meal_plan_entries::date,
-            meal_plan_entries::slot_id,
-            meal_plan_entries::meal,
-            meal_plan_entries::recipe_id,
-        ))
-        .for_no_key_update()
+    // An entry never changes its plan, so that is safe to read without a lock.
+    let (user_id, group_id): (Option<i64>, Option<i64>) = meal_plan_entries::table
+        .find(id)
+        .select((meal_plan_entries::user_id, meal_plan_entries::group_id))
         .first(conn)
         .await
         .optional()?
         .ok_or_else(not_found)?;
-    let plan = match (user_id, group_id) {
-        (Some(owner), _) if owner == u_id => Plan::Personal(owner),
-        (None, Some(g_id)) => {
-            visible_group(conn, g_id, u_id)
-                .await
-                .map_err(|_| not_found())?;
-            Plan::Group(g_id)
-        }
-        _ => return Err(not_found()),
-    };
+    if user_id.is_some_and(|owner| owner != u_id) {
+        return Err(not_found());
+    }
+    let plan = locked_plan(conn, u_id, group_id, PlanLock::Entries)
+        .await
+        .map_err(|e| match e {
+            AppError::NotFound(_) => not_found(),
+            e => e,
+        })?;
+    let (date, slot_id, meal, recipe_id): (NaiveDate, Option<i64>, String, Option<i64>) =
+        meal_plan_entries::table
+            .find(id)
+            .select((
+                meal_plan_entries::date,
+                meal_plan_entries::slot_id,
+                meal_plan_entries::meal,
+                meal_plan_entries::recipe_id,
+            ))
+            .for_no_key_update()
+            .first(conn)
+            .await
+            .optional()?
+            .ok_or_else(not_found)?;
     let meal = Meal::from_db(&meal)
         .ok_or_else(|| AppError::Internal(anyhow::anyhow!("unknown meal {meal:?}")))?;
     Ok(Editable {
@@ -636,13 +627,35 @@ async fn delete_entry(
     let mut conn = state.pool.get().await?;
     conn.transaction::<_, AppError, _>(async move |conn| {
         editable_entry(conn, u_id, id).await?;
-        diesel::delete(meal_plan_entries::table.find(id))
-            .execute(conn)
-            .await?;
-        Ok(())
+        delete_entries(conn, &[id]).await
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes entries. That clears them from the sources of shopping list items,
+/// which bumps those lists' versions. So both are locked first, in the order in
+/// which adding items does it, or the two at the same moment would deadlock.
+pub async fn delete_entries(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<(), AppError> {
+    // As strong as the deletion needs it: waiting for that later would be too late.
+    diesel::sql_query("SELECT id FROM meal_plan_entries WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+        .bind::<Array<BigInt>, _>(ids)
+        .execute(conn)
+        .await?;
+    diesel::sql_query(
+        "SELECT l.id FROM shopping_lists l
+         WHERE l.id IN (SELECT i.list_id FROM shopping_list_items i
+                        JOIN shopping_list_item_sources s ON s.item_id = i.id
+                        WHERE s.meal_plan_entry_id = ANY($1))
+         ORDER BY l.id FOR UPDATE",
+    )
+    .bind::<Array<BigInt>, _>(ids)
+    .execute(conn)
+    .await?;
+    diesel::delete(meal_plan_entries::table.filter(meal_plan_entries::id.eq_any(ids)))
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 #[derive(QueryableByName)]
@@ -668,7 +681,7 @@ async fn copy_entries(
     let mut conn = state.pool.get().await?;
     let (ids, skipped) = conn
         .transaction::<_, AppError, _>(async move |conn| {
-            let plan = plan_for(conn, u_id, payload.group_id).await?;
+            let plan = locked_plan(conn, u_id, payload.group_id, PlanLock::Entries).await?;
             let slots = plan_slots(conn, plan).await?;
             // Read the whole source first: a target overlapping the source must not
             // copy the copies again.

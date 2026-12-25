@@ -15879,6 +15879,396 @@ mod meal_plan {
             ]
         );
     }
+
+    fn new_slot(name: &str) -> Value {
+        json!({ "name": name, "icon": "lucide:cookie", "color": "#112233" })
+    }
+
+    async fn add_slot(app: &axum::Router, token: &str, body: Value) -> (StatusCode, Value) {
+        call(app, token, "POST", "/meal-plan/slots", Some(body)).await
+    }
+
+    fn assert_code(answer: &(StatusCode, Value), status: StatusCode, code: &str) {
+        assert_eq!(answer.0, status, "{}", answer.1);
+        assert_eq!(answer.1["error"]["code"], code);
+    }
+
+    // AC 1, 2, 5 (#842)
+    #[tokio::test]
+    async fn slots_are_created_and_changed_within_the_rules() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let wg = group(&app, &anna, &[]).await;
+
+        let full = json!({
+            "name": "  Kaffee  ", "icon": "fluent:hot-beverage", "color": "#AABBCC",
+            "time": "15:30", "defaultServings": 2.555
+        });
+        let (status, slot) = add_slot(&app, &anna, full).await;
+        assert_eq!(status, StatusCode::CREATED, "{slot}");
+        assert_eq!(
+            slot,
+            json!({
+                "id": slot["id"], "groupId": null, "name": "Kaffee", "icon": "fluent:hot-beverage",
+                "color": "#aabbcc", "position": 3, "time": "15:30", "defaultServings": 2.56,
+                "entryCount": 0
+            })
+        );
+        let path = format!("/meal-plan/slots/{}", slot["id"]);
+        for (field, value) in [
+            ("name", json!("  ")),
+            ("name", json!("x".repeat(31))),
+            ("icon", json!("coffee")),
+            ("icon", json!("svg:abc")),
+            ("color", json!("red")),
+            ("color", json!("#12345")),
+            ("time", json!("24:00")),
+            ("time", json!("7:30")),
+            ("defaultServings", json!(0)),
+            ("defaultServings", json!(10_000)),
+        ] {
+            let mut body = new_slot("Neu");
+            body[field] = value.clone();
+            let (status, answer) = add_slot(&app, &anna, body).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{field}: {answer}"
+            );
+            let body = json!({ field: value });
+            let (status, _) = call(&app, &anna, "PATCH", &path, Some(body)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}");
+        }
+        let body = json!({ "groupId": wg });
+        let (status, _) = call(&app, &anna, "PATCH", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Taken in this plan, whatever the case; free in another one.
+        let taken = add_slot(&app, &anna, new_slot("FRÜHSTÜCK")).await;
+        assert_code(&taken, StatusCode::CONFLICT, "SLOT_NAME_TAKEN");
+        let body = json!({ "name": "mittag" });
+        let taken = call(&app, &anna, "PATCH", &path, Some(body)).await;
+        assert_code(&taken, StatusCode::CONFLICT, "SLOT_NAME_TAKEN");
+        let mut in_group = new_slot("Kaffee");
+        in_group["groupId"] = json!(wg);
+        let (status, _) = add_slot(&app, &anna, in_group).await;
+        assert_eq!(status, StatusCode::CREATED);
+        // Its own name in another spelling is no clash; null clears.
+        let body = json!({ "name": "KAFFEE", "color": "#000000", "icon": "tabler:cup",
+                           "time": null, "defaultServings": null });
+        let (status, changed) = call(&app, &anna, "PATCH", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{changed}");
+        assert_eq!(changed["name"], "KAFFEE");
+        assert_eq!(changed["color"], "#000000");
+        assert_eq!(changed["icon"], "tabler:cup");
+        assert!(changed["time"].is_null());
+        assert!(changed["defaultServings"].is_null());
+
+        for n in 5..=12 {
+            let (status, _) = add_slot(&app, &anna, new_slot(&format!("Slot {n}"))).await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+        let full = add_slot(&app, &anna, new_slot("Slot 13")).await;
+        assert_code(&full, StatusCode::CONFLICT, "TOO_MANY_SLOTS");
+    }
+
+    // Q2 and AC 3 (#842)
+    #[tokio::test]
+    async fn a_time_places_a_slot_once_and_the_order_can_be_set() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let wg = group(&app, &anna, &[]).await;
+        let own = slots(&app, &anna, None).await;
+        let order = async || {
+            let all = slots(&app, &anna, None).await;
+            let positions: Vec<_> = all
+                .iter()
+                .map(|s| s["position"].as_i64().unwrap())
+                .collect();
+            assert_eq!(positions, (0..).take(all.len()).collect::<Vec<i64>>());
+            names(&all).join(" ")
+        };
+        let patch = async |slot: &Value, body: Value| {
+            let path = format!("/meal-plan/slots/{}", slot["id"]);
+            let (status, body) = call(&app, &anna, "PATCH", &path, Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        };
+        patch(&own[2], json!({ "time": "18:00" })).await;
+        let mut coffee = new_slot("Kaffee");
+        coffee["time"] = json!("15:00");
+        let (_, coffee) = add_slot(&app, &anna, coffee).await;
+        assert_eq!(order().await, "Frühstück Mittag Kaffee Abend");
+        patch(&coffee, json!({ "time": "20:00" })).await;
+        assert_eq!(order().await, "Frühstück Mittag Abend Kaffee");
+
+        // By hand; then neither a change without a time nor the same time moves it.
+        let ids = |slots: &[&Value]| slots.iter().map(|s| s["id"].clone()).collect::<Vec<_>>();
+        let put = async |ids: Vec<Value>| {
+            let body = json!({ "ids": ids });
+            call(&app, &anna, "PUT", "/meal-plan/slots/order", Some(body)).await
+        };
+        let (status, body) = put(ids(&[&coffee, &own[2], &own[1], &own[0]])).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            names(body["data"].as_array().unwrap()),
+            ["Kaffee", "Abend", "Mittag", "Frühstück"]
+        );
+        patch(&coffee, json!({ "name": "Tee", "time": "20:00" })).await;
+        patch(&coffee, json!({ "time": null })).await;
+        assert_eq!(order().await, "Tee Abend Mittag Frühstück");
+
+        let foreign = slots(&app, &anna, Some(wg)).await[0].clone();
+        for wrong in [
+            vec![],
+            ids(&[&own[0], &own[1], &own[2]]),
+            ids(&[&own[0], &own[1], &own[2], &own[2]]),
+            ids(&[&own[0], &own[1], &own[2], &foreign]),
+            ids(&[&own[0], &own[1], &own[2], &coffee, &foreign]),
+        ] {
+            assert_code(&put(wrong).await, StatusCode::CONFLICT, "SLOTS_CHANGED");
+        }
+        assert_eq!(order().await, "Tee Abend Mittag Frühstück");
+    }
+
+    // AC 4, 5 (#842)
+    #[tokio::test]
+    async fn deleting_a_slot_moves_or_deletes_its_entries() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let wg = group(&app, &anna, &[]).await;
+        let own = slots(&app, &anna, None).await;
+        let of_group = slots(&app, &anna, Some(wg)).await;
+        for (date, meal, text) in [
+            ("2026-12-21", "dinner", "a"),
+            ("2026-12-21", "lunch", "m1"),
+            ("2026-12-21", "lunch", "m2"),
+            ("2026-12-22", "lunch", "m3"),
+            ("2026-12-22", "breakfast", "f"),
+        ] {
+            let body = json!({ "date": date, "meal": meal, "text": text });
+            let (status, entry) = add(&app, &anna, body).await;
+            assert_eq!(status, StatusCode::CREATED);
+            // Out and back in: m1 comes after m2, against the order of the ids.
+            if text == "m2" {
+                let m1 = entry["id"].as_i64().unwrap() - 1;
+                for body in [json!({ "slotId": null }), json!({ "meal": "lunch" })] {
+                    let path = format!("/meal-plan/entries/{m1}");
+                    let (status, _) = call(&app, &anna, "PATCH", &path, Some(body)).await;
+                    assert_eq!(status, StatusCode::OK);
+                }
+            }
+        }
+        let week = async || {
+            let (_, week) = list(&app, &anna, "from=2026-12-21&to=2026-12-27").await;
+            let entries = week["data"].as_array().unwrap().iter();
+            let entries = entries.map(|e| {
+                let text = e["text"].as_str().unwrap();
+                format!("{text} {} {}", e["meal"].as_str().unwrap(), e["position"])
+            });
+            entries.collect::<Vec<_>>()
+        };
+        let delete = async |slot: &Value, query: &str| {
+            let path = format!("/meal-plan/slots/{}{query}", slot["id"]);
+            call(&app, &anna, "DELETE", &path, None).await
+        };
+        let before = week().await;
+        let answer = delete(&own[1], "").await;
+        assert_code(&answer, StatusCode::CONFLICT, "SLOT_NOT_EMPTY");
+        let answer = delete(&own[1], &format!("?moveTo={}", of_group[0]["id"])).await;
+        assert_code(
+            &answer,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "SLOT_NOT_IN_PLAN",
+        );
+        for query in [
+            format!("?moveTo={}", own[1]["id"]),
+            format!("?moveTo={}&entries=delete", own[2]["id"]),
+        ] {
+            let (status, _) = delete(&own[1], &query).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        assert_eq!(week().await, before);
+
+        let (status, _) = delete(&own[1], &format!("?moveTo={}", own[2]["id"])).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            week().await,
+            [
+                "a dinner 0",
+                "m2 dinner 1",
+                "m1 dinner 2",
+                "f breakfast 0",
+                "m3 dinner 0"
+            ]
+        );
+        let (status, _) = delete(&own[1], "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = delete(&own[2], "?entries=delete").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(week().await, ["f breakfast 0"]);
+        let answer = delete(&own[0], "?entries=delete").await;
+        assert_code(&answer, StatusCode::CONFLICT, "LAST_SLOT");
+        assert_eq!(week().await, ["f breakfast 0"]);
+
+        // An empty one goes without a word on its entries.
+        let (status, _) = delete(&of_group[1], "").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(slots(&app, &anna, Some(wg)).await.len(), 2);
+    }
+
+    // AC 6 (#842)
+    #[tokio::test]
+    async fn every_person_of_a_group_manages_its_slots() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+        let wg = group(&app, &anna, &[ben_id]).await;
+        let personal = slots(&app, &anna, None).await[0]["id"].clone();
+        for (token, name, allowed) in [
+            (&anna, "Snack", true),
+            (&ben, "Kaffee", true),
+            (&carl, "Tee", false),
+        ] {
+            let expect = |status| {
+                if allowed {
+                    status
+                } else {
+                    StatusCode::NOT_FOUND
+                }
+            };
+            let of_group = slots(&app, &anna, Some(wg)).await;
+            let mut body = new_slot(name);
+            body["groupId"] = json!(wg);
+            let (status, _) = add_slot(&app, token, body).await;
+            assert_eq!(status, expect(StatusCode::CREATED));
+            let mut ids: Vec<_> = slots(&app, &anna, Some(wg)).await;
+            ids.reverse();
+            let ids: Vec<_> = ids.iter().map(|s| s["id"].clone()).collect();
+            let body = json!({ "groupId": wg, "ids": ids });
+            let (status, _) = call(&app, token, "PUT", "/meal-plan/slots/order", Some(body)).await;
+            assert_eq!(status, expect(StatusCode::OK));
+            let path = format!("/meal-plan/slots/{}", of_group[0]["id"]);
+            let body = json!({ "color": "#000000" });
+            let (status, _) = call(&app, token, "PATCH", &path, Some(body)).await;
+            assert_eq!(status, expect(StatusCode::OK));
+            let (status, _) = call(&app, token, "DELETE", &path, None).await;
+            assert_eq!(status, expect(StatusCode::NO_CONTENT));
+        }
+        // A personal plan is nobody else's.
+        let path = format!("/meal-plan/slots/{personal}");
+        for (method, body) in [("PATCH", Some(json!({ "name": "X" }))), ("DELETE", None)] {
+            let (status, _) = call(&app, &ben, method, &path, body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_planned_entries_while_shopping_for_them_works() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let soup = recipe(&app, &anna, "Suppe", None).await;
+        let body = json!({ "name": "Einkauf" });
+        let (_, list) = call(&app, &anna, "POST", "/shopping-lists", Some(body)).await;
+        let items = format!("/shopping-lists/{}/items", list["id"]);
+        for round in 0..10 {
+            let (_, slot) = add_slot(&app, &anna, new_slot(&format!("Neu {round}"))).await;
+            let mut wanted = Vec::new();
+            for n in 0..8 {
+                let entry = json!({ "date": "2026-12-21", "slotId": slot["id"], "recipeId": soup });
+                let (status, entry) = add(&app, &anna, entry).await;
+                assert_eq!(status, StatusCode::CREATED, "{entry}");
+                wanted.push(json!({
+                    "name": format!("Zutat {n}"), "recipeId": soup, "mealPlanEntryId": entry["id"]
+                }));
+            }
+            let first = Some(json!({ "items": wanted }));
+            let (status, body) = call(&app, &anna, "POST", &items, first).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            wanted.reverse();
+            let whole_slot = format!("/meal-plan/slots/{}?entries=delete", slot["id"]);
+            let path = if round % 2 == 0 {
+                whole_slot.clone()
+            } else {
+                format!("/meal-plan/entries/{}", wanted[0]["mealPlanEntryId"])
+            };
+            let again = Some(json!({ "items": wanted }));
+            let (added, deleted) = tokio::join!(
+                call(&app, &anna, "POST", &items, again),
+                call(&app, &anna, "DELETE", &path, None),
+            );
+            assert_eq!(deleted.0, StatusCode::NO_CONTENT, "{}", deleted.1);
+            // Too late, the entries are gone: said so, no server error.
+            assert!(
+                matches!(added.0, StatusCode::OK | StatusCode::UNPROCESSABLE_ENTITY),
+                "{}",
+                added.1
+            );
+            // A plan has at most 12 slots.
+            if round % 2 == 1 {
+                let (status, _) = call(&app, &anna, "DELETE", &whole_slot, None).await;
+                assert_eq!(status, StatusCode::NO_CONTENT);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn parallel_slot_changes_keep_the_rules() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let same = add_two_slots(&app, &anna, "Kaffee", "kaffee").await;
+        assert_eq!(
+            same.iter().filter(|s| **s == StatusCode::CREATED).count(),
+            1
+        );
+        assert_eq!(
+            same.iter().filter(|s| **s == StatusCode::CONFLICT).count(),
+            1
+        );
+
+        // An entry on its way into a slot that is being emptied is moved along or refused.
+        // It never ends up without a slot.
+        let mut target = slots(&app, &anna, None).await[2]["id"].clone();
+        for round in 0..5 {
+            let (_, next) = add_slot(&app, &anna, new_slot(&format!("Neu {round}"))).await;
+            let new = json!({ "date": "2026-12-21", "slotId": target, "text": "X" });
+            let path = format!("/meal-plan/slots/{target}?moveTo={}", next["id"]);
+            let (one, two, deleted) = tokio::join!(
+                add(&app, &anna, new.clone()),
+                add(&app, &anna, new),
+                call(&app, &anna, "DELETE", &path, None),
+            );
+            assert_eq!(deleted.0, StatusCode::NO_CONTENT, "{}", deleted.1);
+            for answer in [one, two] {
+                if answer.0 != StatusCode::CREATED {
+                    assert_code(
+                        &answer,
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "SLOT_NOT_IN_PLAN",
+                    );
+                }
+            }
+            let (_, day) = list(&app, &anna, "from=2026-12-21&to=2026-12-21").await;
+            for entry in day["data"].as_array().unwrap() {
+                assert_eq!(entry["slotId"], next["id"], "{entry}");
+            }
+            target = next["id"].clone();
+        }
+    }
+
+    async fn add_two_slots(app: &axum::Router, token: &str, a: &str, b: &str) -> [StatusCode; 2] {
+        let (a, b) = tokio::join!(
+            add_slot(app, token, new_slot(a)),
+            add_slot(app, token, new_slot(b))
+        );
+        [a.0, b.0]
+    }
 }
 
 // ─── Shopping lists (Foodly-FE #659) ────────────────────────────────────

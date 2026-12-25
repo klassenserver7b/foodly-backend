@@ -96,6 +96,57 @@ pub struct MealSlotList {
     pub data: Vec<MealSlot>,
 }
 
+/// Body of `POST /meal-plan/slots`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateMealSlot {
+    pub group_id: Option<i64>,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub time: Option<String>,
+    pub default_servings: Option<f64>,
+}
+
+/// Body of `PATCH /meal-plan/slots/{id}`: absent fields stay, `null` clears
+/// `time` and `defaultServings`. The plan is fixed; `groupId` is only read to
+/// reject it with a clear message.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateMealSlot {
+    pub name: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub time: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub default_servings: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "present")]
+    pub group_id: Option<Option<IgnoredAny>>,
+}
+
+/// Body of `PUT /meal-plan/slots/order`: all slots of the plan in their new order.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderMealSlots {
+    pub group_id: Option<i64>,
+    pub ids: Vec<i64>,
+}
+
+/// Query of `DELETE /meal-plan/slots/{id}`: what happens to its entries.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteMealSlot {
+    pub move_to: Option<i64>,
+    pub entries: Option<SlotEntries>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SlotEntries {
+    Delete,
+}
+
 /// Response of `POST /meal-plan/copy`: the new entries and how many were left
 /// out because their recipe is not visible to the plan.
 #[derive(Debug, Serialize)]

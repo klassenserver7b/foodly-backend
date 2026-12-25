@@ -5,8 +5,8 @@
 //! Adding items merges on the server: an open item with the same catalog
 //! ingredient and the same unit, or a unit of the same dimension (g/kg,
 //! ml/l), is summed up and gets the new source. Every write locks the list
-//! row first, so two people adding the same ingredient at once still end up
-//! with one item.
+//! row before reading or changing its items, so two people adding the same
+//! ingredient at once still end up with one item.
 //!
 //! Each list has its own category order and remembers, per ingredient, a
 //! category other than the default (Foodly-FE #856, [`set_category`]).
@@ -1010,6 +1010,23 @@ async fn add_items(
 
     let mut conn = state.pool.get().await?;
     conn.transaction::<_, AppError, _>(async move |conn| {
+        // Recipes, entries, list, each by id: deleting a recipe or plan entries (`delete_entries`)
+        // locks in this order, too.
+        diesel::sql_query("SELECT id FROM recipes WHERE id = ANY($1) ORDER BY id FOR KEY SHARE")
+            .bind::<Array<BigInt>, _>(items.iter().filter_map(|i| i.recipe_id).collect::<Vec<_>>())
+            .execute(conn)
+            .await?;
+        diesel::sql_query(
+            "SELECT id FROM meal_plan_entries WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+        )
+        .bind::<Array<BigInt>, _>(
+            items
+                .iter()
+                .filter_map(|i| i.meal_plan_entry_id)
+                .collect::<Vec<_>>(),
+        )
+        .execute(conn)
+        .await?;
         // The row lock makes concurrent batches on this list wait for each other.
         accessible_list(conn, u_id, id, true).await?;
         for item in &items {

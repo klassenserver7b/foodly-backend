@@ -319,7 +319,7 @@ A row of the days of one plan (Foodly-FE #841). Every plan has 1 to 12.
 | `id`              | `int`              | Server-assigned.                                                   |
 | `groupId`         | `GroupId \| null`  | `null` = personal plan of the user.                                |
 | `name`            | `string`           | Trimmed, 1–30 characters, unique per plan without regard to case.  |
-| `icon`            | `string`           | Icon reference as in tags (`lucide:…`, `tabler:…`, emoji).         |
+| `icon`            | `string`           | Icon reference as in tags (`lucide:…`, `tabler:…`, `fluent:…`).         |
 | `color`           | `string`           | `#rrggbb`.                                                         |
 | `position`        | `int`              | Order within the plan.                                             |
 | `time`            | `string \| null`   | `HH:MM`, local.                                                    |

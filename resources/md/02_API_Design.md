@@ -1910,6 +1910,54 @@ The slots of all the caller's plans: the personal plan first, then the groups', 
 ```
 `time` (`HH:MM`, local) and `defaultServings` may be `null`. `entryCount` counts all entries, past ones too.
 
+Every person of a plan manages its slots (#842). Someone else's slot or group is `404`.
+
+### `POST /api/v1/meal-plan/slots`
+
+```json
+{ "groupId": 4, "name": "Kaffee", "icon": "lucide:coffee", "color": "#f59e0b", "time": "15:30", "defaultServings": 2 }
+```
+`groupId` omitted or `null` = personal plan; `time` and `defaultServings` optional. With a `time` the slot is put before
+the first slot with a later one, without a later one or without a `time` at the end.
+
+**Response `201 Created`:** the `MealSlot`.
+
+**Errors:**
+- `422` — `name` (trimmed) not 1–30 characters, `icon` not `lucide:`, `tabler:` or `fluent:` with a name, `color` not
+  `#rrggbb`, `time` not `HH:MM`, `defaultServings` outside 0.01–9999.99.
+- `409` with `code: "SLOT_NAME_TAKEN"` — another slot of this plan has the name, regardless of case.
+- `409` with `code: "TOO_MANY_SLOTS"` — the plan has 12 slots.
+
+### `PATCH /api/v1/meal-plan/slots/:id`
+
+The same fields without `groupId` (`422`), every one optional; `null` clears `time` and `defaultServings`. A new `time`
+places the slot like on creation, once: afterwards the order set by hand counts, and a request without `time`, with
+`null` or with the time the slot already has moves nothing.
+
+**Response `200 OK`:** the `MealSlot`. The `position` of other slots may have changed, too. **Errors:** as above.
+
+### `PUT /api/v1/meal-plan/slots/order`
+
+```json
+{ "groupId": 4, "ids": [9, 7, 8] }
+```
+`ids` must be exactly the slots of the plan, else `409` with `code: "SLOTS_CHANGED"` and nothing changes.
+
+**Response `200 OK`:** `{ "data": [MealSlot, …] }`, the plan's slots in the new order.
+
+### `DELETE /api/v1/meal-plan/slots/:id[?moveTo=8 | ?entries=delete]`
+
+`moveTo` appends the slot's entries to another slot of the plan, day by day in their order; `entries=delete` deletes
+them with the slot. Either happens together with the deletion or not at all.
+
+**Response `204 No Content`.**
+
+**Errors:**
+- `409` with `code: "SLOT_NOT_EMPTY"` — neither parameter and the slot has entries, past ones too.
+- `409` with `code: "LAST_SLOT"` — a plan keeps at least one slot.
+- `422` — `moveTo` is the slot itself or comes together with `entries`; with `code: "SLOT_NOT_IN_PLAN"` when it is not a
+  slot of this plan.
+
 ### `POST /api/v1/meal-plan/copy`
 
 ```json
@@ -2634,6 +2682,10 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PATCH`  | `/api/v1/meal-plan/entries/:id`       | yes  | Move or change an entry                          |
 | `DELETE` | `/api/v1/meal-plan/entries/:id`       | yes  | Delete an entry                                  |
 | `GET`    | `/api/v1/meal-plan/slots`             | yes  | Slots of all the caller's plans                  |
+| `POST`   | `/api/v1/meal-plan/slots`             | yes  | Create a slot                                    |
+| `PATCH`  | `/api/v1/meal-plan/slots/:id`         | yes  | Change a slot                                    |
+| `PUT`    | `/api/v1/meal-plan/slots/order`       | yes  | Reorder the slots of a plan                      |
+| `DELETE` | `/api/v1/meal-plan/slots/:id`         | yes  | Delete a slot, moving or deleting its entries    |
 | `POST`   | `/api/v1/meal-plan/copy`              | yes  | Copy a date range within one plan                |
 | `GET`    | `/api/v1/shopping-lists`              | yes  | Own and group shopping lists with counts         |
 | `POST`   | `/api/v1/shopping-lists`              | yes  | Create a list                                    |
