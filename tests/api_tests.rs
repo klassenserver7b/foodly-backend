@@ -16269,6 +16269,226 @@ mod meal_plan {
         );
         [a.0, b.0]
     }
+
+    async fn copy(app: &axum::Router, token: &str, extra: Value) -> (StatusCode, Value) {
+        let mut body =
+            json!({ "from": "2026-12-21", "to": "2026-12-27", "targetFrom": "2026-12-28" });
+        let fields = extra.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(fields);
+        call(app, token, "POST", "/meal-plan/copy", Some(body)).await
+    }
+
+    /// `text date slotId position meal` of each entry.
+    fn places(answer: &Value) -> Vec<(Value, Value, Value, Value, Value)> {
+        let data = answer["data"].as_array().unwrap().iter();
+        let of = |e: &Value, field: &str| e[field].clone();
+        data.map(|e| {
+            (
+                of(e, "text"),
+                of(e, "date"),
+                of(e, "slotId"),
+                of(e, "position"),
+                of(e, "meal"),
+            )
+        })
+        .collect()
+    }
+
+    // AC 2 and the skipping (#843)
+    #[tokio::test]
+    async fn copy_into_another_plan_goes_by_slot_name() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, anna_id) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let wg = group(&app, &ben, &[anna_id]).await;
+        let own = slots(&app, &anna, None).await;
+        let of_group = slots(&app, &anna, Some(wg)).await;
+        let path = format!("/meal-plan/slots/{}", of_group[2]["id"]);
+        let body = json!({ "name": "ABEND" });
+        let (status, _) = call(&app, &ben, "PATCH", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+        // The first slot of the day, so "breakfast" for apps without slots.
+        let (_, snack) = add_slot(&app, &anna, new_slot("Snack")).await;
+        let mut ids = vec![snack["id"].clone()];
+        ids.extend(own.iter().map(|s| s["id"].clone()));
+        let body = json!({ "ids": ids });
+        let (status, _) = call(&app, &anna, "PUT", "/meal-plan/slots/order", Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+        let secret = recipe(&app, &anna, "Nur meins", None).await;
+        for (date, slot, content) in [
+            ("2026-12-21", &own[2]["id"], json!({ "text": "a1" })),
+            ("2026-12-21", &own[2]["id"], json!({ "text": "a2" })),
+            ("2026-12-21", &own[2]["id"], json!({ "recipeId": secret })),
+            ("2026-12-23", &snack["id"], json!({ "text": "Apfel" })),
+            ("2026-12-24", &Value::Null, json!({ "text": "Idee" })),
+        ] {
+            let mut body = json!({ "date": date, "slotId": slot });
+            let fields = content.as_object().unwrap().clone();
+            body.as_object_mut().unwrap().extend(fields);
+            assert_eq!(add(&app, &anna, body).await.0, StatusCode::CREATED);
+        }
+        // Already there: the copies come after it.
+        let there = json!({
+            "groupId": wg, "date": "2026-12-28", "slotId": of_group[2]["id"], "text": "da"
+        });
+        assert_eq!(add(&app, &ben, there).await.0, StatusCode::CREATED);
+        let week = "from=2026-12-21&to=2026-12-27";
+        let (_, before) = list(&app, &anna, week).await;
+
+        let (status, copied) = copy(&app, &anna, json!({ "target": { "groupId": wg } })).await;
+        assert_eq!(status, StatusCode::OK, "{copied}");
+        assert_eq!(copied["skipped"], 1);
+        let evening = of_group[2]["id"].clone();
+        assert_eq!(
+            places(&copied),
+            [
+                (
+                    json!("a1"),
+                    json!("2026-12-28"),
+                    evening.clone(),
+                    json!(1),
+                    json!("dinner")
+                ),
+                (
+                    json!("a2"),
+                    json!("2026-12-28"),
+                    evening,
+                    json!(2),
+                    json!("dinner")
+                ),
+                (
+                    json!("Apfel"),
+                    json!("2026-12-30"),
+                    Value::Null,
+                    json!(0),
+                    json!("breakfast")
+                ),
+                (
+                    json!("Idee"),
+                    json!("2026-12-31"),
+                    Value::Null,
+                    json!(0),
+                    json!("dinner")
+                ),
+            ]
+        );
+        for entry in copied["data"].as_array().unwrap() {
+            assert_eq!(entry["groupId"], wg);
+            assert_eq!(entry["createdBy"], anna_id);
+        }
+        assert_eq!(list(&app, &anna, week).await.1, before);
+
+        // Back into the personal plan.
+        let body = json!({
+            "groupId": wg, "from": "2026-12-28", "to": "2026-12-28", "targetFrom": "2027-01-04",
+            "target": { "groupId": null }
+        });
+        let (status, back) = copy(&app, &ben, body).await;
+        assert_eq!(status, StatusCode::OK, "{back}");
+        let bens = slots(&app, &ben, None).await[2]["id"].clone();
+        assert_eq!(back["data"].as_array().unwrap().len(), 3);
+        for entry in back["data"].as_array().unwrap() {
+            assert!(entry["groupId"].is_null());
+            assert_eq!(entry["slotId"], bens);
+            assert_eq!(entry["createdBy"], ben_id);
+        }
+    }
+
+    // AC 3, 4 (#843)
+    #[tokio::test]
+    async fn copy_assignments_come_first_or_nothing_is_copied() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, _) = user(&app, "Ben").await;
+        let wg = group(&app, &anna, &[]).await;
+        let bens_group = group(&app, &ben, &[]).await;
+        let own = slots(&app, &anna, None).await;
+        let of_group = slots(&app, &anna, Some(wg)).await;
+        let mut entries = Vec::new();
+        for (date, text) in [
+            ("2026-12-21", "e1"),
+            ("2026-12-21", "e2"),
+            ("2026-12-22", "e3"),
+            ("2026-12-28", "daneben"),
+        ] {
+            let body = json!({ "date": date, "meal": "dinner", "text": text });
+            entries.push(add(&app, &anna, body).await.1["id"].clone());
+        }
+        let to_group =
+            |assignments: Value| json!({ "target": { "groupId": wg }, "assignments": assignments });
+        let at = |entry: &Value, date: &str, slot: &Value| json!({ "entryId": entry, "date": date, "slotId": slot });
+        let lunch = &of_group[1]["id"];
+        let fine = at(&entries[0], "2026-12-30", lunch);
+        for (bad, code) in [
+            (
+                at(&entries[1], "2026-12-30", &own[1]["id"]),
+                "SLOT_NOT_IN_PLAN",
+            ),
+            (at(&entries[3], "2026-12-30", lunch), "UNPROCESSABLE"),
+            (at(&entries[0], "2026-12-29", lunch), "UNPROCESSABLE"),
+            (at(&entries[1], "2027-01-04", lunch), "UNPROCESSABLE"),
+            (at(&entries[1], "2026-12-27", lunch), "UNPROCESSABLE"),
+        ] {
+            let answer = copy(&app, &anna, to_group(json!([fine, bad]))).await;
+            assert_code(&answer, StatusCode::UNPROCESSABLE_ENTITY, code);
+        }
+        // A forgotten slotId is no „ohne Slot“.
+        let half = json!([{ "entryId": entries[0], "date": "2026-12-30" }]);
+        let (status, _) = copy(&app, &anna, to_group(half)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        for body in [
+            json!({ "target": { "groupId": bens_group } }),
+            json!({ "groupId": bens_group, "target": { "groupId": null } }),
+        ] {
+            let (status, _) = copy(&app, &anna, body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        let group_week = format!("from=2026-12-01&to=2027-01-31&groupId={wg}");
+        let (_, nothing) = list(&app, &anna, &group_week).await;
+        assert_eq!(nothing["data"], json!([]));
+
+        let last_day = at(&entries[1], "2027-01-03", &Value::Null);
+        let (status, copied) = copy(&app, &anna, to_group(json!([fine, last_day]))).await;
+        assert_eq!(status, StatusCode::OK, "{copied}");
+        let evening = of_group[2]["id"].clone();
+        assert_eq!(
+            places(&copied),
+            [
+                (
+                    json!("e3"),
+                    json!("2026-12-29"),
+                    evening,
+                    json!(0),
+                    json!("dinner")
+                ),
+                (
+                    json!("e1"),
+                    json!("2026-12-30"),
+                    lunch.clone(),
+                    json!(0),
+                    json!("lunch")
+                ),
+                (
+                    json!("e2"),
+                    json!("2027-01-03"),
+                    Value::Null,
+                    json!(0),
+                    json!("dinner")
+                ),
+            ]
+        );
+
+        // Within one plan, too.
+        let body = json!({ "assignments": [at(&entries[0], "2026-12-28", &own[0]["id"])] });
+        let (status, copied) = copy(&app, &anna, body).await;
+        assert_eq!(status, StatusCode::OK, "{copied}");
+        assert_eq!(copied["data"][0]["text"], "e1");
+        assert_eq!(copied["data"][0]["slotId"], own[0]["id"]);
+        assert_eq!(copied["data"][1]["text"], "e2");
+        assert_eq!(copied["data"][1]["slotId"], own[2]["id"]);
+    }
 }
 
 // ─── Shopping lists (Foodly-FE #659) ────────────────────────────────────

@@ -29,6 +29,7 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use crate::api::rest::groups::visible_group;
 use crate::api::rest::meal_slots::{
     self, PlanLock, locked_plan, meal_of_slot, plan_slots, slot_not_in_plan, slot_of_meal,
+    slot_of_same_name,
 };
 use crate::models::meal_plan::{
     CopyMealPlan, CreateMealPlanEntry, Meal, MealPlanCopyResult, MealPlanEntry, MealPlanList,
@@ -664,6 +665,9 @@ struct NewId {
     id: i64,
 }
 
+/// Id, date, recipe and slot of an entry to copy.
+type SourceEntry = (i64, NaiveDate, Option<i64>, Option<i64>);
+
 async fn copy_entries(
     State(state): State<AppState>,
     Extension(u_id): Extension<i64>,
@@ -671,18 +675,42 @@ async fn copy_entries(
 ) -> Result<Json<MealPlanCopyResult>, AppError> {
     check_range(payload.from, payload.to, MAX_COPY_DAYS)?;
     check_date("targetFrom", payload.target_from)?;
-    check_date(
-        "targetFrom",
-        payload.target_from + (payload.to - payload.from),
-    )?;
-    let offset = i32::try_from((payload.target_from - payload.from).num_days())
-        .map_err(|_| AppError::Unprocessable("targetFrom is out of range".into()))?;
+    let offset = payload.target_from - payload.from;
+    let target_to = payload.target_from + (payload.to - payload.from);
+    check_date("targetFrom", target_to)?;
+    let mut assigned: HashMap<i64, (NaiveDate, Option<i64>)> = HashMap::new();
+    for a in &payload.assignments {
+        if !(payload.target_from..=target_to).contains(&a.date) {
+            return Err(AppError::Unprocessable(
+                "assignments.date must be in the target range".into(),
+            ));
+        }
+        if assigned.insert(a.entry_id, (a.date, a.slot_id)).is_some() {
+            return Err(AppError::Unprocessable(
+                "assignments.entryId must not repeat".into(),
+            ));
+        }
+    }
 
     let mut conn = state.pool.get().await?;
     let (ids, skipped) = conn
         .transaction::<_, AppError, _>(async move |conn| {
             let plan = locked_plan(conn, u_id, payload.group_id, PlanLock::Entries).await?;
+            let target = match &payload.target {
+                Some(target) => {
+                    locked_plan(conn, u_id, target.group_id, PlanLock::Entries).await?
+                }
+                None => plan,
+            };
             let slots = plan_slots(conn, plan).await?;
+            let target_slots = plan_slots(conn, target).await?;
+            if assigned
+                .values()
+                .filter_map(|(_, slot_id)| *slot_id)
+                .any(|id| target_slots.iter().all(|s| s.id != id))
+            {
+                return Err(slot_not_in_plan("assignments.slotId"));
+            }
             // Read the whole source first: a target overlapping the source must not
             // copy the copies again.
             let mut source = meal_plan_entries::table
@@ -693,7 +721,7 @@ async fn copy_entries(
                 Plan::Personal(owner) => source.filter(meal_plan_entries::user_id.eq(owner)),
                 Plan::Group(g_id) => source.filter(meal_plan_entries::group_id.eq(g_id)),
             };
-            let source: Vec<(i64, Option<i64>, Option<i64>)> = source
+            let source: Vec<SourceEntry> = source
                 .order((
                     meal_plan_entries::date.asc(),
                     slots_table::position.nullable().asc().nulls_last(),
@@ -702,21 +730,30 @@ async fn copy_entries(
                 ))
                 .select((
                     meal_plan_entries::id,
+                    meal_plan_entries::date,
                     meal_plan_entries::recipe_id,
                     meal_plan_entries::slot_id,
                 ))
                 .load(conn)
                 .await?;
+            if assigned
+                .keys()
+                .any(|id| source.iter().all(|(entry, ..)| entry != id))
+            {
+                return Err(AppError::Unprocessable(
+                    "assignments.entryId must be an entry of the copied range".into(),
+                ));
+            }
 
             let mut visible: HashMap<i64, bool> = HashMap::new();
             let mut ids = Vec::with_capacity(source.len());
             let mut skipped = 0;
-            for (source_id, recipe_id, slot_id) in source {
+            for (source_id, date, recipe_id, slot_id) in source {
                 if let Some(recipe_id) = recipe_id {
                     let ok = match visible.get(&recipe_id) {
                         Some(ok) => *ok,
                         None => {
-                            let ok = recipe_visible(conn, plan, recipe_id).await?;
+                            let ok = recipe_visible(conn, target, recipe_id).await?;
                             visible.insert(recipe_id, ok);
                             ok
                         }
@@ -726,30 +763,38 @@ async fn copy_entries(
                         continue;
                     }
                 }
+                let (date, slot_id) = assigned.get(&source_id).copied().unwrap_or_else(|| {
+                    let slot_id = if target == plan {
+                        slot_id
+                    } else {
+                        slot_id.and_then(|id| slot_of_same_name(&slots, id, &target_slots))
+                    };
+                    (date + offset, slot_id)
+                });
+                // Without a slot the copy keeps the `meal` of the original.
+                let meal = slot_id.and_then(|id| meal_of_slot(&target_slots, id));
                 // One entry at a time so each lands after the ones copied before it.
-                let row: NewId = diesel::sql_query(
+                let position = next_position(conn, target, date, slot_id).await?;
+                let row: Option<NewId> = diesel::sql_query(
                     "INSERT INTO meal_plan_entries
                          (user_id, group_id, date, slot_id, meal, position, recipe_id, text, servings, created_by)
-                     SELECT s.user_id, s.group_id, s.date + $2, s.slot_id, COALESCE($4, s.meal),
-                            (SELECT COALESCE(MAX(t.position) + 1, 0) FROM meal_plan_entries t
-                             WHERE (t.user_id = s.user_id OR t.group_id = s.group_id)
-                               AND t.date = s.date + $2
-                               AND t.slot_id IS NOT DISTINCT FROM s.slot_id),
-                            s.recipe_id, s.text, s.servings, $3
+                     SELECT $2, $3, $4, $5, COALESCE($6, s.meal), $7, s.recipe_id, s.text, s.servings, $8
                      FROM meal_plan_entries s WHERE s.id = $1
                      RETURNING id",
                 )
                 .bind::<BigInt, _>(source_id)
-                .bind::<Integer, _>(offset)
+                .bind::<Nullable<BigInt>, _>(target.user_id())
+                .bind::<Nullable<BigInt>, _>(target.group_id())
+                .bind::<Date, _>(date)
+                .bind::<Nullable<BigInt>, _>(slot_id)
+                .bind::<Nullable<Text>, _>(meal.map(Meal::as_db))
+                .bind::<Integer, _>(position)
                 .bind::<BigInt, _>(u_id)
-                .bind::<Nullable<Text>, _>(
-                    slot_id
-                        .and_then(|id| meal_of_slot(&slots, id))
-                        .map(Meal::as_db),
-                )
                 .get_result(conn)
-                .await?;
-                ids.push(row.id);
+                .await
+                .optional()?;
+                // None: the original was deleted in the meantime.
+                ids.extend(row.map(|r| r.id));
             }
             Ok((ids, skipped))
         })

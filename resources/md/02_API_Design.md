@@ -1968,9 +1968,23 @@ that `from` lands on `targetFrom`, keeping slot, order, text and servings. The c
 already in the target days; the original stays as it is. Recipe entries that may no longer be planned in that plan
 (see the table above) are skipped. `createdBy` of the copies is the caller.
 
+Two optional fields (#843):
+
+```json
+{ "groupId": null, "from": "2026-12-21", "to": "2026-12-27", "targetFrom": "2026-12-28",
+  "target": { "groupId": 4 },
+  "assignments": [{ "entryId": 12, "date": "2026-12-30", "slotId": 9 }, { "entryId": 13, "date": "2026-12-28", "slotId": null }] }
+```
+- `target` — copy into another plan, `groupId: null` for the personal one. What may be planned there decides which
+  recipes are skipped. An entry goes to the slot with the same name (regardless of case), without one it has no slot.
+- `assignments` — where single entries go: a day of the target range and a slot of the target plan or `null`. They come
+  before the rule above; entries without one follow it.
+
 **Response `200 OK`:** `{ "data": [new MealPlanEntry, …], "skipped": 1 }`
 
-**Errors:** `422` — more than 31 days or `to` before `from`; `404` — a group the caller is not in.
+**Errors:** `422` — more than 31 days or `to` before `from`; an assignment with a repeated `entryId`, an entry outside
+the copied range or a date outside the target range; with `code: "SLOT_NOT_IN_PLAN"` for a slot of another plan. `404` —
+a group (`groupId` or `target`) the caller is not in. Nothing is copied then.
 
 ---
 
@@ -2686,7 +2700,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `PATCH`  | `/api/v1/meal-plan/slots/:id`         | yes  | Change a slot                                    |
 | `PUT`    | `/api/v1/meal-plan/slots/order`       | yes  | Reorder the slots of a plan                      |
 | `DELETE` | `/api/v1/meal-plan/slots/:id`         | yes  | Delete a slot, moving or deleting its entries    |
-| `POST`   | `/api/v1/meal-plan/copy`              | yes  | Copy a date range within one plan                |
+| `POST`   | `/api/v1/meal-plan/copy`              | yes  | Copy a date range, also into another plan        |
 | `GET`    | `/api/v1/shopping-lists`              | yes  | Own and group shopping lists with counts         |
 | `POST`   | `/api/v1/shopping-lists`              | yes  | Create a list                                    |
 | `GET`    | `/api/v1/shopping-lists/:id`          | yes  | List with items (ETag/304 for polling)           |

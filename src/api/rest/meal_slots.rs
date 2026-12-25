@@ -83,6 +83,7 @@ pub async fn create_default_slots(
 /// What placing an entry needs to know of a slot.
 pub struct SlotRef {
     pub id: i64,
+    pub name: String,
     pub standard_meal: Option<Meal>,
 }
 
@@ -92,20 +93,21 @@ pub async fn plan_slots(
     conn: &mut AsyncPgConnection,
     plan: Plan,
 ) -> Result<Vec<SlotRef>, AppError> {
-    let rows: Vec<(i64, Option<String>)> = meal_slots::table
+    let rows: Vec<(i64, String, Option<String>)> = meal_slots::table
         .filter(
             meal_slots::user_id
                 .eq(plan.user_id())
                 .or(meal_slots::group_id.eq(plan.group_id())),
         )
         .order((meal_slots::position, meal_slots::id))
-        .select((meal_slots::id, meal_slots::standard_meal))
+        .select((meal_slots::id, meal_slots::name, meal_slots::standard_meal))
         .load(conn)
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, meal)| SlotRef {
+        .map(|(id, name, meal)| SlotRef {
             id,
+            name,
             standard_meal: meal.as_deref().and_then(Meal::from_db),
         })
         .collect())
@@ -131,6 +133,16 @@ pub fn meal_of_slot(slots: &[SlotRef], id: i64) -> Option<Meal> {
             Meal::Dinner
         }
     }))
+}
+
+/// The slot of another plan with the name that slot `id` has in `slots`, whatever
+/// the case.
+pub fn slot_of_same_name(slots: &[SlotRef], id: i64, others: &[SlotRef]) -> Option<i64> {
+    let name = slots.iter().find(|s| s.id == id)?.name.to_lowercase();
+    others
+        .iter()
+        .find(|s| s.name.to_lowercase() == name)
+        .map(|s| s.id)
 }
 
 pub fn slot_not_in_plan(field: &str) -> AppError {
@@ -613,7 +625,11 @@ mod tests {
     fn slots(meals: &[Option<Meal>]) -> Vec<SlotRef> {
         (1..)
             .zip(meals)
-            .map(|(id, &standard_meal)| SlotRef { id, standard_meal })
+            .map(|(id, &standard_meal)| SlotRef {
+                id,
+                name: String::new(),
+                standard_meal,
+            })
             .collect()
     }
 

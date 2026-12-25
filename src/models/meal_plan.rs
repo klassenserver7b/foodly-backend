@@ -204,7 +204,7 @@ pub struct UpdateMealPlanEntry {
 }
 
 /// Body of `POST /meal-plan/copy`: copies `from`..=`to` of one plan so that
-/// `from` lands on `targetFrom`.
+/// `from` lands on `targetFrom`, into the same plan or into `target`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CopyMealPlan {
@@ -212,4 +212,28 @@ pub struct CopyMealPlan {
     pub from: NaiveDate,
     pub to: NaiveDate,
     pub target_from: NaiveDate,
+    /// The plan to copy into; without it the source's own.
+    pub target: Option<CopyTarget>,
+    /// Where single entries go, before the rule for all others.
+    #[serde(default)]
+    pub assignments: Vec<CopyAssignment>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyTarget {
+    /// `null` = the caller's personal plan.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub group_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyAssignment {
+    pub entry_id: i64,
+    pub date: NaiveDate,
+    /// A slot of the target plan; `null` = none. Has to be there: forgotten, it
+    /// would silently take the entry out of its slot.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub slot_id: Option<i64>,
 }
