@@ -10952,6 +10952,9 @@ mod share_invites {
                 "title": "Linsensuppe",
                 "image": preview["image"],
                 "recipeCount": null,
+                "color": null,
+                "colorLight": null,
+                "colorDark": null,
                 "role": "viewer",
                 "inviter": { "displayName": "Editor" },
                 "expiresAt": null,
@@ -14358,9 +14361,19 @@ mod shared_categories {
         let (_, preview) = send_json(&app, "GET", &path, None, None).await;
         let expected = json!({
             "kind": "category", "title": "Backen", "image": null, "recipeCount": 3,
+            "color": "#fff", "colorLight": null, "colorDark": null,
             "role": "editor", "inviter": { "displayName": "Anna" }, "expiresAt": null
         });
         assert_eq!(preview, expected);
+        // With its own colours for light and dark (Foodly-FE #949), as the category has them.
+        let colors = json!({ "color": "#e11d48", "colorLight": "#fecaca", "colorDark": "#7f1d1d" });
+        let mut body = colors.clone();
+        body["name"] = json!("Backen");
+        ok(&app, &anna, "PUT", &format!("/categories/{c}"), Some(body)).await;
+        let (_, preview) = send_json(&app, "GET", &path, None, None).await;
+        for key in ["color", "colorLight", "colorDark"] {
+            assert_eq!(preview[key], colors[key], "{key}");
+        }
         accept(&app, &dora, &link).await;
         let doras = seen_category(&app, &dora, c).await.unwrap();
         assert_eq!(doras["recipes"].as_array().unwrap().len(), 3);

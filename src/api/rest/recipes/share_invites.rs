@@ -325,6 +325,9 @@ pub(super) async fn preview_invite(
         title: shown.title,
         image: shown.image,
         recipe_count: shown.recipe_count,
+        color: shown.color,
+        color_light: shown.color_light,
+        color_dark: shown.color_dark,
         role: stored_role(&role)?,
         inviter: PublicAuthor {
             display_name: inviter,
@@ -338,6 +341,9 @@ struct Previewed {
     title: String,
     image: Option<ImageRef>,
     recipe_count: Option<i64>,
+    color: Option<String>,
+    color_light: Option<String>,
+    color_dark: Option<String>,
 }
 
 async fn preview_recipe(conn: &mut AsyncPgConnection, r_id: i64) -> Result<Previewed, AppError> {
@@ -361,15 +367,30 @@ async fn preview_recipe(conn: &mut AsyncPgConnection, r_id: i64) -> Result<Previ
         title,
         image,
         recipe_count: None,
+        color: None,
+        color_light: None,
+        color_dark: None,
     })
 }
 
 /// `recipe_count` is what a new participant will see, without the recipes only
 /// the owner sees in it.
 async fn preview_category(conn: &mut AsyncPgConnection, c_id: i64) -> Result<Previewed, AppError> {
-    let (title, owner_id): (String, i64) = user_categories::table
+    let (title, owner_id, color, color_light, color_dark): (
+        String,
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+    ) = user_categories::table
         .filter(user_categories::id.eq(c_id))
-        .select((user_categories::name, user_categories::user_id))
+        .select((
+            user_categories::name,
+            user_categories::user_id,
+            user_categories::color,
+            user_categories::color_light,
+            user_categories::color_dark,
+        ))
         .first(conn)
         .await?;
     let count: i64 = category_active_recipes::table
@@ -383,6 +404,9 @@ async fn preview_category(conn: &mut AsyncPgConnection, c_id: i64) -> Result<Pre
         title,
         image: None,
         recipe_count: Some(count),
+        color: Some(color),
+        color_light,
+        color_dark,
     })
 }
 

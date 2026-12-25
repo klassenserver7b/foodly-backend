@@ -395,7 +395,8 @@ Stored in `share_invites` (with `revoked_at`) and `share_invite_uses`; only acti
 ### InvitePreview (Response-only)
 
 What `GET /public/invites/:token` returns: `kind` (`"recipe"` or `"category"`), `title`, `image` (`ImageRef | null`,
-`null` for a category), `recipeCount` (`null` for a recipe), `role`, `inviter: { displayName }`, `expiresAt`.
+`null` for a category), `recipeCount` (`null` for a recipe), `color`, `colorLight`, `colorDark` (those of the category,
+all `null` for a recipe), `role`, `inviter: { displayName }`, `expiresAt`.
 
 ### AcceptedInvite (Response-only)
 

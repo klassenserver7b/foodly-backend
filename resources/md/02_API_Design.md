@@ -1242,6 +1242,9 @@ Revokes an invite; from then on it answers `410`. Whoever accepted it keeps thei
   "title": "Ofengemüse",
   "image": { "id": 3, "hash": "ab12…", "name": null },
   "recipeCount": null,
+  "color": null,
+  "colorLight": null,
+  "colorDark": null,
   "role": "editor",
   "inviter": { "displayName": "Anna" },
   "expiresAt": null
@@ -1249,7 +1252,8 @@ Revokes an invite; from then on it answers `410`. Whoever accepted it keeps thei
 ```
 
 `image` is the recipe's main image or `null`. For a category `kind` is `"category"`, `title` its name, `image` `null` and
-`recipeCount` the number of recipes the invited person will see (`null` for a recipe). `inviter` is the
+`recipeCount` the number of recipes the invited person will see (`null` for a recipe). `color`, `colorLight` and
+`colorDark` are those of the category (Foodly-FE #949), all three `null` for a recipe. `inviter` is the
 creator, or the owner of the recipe or category once the creator's account no longer exists. No user ids, emails or recipe content.
 
 A used-up invite still answers `200`, because without authentication the server cannot tell whether a participant asks;

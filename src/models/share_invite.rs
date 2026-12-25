@@ -43,8 +43,8 @@ pub enum InviteKind {
 
 /// What `GET /public/invites/{token}` shows without an account: enough to
 /// decide, no user ids and nothing of the recipe beyond title and image.
-/// `recipeCount` is for categories, `null` for a recipe; `image` the other way
-/// round.
+/// `recipeCount` and the colours are for categories, `null` for a recipe;
+/// `image` the other way round.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvitePreview {
@@ -52,6 +52,9 @@ pub struct InvitePreview {
     pub title: String,
     pub image: Option<ImageRef>,
     pub recipe_count: Option<i64>,
+    pub color: Option<String>,
+    pub color_light: Option<String>,
+    pub color_dark: Option<String>,
     pub role: RecipeRole,
     pub inviter: PublicAuthor,
     pub expires_at: Option<String>,
