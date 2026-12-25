@@ -8,6 +8,9 @@
 //! row first, so two people adding the same ingredient at once still end up
 //! with one item.
 //!
+//! Each list has its own category order and remembers, per ingredient, a
+//! category other than the default (Foodly-FE #856, [`set_category`]).
+//!
 //! `GET /shopping-lists/{id}` answers `If-None-Match` with the list's
 //! `version` (kept current by triggers, migration 028) without building the
 //! list, for the FE's polling every few seconds.
@@ -19,7 +22,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use diesel::prelude::*;
 use diesel::result::OptionalExtension;
@@ -29,9 +32,9 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use crate::api::rest::etag::{matches_any, set_cache_headers};
 use crate::api::rest::groups::visible_group;
 use crate::models::shopping::{
-    AddShoppingItems, CreateShoppingList, NewShoppingItem, RenameShoppingList, ShoppingItem,
-    ShoppingItemSource, ShoppingList, ShoppingListSummaries, ShoppingListSummary,
-    UpdateShoppingItem,
+    AddShoppingItems, CATEGORIES, CreateShoppingList, DEFAULT_CATEGORY, NewShoppingItem,
+    RenameShoppingList, SetCategoryOrder, ShoppingItem, ShoppingItemSource, ShoppingList,
+    ShoppingListSummaries, ShoppingListSummary, UpdateShoppingItem, complete_category_order,
 };
 use crate::schema::{ingredients, shopping_list_items, shopping_lists};
 use crate::{AppState, error::AppError};
@@ -48,6 +51,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_lists).post(create_list))
         .route("/{id}", get(get_list).put(rename_list).delete(delete_list))
+        .route("/{id}/category-order", put(set_category_order))
         .route("/{id}/items", post(add_items))
         .route(
             "/{id}/items/{item_id}",
@@ -207,6 +211,8 @@ struct ItemRow {
     ingredient_id: Option<i64>,
     #[diesel(sql_type = Text)]
     category: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    catalog_category: Option<String>,
     #[diesel(sql_type = Nullable<Double>)]
     amount: Option<f64>,
     #[diesel(sql_type = Nullable<Text>)]
@@ -237,36 +243,45 @@ struct SourceRow {
     meal_plan_entry_id: Option<i64>,
 }
 
+/// id, group, name, version, creator, last update, stored category order.
+type ListRow = (
+    i64,
+    Option<i64>,
+    String,
+    i64,
+    Option<i64>,
+    chrono::DateTime<chrono::Utc>,
+    Option<Vec<String>>,
+);
+
 /// The list as the caller sees it (access checked by the caller of this).
 async fn fetch_list(
     conn: &mut AsyncPgConnection,
     u_id: i64,
     list_id: i64,
 ) -> Result<ShoppingList, AppError> {
-    let (id, group_id, name, version, created_by, updated_at): (
-        i64,
-        Option<i64>,
-        String,
-        i64,
-        Option<i64>,
-        chrono::DateTime<chrono::Utc>,
-    ) = shopping_lists::table
-        .filter(shopping_lists::id.eq(list_id))
-        .select((
-            shopping_lists::id,
-            shopping_lists::group_id,
-            shopping_lists::name,
-            shopping_lists::version,
-            shopping_lists::created_by,
-            shopping_lists::updated_at,
-        ))
-        .first(conn)
-        .await?;
+    let (id, group_id, name, version, created_by, updated_at, category_order): ListRow =
+        shopping_lists::table
+            .filter(shopping_lists::id.eq(list_id))
+            .select((
+                shopping_lists::id,
+                shopping_lists::group_id,
+                shopping_lists::name,
+                shopping_lists::version,
+                shopping_lists::created_by,
+                shopping_lists::updated_at,
+                shopping_lists::category_order,
+            ))
+            .first(conn)
+            .await?;
 
     let rows: Vec<ItemRow> = diesel::sql_query(
-        "SELECT id, position, name, ingredient_id, category, amount::float8 AS amount, unit, note,
-                checked, checked_by, checked_at, created_by, created_at
-         FROM shopping_list_items WHERE list_id = $1 ORDER BY position, id",
+        "SELECT i.id, i.position, i.name, i.ingredient_id, i.category, g.category AS catalog_category,
+                i.amount::float8 AS amount, i.unit, i.note,
+                i.checked, i.checked_by, i.checked_at, i.created_by, i.created_at
+         FROM shopping_list_items i
+         LEFT JOIN ingredients g ON g.id = i.ingredient_id
+         WHERE i.list_id = $1 ORDER BY i.position, i.id",
     )
     .bind::<BigInt, _>(list_id)
     .load(conn)
@@ -308,6 +323,9 @@ async fn fetch_list(
             name: r.name,
             ingredient_id: r.ingredient_id,
             category: r.category,
+            default_category: r
+                .catalog_category
+                .unwrap_or_else(|| DEFAULT_CATEGORY.to_owned()),
             amount: r.amount,
             unit: r.unit,
             note: r.note,
@@ -325,6 +343,7 @@ async fn fetch_list(
         version,
         created_by,
         updated_at: updated_at.to_rfc3339(),
+        category_order: complete_category_order(category_order),
         items,
     })
 }
@@ -472,6 +491,44 @@ async fn rename_list(
     respond_with_list(&mut conn, u_id, id, StatusCode::OK).await
 }
 
+/// 422 unless `order` names every category exactly once.
+fn check_category_order(order: &[String]) -> Result<(), AppError> {
+    let complete =
+        order.len() == CATEGORIES.len() && CATEGORIES.iter().all(|c| order.iter().any(|o| o == c));
+    if complete {
+        Ok(())
+    } else {
+        Err(AppError::Unprocessable(
+            "order must contain every category exactly once".into(),
+        ))
+    }
+}
+
+async fn set_category_order(
+    State(state): State<AppState>,
+    Extension(u_id): Extension<i64>,
+    Path(id): Path<i64>,
+    Json(payload): Json<SetCategoryOrder>,
+) -> Result<Response, AppError> {
+    if let Some(order) = &payload.order {
+        check_category_order(order)?;
+    }
+    // The catalog order is the default, so choosing it is a reset, as with an item's category.
+    let order = payload.order.filter(|o| *o != CATEGORIES);
+    let mut conn = state.pool.get().await?;
+    conn.transaction::<_, AppError, _>(async move |conn| {
+        accessible_list(conn, u_id, id, true).await?;
+        // The same order again does not move the version: the row trigger compares.
+        diesel::update(shopping_lists::table.find(id))
+            .set(shopping_lists::category_order.eq(order))
+            .execute(conn)
+            .await?;
+        Ok(())
+    })
+    .await?;
+    respond_with_list(&mut conn, u_id, id, StatusCode::OK).await
+}
+
 async fn delete_list(
     State(state): State<AppState>,
     Extension(u_id): Extension<i64>,
@@ -570,6 +627,134 @@ async fn check_source(
     Ok(())
 }
 
+/// What a list remembers a category for: the catalog ingredient, or the
+/// lower-cased name of free text.
+struct CategoryKey {
+    ingredient_id: Option<i64>,
+    name: Option<String>,
+}
+
+impl CategoryKey {
+    fn of(ingredient_id: Option<i64>, name: &str) -> Self {
+        Self {
+            ingredient_id,
+            name: ingredient_id.is_none().then(|| name.to_lowercase()),
+        }
+    }
+}
+
+/// The ingredient's catalog category, `sonstiges` without an ingredient;
+/// `None` for an unknown one.
+async fn default_category(
+    conn: &mut AsyncPgConnection,
+    ingredient_id: Option<i64>,
+) -> Result<Option<String>, AppError> {
+    let Some(ingredient_id) = ingredient_id else {
+        return Ok(Some(DEFAULT_CATEGORY.to_owned()));
+    };
+    Ok(ingredients::table
+        .filter(ingredients::id.eq(ingredient_id))
+        .select(ingredients::category)
+        .first(conn)
+        .await
+        .optional()?)
+}
+
+#[derive(QueryableByName)]
+struct Remembered {
+    #[diesel(sql_type = Text)]
+    category: String,
+}
+
+async fn remembered_category(
+    conn: &mut AsyncPgConnection,
+    list_id: i64,
+    key: &CategoryKey,
+) -> Result<Option<String>, AppError> {
+    let found: Option<Remembered> = diesel::sql_query(
+        "SELECT category FROM shopping_list_item_categories
+         WHERE list_id = $1 AND (ingredient_id = $2 OR name_key = $3)",
+    )
+    .bind::<BigInt, _>(list_id)
+    .bind::<Nullable<BigInt>, _>(key.ingredient_id)
+    .bind::<Nullable<Text>, _>(&key.name)
+    .get_result(conn)
+    .await
+    .optional()?;
+    Ok(found.map(|r| r.category))
+}
+
+/// Puts the item's ingredient into `category` (`None` = the default) for the
+/// whole list: every item of it, open or checked, and those added later. The
+/// default itself is not remembered.
+async fn set_category(
+    conn: &mut AsyncPgConnection,
+    list_id: i64,
+    item_id: i64,
+    category: Option<String>,
+) -> Result<(), AppError> {
+    let (ingredient_id, name): (Option<i64>, String) = shopping_list_items::table
+        .find(item_id)
+        .select((
+            shopping_list_items::ingredient_id,
+            shopping_list_items::name,
+        ))
+        .first(conn)
+        .await?;
+    let key = CategoryKey::of(ingredient_id, &name);
+    let default = default_category(conn, ingredient_id)
+        .await?
+        .unwrap_or_else(|| DEFAULT_CATEGORY.to_owned());
+    let category = category.unwrap_or_else(|| default.clone());
+
+    if category == default {
+        diesel::sql_query(
+            "DELETE FROM shopping_list_item_categories
+             WHERE list_id = $1 AND (ingredient_id = $2 OR name_key = $3)",
+        )
+        .bind::<BigInt, _>(list_id)
+        .bind::<Nullable<BigInt>, _>(key.ingredient_id)
+        .bind::<Nullable<Text>, _>(&key.name)
+        .execute(conn)
+        .await?;
+    } else {
+        diesel::sql_query(
+            "INSERT INTO shopping_list_item_categories (list_id, ingredient_id, name_key, category)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT ON CONSTRAINT shopping_list_item_categories_unique
+             DO UPDATE SET category = EXCLUDED.category",
+        )
+        .bind::<BigInt, _>(list_id)
+        .bind::<Nullable<BigInt>, _>(key.ingredient_id)
+        .bind::<Nullable<Text>, _>(&key.name)
+        .bind::<Text, _>(&category)
+        .execute(conn)
+        .await?;
+    }
+
+    let rows: Vec<(i64, Option<i64>, String)> = shopping_list_items::table
+        .filter(shopping_list_items::list_id.eq(list_id))
+        .filter(shopping_list_items::ingredient_id.is_not_distinct_from(ingredient_id))
+        .filter(shopping_list_items::category.ne(&category))
+        .select((
+            shopping_list_items::id,
+            shopping_list_items::ingredient_id,
+            shopping_list_items::name,
+        ))
+        .load(conn)
+        .await?;
+    let same: Vec<i64> = rows
+        .into_iter()
+        .filter(|(_, ingredient_id, name)| CategoryKey::of(*ingredient_id, name).name == key.name)
+        .map(|(id, ..)| id)
+        .collect();
+    diesel::update(shopping_list_items::table.filter(shopping_list_items::id.eq_any(same)))
+        .set(shopping_list_items::category.eq(&category))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 #[derive(QueryableByName)]
 struct Candidate {
     #[diesel(sql_type = BigInt)]
@@ -627,18 +812,15 @@ async fn add_item(
             .await?;
         id
     } else {
-        let category = match item.ingredient_id {
-            Some(ingredient_id) => ingredients::table
-                .filter(ingredients::id.eq(ingredient_id))
-                .select(ingredients::category)
-                .first::<String>(conn)
-                .await
-                .optional()?
-                .ok_or_else(|| {
-                    AppError::Unprocessable("items.ingredientId: unknown ingredient".into())
-                })?,
-            None => "sonstiges".to_owned(),
-        };
+        let default = default_category(conn, item.ingredient_id)
+            .await?
+            .ok_or_else(|| {
+                AppError::Unprocessable("items.ingredientId: unknown ingredient".into())
+            })?;
+        let key = CategoryKey::of(item.ingredient_id, &item.name);
+        let category = remembered_category(conn, list_id, &key)
+            .await?
+            .unwrap_or(default);
         let next: NextPosition = diesel::sql_query(
             "SELECT COALESCE(MAX(position) + 1, 0) AS position
              FROM shopping_list_items WHERE list_id = $1",
@@ -754,6 +936,11 @@ async fn update_item(
         .as_ref()
         .map(|n| normalize_opt("note", n.as_deref(), MAX_NOTE_CHARS))
         .transpose()?;
+    if let Some(Some(category)) = &payload.category
+        && !CATEGORIES.contains(&category.as_str())
+    {
+        return Err(AppError::Unprocessable("category: unknown category".into()));
+    }
 
     let mut conn = state.pool.get().await?;
     conn.transaction::<_, AppError, _>(async move |conn| {
@@ -820,6 +1007,10 @@ async fn update_item(
             .bind::<Nullable<Text>, _>(note)
             .execute(conn)
             .await?;
+        }
+        // After the name: with both, the choice is remembered for the new one.
+        if let Some(category) = payload.category {
+            set_category(conn, id, item_id, category).await?;
         }
         if let Some(index) = payload.position {
             move_item(conn, id, item_id, index).await?;

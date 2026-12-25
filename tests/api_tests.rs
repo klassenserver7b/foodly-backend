@@ -13831,6 +13831,522 @@ mod shopping {
         let _ = anna_id;
     }
 
+    const CATALOG_ORDER: [&str; 18] = foodly_backend::models::shopping::CATEGORIES;
+
+    async fn get(app: &axum::Router, token: &str, id: i64) -> Value {
+        let (status, body) = call(app, token, "GET", &format!("/shopping-lists/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    async fn patch_item(
+        app: &axum::Router,
+        token: &str,
+        list: i64,
+        item: &Value,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let path = format!("/shopping-lists/{list}/items/{}", item["id"]);
+        call(app, token, "PATCH", &path, Some(body)).await
+    }
+
+    async fn put_order(
+        app: &axum::Router,
+        token: &str,
+        list: i64,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let path = format!("/shopping-lists/{list}/category-order");
+        call(app, token, "PUT", &path, Some(body)).await
+    }
+
+    /// `(name, category, defaultCategory)` per item.
+    fn categories(list: &Value) -> Vec<(&str, &str, &str)> {
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["name"].as_str().unwrap(),
+                    i["category"].as_str().unwrap(),
+                    i["defaultCategory"].as_str().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// Foodly-FE #856.
+    #[tokio::test]
+    async fn category_order_per_list() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let id = list(&app, &anna, "Einkauf", None).await;
+        let other = list(&app, &anna, "Drogerie", None).await;
+        assert_eq!(
+            get(&app, &anna, id).await["categoryOrder"],
+            json!(CATALOG_ORDER)
+        );
+
+        let mut order = CATALOG_ORDER.to_vec();
+        order.reverse();
+        let (status, body) = put_order(&app, &anna, id, json!({ "order": order })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["categoryOrder"], json!(order));
+        let version = body["version"].clone();
+        let (_, body) = put_order(&app, &anna, id, json!({ "order": order })).await;
+        assert_eq!(body["version"], version, "the same order again");
+
+        // Every answer with the list carries it.
+        let (_, body) = add(&app, &anna, id, json!([{ "name": "Brot" }])).await;
+        assert_eq!(body["categoryOrder"], json!(order));
+        let (_, body) = patch_item(
+            &app,
+            &anna,
+            id,
+            &body["items"][0],
+            json!({ "checked": true }),
+        )
+        .await;
+        assert_eq!(body["categoryOrder"], json!(order));
+        for (method, path, body) in [
+            ("POST", format!("/shopping-lists/{id}/clear-checked"), None),
+            (
+                "PUT",
+                format!("/shopping-lists/{id}"),
+                Some(json!({ "name": "Neu" })),
+            ),
+            ("GET", format!("/shopping-lists/{id}"), None),
+        ] {
+            let (_, body) = call(&app, &anna, method, &path, body).await;
+            assert_eq!(body["categoryOrder"], json!(order), "{method} {path}");
+        }
+        assert_eq!(
+            get(&app, &anna, other).await["categoryOrder"],
+            json!(CATALOG_ORDER)
+        );
+
+        // Missing, doubled, unknown, no field at all: 422, nothing stored.
+        let mut doubled = order.clone();
+        doubled[1] = doubled[0];
+        let mut unknown = order.clone();
+        unknown[0] = "drogerie";
+        let mut longer = order.clone();
+        longer.push("obst");
+        for bad in [
+            json!({ "order": order[1..] }),
+            json!({ "order": doubled }),
+            json!({ "order": unknown }),
+            json!({ "order": longer }),
+            json!({ "order": [] }),
+            json!({}),
+        ] {
+            let (status, body) = put_order(&app, &anna, id, bad.clone()).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {body}");
+        }
+        assert_eq!(get(&app, &anna, id).await["categoryOrder"], json!(order));
+
+        // An order from before a category was added gets it at the end; one the catalog dropped goes.
+        exec_sql(
+            &state,
+            &format!(
+                "UPDATE shopping_lists SET category_order = ARRAY['sonstiges', 'abgeschafft', 'obst'] WHERE id = {id}"
+            ),
+        )
+        .await;
+        let body = get(&app, &anna, id).await;
+        let read = body["categoryOrder"].as_array().unwrap();
+        assert_eq!(read.len(), 18);
+        assert_eq!(
+            read[..3],
+            [json!("sonstiges"), json!("obst"), json!("gemuese")]
+        );
+
+        let (_, body) = put_order(&app, &anna, id, json!({ "order": null })).await;
+        assert_eq!(body["categoryOrder"], json!(CATALOG_ORDER));
+        // Already the default: neither resetting again nor sending it changes anything.
+        for order in [Value::Null, json!(CATALOG_ORDER)] {
+            let (_, again) = put_order(&app, &anna, id, json!({ "order": order })).await;
+            assert_eq!(again["version"], body["version"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn category_per_ingredient_and_list() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let id = list(&app, &anna, "Einkauf", None).await;
+        let other = list(&app, &anna, "Andere", None).await;
+        let (butter, dairy) = ingredient(&app, &anna, "Butter").await;
+        let batch = json!([
+            { "name": "Butter", "ingredientId": butter, "amount": 200, "unit": "g" },
+            { "name": "Butter", "ingredientId": butter, "amount": 1 },
+            { "name": "Sojadrink" },
+            { "name": "sojadrink" },
+            { "name": "Ökobrot" }
+        ]);
+        add(&app, &anna, other, batch.clone()).await;
+        let (_, body) = add(&app, &anna, id, batch).await;
+        // One of them checked: the choice reaches it, too.
+        let (_, body) = patch_item(
+            &app,
+            &anna,
+            id,
+            &body["items"][1],
+            json!({ "checked": true }),
+        )
+        .await;
+        let list_items = body["items"].clone();
+
+        let (status, body) = patch_item(
+            &app,
+            &anna,
+            id,
+            &list_items[0],
+            json!({ "category": "backzutaten" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let version = body["version"].clone();
+        let (_, body) = patch_item(
+            &app,
+            &anna,
+            id,
+            &list_items[3],
+            json!({ "category": "getraenke" }),
+        )
+        .await;
+        assert_ne!(body["version"], version);
+        let chosen = vec![
+            ("Butter", "backzutaten", dairy.as_str()),
+            ("Butter", "backzutaten", dairy.as_str()),
+            ("Sojadrink", "getraenke", "sonstiges"),
+            ("sojadrink", "getraenke", "sonstiges"),
+            ("Ökobrot", "sonstiges", "sonstiges"),
+        ];
+        assert_eq!(categories(&body), chosen);
+        let version = body["version"].clone();
+        let (_, body) = patch_item(
+            &app,
+            &anna,
+            id,
+            &list_items[2],
+            json!({ "category": "getraenke" }),
+        )
+        .await;
+        assert_eq!(body["version"], version, "the same choice again");
+        assert_eq!(
+            categories(&get(&app, &anna, other).await)[0],
+            ("Butter", dairy.as_str(), dairy.as_str()),
+            "another list keeps its category"
+        );
+
+        let (status, _) = patch_item(
+            &app,
+            &anna,
+            id,
+            &list_items[0],
+            json!({ "category": "drogerie", "name": "Nein" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(categories(&get(&app, &anna, id).await), chosen);
+
+        // Remembered after deleting and clearing, for any spelling and from a recipe.
+        for item in list_items.as_array().unwrap() {
+            patch_item(&app, &anna, id, item, json!({ "checked": true })).await;
+        }
+        let clear = format!("/shopping-lists/{id}/clear-checked");
+        let (_, body) = call(&app, &anna, "POST", &clear, None).await;
+        assert_eq!(body["items"], json!([]));
+        let cake = recipe(&app, &anna, "Kuchen").await;
+        let (_, body) = add(
+            &app,
+            &anna,
+            id,
+            json!([
+                { "name": "Butter", "ingredientId": butter, "amount": 1, "recipeId": cake },
+                { "name": "SOJADRINK" },
+                { "name": "ökobrot" }
+            ]),
+        )
+        .await;
+        assert_eq!(
+            categories(&body),
+            vec![
+                ("Butter", "backzutaten", dairy.as_str()),
+                ("SOJADRINK", "getraenke", "sonstiges"),
+                ("ökobrot", "sonstiges", "sonstiges"),
+            ]
+        );
+        // Lower-casing covers umlauts, whatever the database's locale.
+        patch_item(
+            &app,
+            &anna,
+            id,
+            &body["items"][2],
+            json!({ "category": "brot_backwaren" }),
+        )
+        .await;
+        let (_, body) = add(&app, &anna, id, json!([{ "name": "ÖKOBROT" }])).await;
+        assert_eq!(categories(&body)[3].1, "brot_backwaren");
+    }
+
+    #[tokio::test]
+    async fn resetting_and_renaming_categories() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let id = list(&app, &anna, "Einkauf", None).await;
+        let (butter, dairy) = ingredient(&app, &anna, "Butter").await;
+        let batch = json!([
+            { "name": "Butter", "ingredientId": butter },
+            { "name": "Kerzen" }
+        ]);
+        let (_, body) = add(&app, &anna, id, batch.clone()).await;
+        let (butter_item, candles) = (body["items"][0].clone(), body["items"][1].clone());
+
+        // `null` and the default itself both forget the choice.
+        for reset in [json!(null), json!("default")] {
+            for (item, default) in [(&butter_item, dairy.as_str()), (&candles, "sonstiges")] {
+                patch_item(&app, &anna, id, item, json!({ "category": "obst" })).await;
+                let reset = if reset.is_null() {
+                    Value::Null
+                } else {
+                    json!(default)
+                };
+                let (status, _) =
+                    patch_item(&app, &anna, id, item, json!({ "category": reset })).await;
+                assert_eq!(status, StatusCode::OK);
+            }
+            let body = get(&app, &anna, id).await;
+            assert_eq!(
+                categories(&body),
+                vec![
+                    ("Butter", dairy.as_str(), dairy.as_str()),
+                    ("Kerzen", "sonstiges", "sonstiges"),
+                ]
+            );
+            let mut conn = state.pool.get().await.unwrap();
+            conn.batch_execute(
+                "DO $$ BEGIN ASSERT NOT EXISTS (SELECT 1 FROM shopping_list_item_categories); END $$",
+            )
+            .await
+            .unwrap();
+        }
+
+        // Renaming alone keeps the category; the old name keeps its choice.
+        patch_item(&app, &anna, id, &candles, json!({ "category": "obst" })).await;
+        let (_, body) =
+            patch_item(&app, &anna, id, &candles, json!({ "name": "Teelichter" })).await;
+        assert_eq!(categories(&body)[1], ("Teelichter", "obst", "sonstiges"));
+        let (_, body) = add(
+            &app,
+            &anna,
+            id,
+            json!([{ "name": "Teelichter" }, { "name": "Kerzen" }]),
+        )
+        .await;
+        assert_eq!(categories(&body)[2].1, "sonstiges");
+        assert_eq!(categories(&body)[3].1, "obst");
+
+        // Both at once: remembered for the new name.
+        let (_, body) = patch_item(
+            &app,
+            &anna,
+            id,
+            &candles,
+            json!({ "name": "Servietten", "category": "gewuerze" }),
+        )
+        .await;
+        assert_eq!(
+            categories(&body)[1],
+            ("Servietten", "gewuerze", "sonstiges")
+        );
+        assert_eq!(
+            categories(&body)[2].1,
+            "sonstiges",
+            "the old name is untouched"
+        );
+        let (_, body) = add(&app, &anna, id, json!([{ "name": "servietten" }])).await;
+        assert_eq!(categories(&body)[4].1, "gewuerze");
+
+        // Resetting again changes nothing.
+        patch_item(&app, &anna, id, &butter_item, json!({ "category": null })).await;
+        assert_eq!(get(&app, &anna, id).await["version"], body["version"]);
+
+        // A catalog change shows as the new default and moves the version.
+        let version = body["version"].clone();
+        exec_sql(
+            &state,
+            &format!("UPDATE ingredients SET category = 'fisch' WHERE id = {butter}"),
+        )
+        .await;
+        let body = get(&app, &anna, id).await;
+        assert_ne!(body["version"], version);
+        assert_eq!(categories(&body)[0], ("Butter", dairy.as_str(), "fisch"));
+        let (_, body) =
+            patch_item(&app, &anna, id, &butter_item, json!({ "category": null })).await;
+        assert_eq!(categories(&body)[0], ("Butter", "fisch", "fisch"));
+    }
+
+    /// A catalog ingredient and free text of the same name are two things.
+    #[tokio::test]
+    async fn categories_of_ingredient_and_free_text() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let id = list(&app, &anna, "Einkauf", None).await;
+        let (butter, dairy) = ingredient(&app, &anna, "Butter").await;
+        let batch = json!([{ "name": "Butter", "ingredientId": butter }, { "name": "Butter" }]);
+        let (_, body) = add(&app, &anna, id, batch).await;
+        let (_, body) = patch_item(
+            &app,
+            &anna,
+            id,
+            &body["items"][1],
+            json!({ "category": "obst" }),
+        )
+        .await;
+        assert_eq!(categories(&body)[0].1, dairy);
+        let (_, body) = patch_item(
+            &app,
+            &anna,
+            id,
+            &body["items"][0],
+            json!({ "category": "fisch" }),
+        )
+        .await;
+        assert_eq!(categories(&body)[1].1, "obst");
+
+        // Settings survive a restart unchanged.
+        let mut order = CATALOG_ORDER.to_vec();
+        order.reverse();
+        let (_, before) = put_order(&app, &anna, id, json!({ "order": order })).await;
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(get(&app, &anna, id).await, before);
+        let (_, body) = add(
+            &app,
+            &anna,
+            id,
+            json!([{ "name": "Butter", "ingredientId": butter, "amount": 1 }]),
+        )
+        .await;
+        assert_eq!(categories(&body)[2].1, "fisch");
+
+        // The ingredient goes: its items stay as free text where they are.
+        exec_sql(
+            &state,
+            &format!("DELETE FROM ingredients WHERE id = {butter}"),
+        )
+        .await;
+        assert_eq!(
+            categories(&get(&app, &anna, id).await),
+            vec![
+                ("Butter", "fisch", "sonstiges"),
+                ("Butter", "obst", "sonstiges"),
+                ("Butter", "fisch", "sonstiges"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn categories_permissions_and_etag() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let (ben, ben_id) = user(&app, "Ben").await;
+        let (carl, _) = user(&app, "Carl").await;
+        let wg = group(&app, &anna, &[ben_id]).await;
+        let id = list(&app, &anna, "WG", Some(wg)).await;
+        let (_, body) = add(&app, &anna, id, json!([{ "name": "Brot" }])).await;
+        let item = body["items"][0].clone();
+        let mut order = CATALOG_ORDER.to_vec();
+        order.swap(0, 17);
+
+        let category = json!({ "category": "brot_backwaren" });
+        let (status, _) = put_order(&app, &carl, id, json!({ "order": order })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = patch_item(&app, &carl, id, &item, category.clone()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (_, tag, _) = get_with_etag(&app, &anna, id, None).await;
+        let (status, _) = put_order(&app, &ben, id, json!({ "order": order })).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, tag, _) = get_with_etag(&app, &anna, id, tag.as_deref()).await;
+        assert_eq!(status, StatusCode::OK, "the order moved the tag");
+        let (status, _) = patch_item(&app, &ben, id, &item, category).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = get_with_etag(&app, &anna, id, tag.as_deref()).await;
+        assert_eq!(status, StatusCode::OK, "the category moved the tag");
+        let body = get(&app, &anna, id).await;
+        assert_eq!(body["categoryOrder"], json!(order));
+        assert_eq!(categories(&body)[0].1, "brot_backwaren");
+    }
+
+    /// Lists from before migration 034, and the category lists that must be the same everywhere.
+    #[tokio::test]
+    async fn categories_migration() {
+        use diesel_async::RunQueryDsl;
+
+        #[derive(diesel::QueryableByName)]
+        struct Check {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            def: String,
+        }
+
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (anna, _) = user(&app, "Anna").await;
+        let id = list(&app, &anna, "Einkauf", None).await;
+        let (butter, _) = ingredient(&app, &anna, "Butter").await;
+        add(
+            &app,
+            &anna,
+            id,
+            json!([{ "name": "Butter", "ingredientId": butter }, { "name": "Brot" }]),
+        )
+        .await;
+        // Not the catalog's category any more: must survive.
+        exec_sql(
+            &state,
+            "DROP TABLE shopping_list_item_categories;
+             ALTER TABLE shopping_lists DROP COLUMN category_order;
+             UPDATE shopping_list_items SET category = 'obst' WHERE name = 'Butter'",
+        )
+        .await;
+        let mut seen = None;
+        for _ in 0..2 {
+            foodly_backend::db::run_migrations(&state.pool)
+                .await
+                .unwrap();
+            let body = get(&app, &anna, id).await;
+            assert_eq!(body["categoryOrder"], json!(CATALOG_ORDER));
+            assert_eq!(categories(&body)[0].1, "obst");
+            assert_eq!(categories(&body)[1].1, "sonstiges");
+            assert_eq!(*seen.get_or_insert_with(|| body.clone()), body);
+        }
+
+        let mut conn = state.pool.get().await.unwrap();
+        let checks: Vec<Check> = diesel::sql_query(
+            "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
+             WHERE conname IN ('ingredients_category_check', 'shopping_list_items_category_check',
+                               'shopping_list_item_categories_category_check')",
+        )
+        .load(&mut conn)
+        .await
+        .unwrap();
+        assert_eq!(checks.len(), 3);
+        for Check { def } in checks {
+            let names: Vec<&str> = def.split('\'').skip(1).step_by(2).collect();
+            assert_eq!(names, CATALOG_ORDER, "{def}");
+        }
+    }
+
     #[tokio::test]
     async fn migration_constraints_and_rerun() {
         let state = test_state().await;

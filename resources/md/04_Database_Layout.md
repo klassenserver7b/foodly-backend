@@ -698,12 +698,17 @@ CREATE INDEX idx_meal_plan_entries_recipe     ON meal_plan_entries(recipe_id);  
 
 ---
 
-### `shopping_lists`, `shopping_list_items`, `shopping_list_item_sources`
+### `shopping_lists`, `shopping_list_items`, `shopping_list_item_sources`, `shopping_list_item_categories`
 
 Shopping lists (Foodly-FE #659, migration 028). `version` is the list's ETag; statement triggers on items and sources
-(one bump per list and statement), a row trigger on the list (name) and one on `recipes.name` keep it current, so
+(one bump per list and statement), a row trigger on the list (name, category order) and one on `recipes.name` keep it current, so
 cascades from outside count too. `amount` is read as `float8` like `recipes.size_number`. The item category check
-repeats the list of `ingredients_category_check` (014) and is re-added on every start like it.
+repeats the list of `ingredients_category_check` (014) and is re-added on every start like it; so do the one of
+`shopping_list_item_categories` (034) and `CATEGORIES` in `src/models/shopping.rs`, a test compares all four.
+
+Migration 034 (Foodly-FE #856) adds the list's category order and the categories it remembers per ingredient. The
+latter outlive the items; free text is keyed by its name lower-cased in Rust, independent of the database's locale. A
+trigger on `ingredients.category` bumps the lists with that ingredient (their `defaultCategory` changes).
 
 ```sql
 CREATE TABLE shopping_lists (
@@ -715,6 +720,7 @@ CREATE TABLE shopping_lists (
     created_by  BIGINT REFERENCES users(id) ON DELETE SET NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    category_order TEXT[],                                         -- NULL = catalog order; completed on read
     CHECK (num_nonnulls(user_id, group_id) = 1)
 );
 
@@ -740,6 +746,16 @@ CREATE TABLE shopping_list_item_sources (
     recipe_id           BIGINT NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
     meal_plan_entry_id  BIGINT REFERENCES meal_plan_entries(id) ON DELETE SET NULL,
     UNIQUE (item_id, recipe_id, meal_plan_entry_id)   -- NULLs distinct: deleting a plan entry never fails
+);
+
+CREATE TABLE shopping_list_item_categories (          -- only categories other than the default
+    id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    list_id        BIGINT NOT NULL REFERENCES shopping_lists(id) ON DELETE CASCADE,
+    ingredient_id  BIGINT REFERENCES ingredients(id) ON DELETE CASCADE,
+    name_key       TEXT,                              -- free text, lower-cased
+    category       TEXT   NOT NULL,                   -- catalog category list (014)
+    CHECK (num_nonnulls(ingredient_id, name_key) = 1),
+    UNIQUE NULLS NOT DISTINCT (list_id, ingredient_id, name_key)
 );
 ```
 
@@ -909,6 +925,7 @@ erDiagram
     users |o--o{ shopping_lists : "personal list"
     groups |o--o{ shopping_lists : "group list"
     shopping_lists ||--o{ shopping_list_items : "contains"
+    shopping_lists ||--o{ shopping_list_item_categories : "remembers"
     shopping_list_items }o--o{ recipes : "for (shopping_list_item_sources)"
 
     recipes ||--o{ sections : "contains"
@@ -1012,7 +1029,8 @@ src/db/migrations/
 ├── 029_canonical_tags.sql        -- recipe_tags FK ON UPDATE CASCADE; tag renaming as a one-off in Rust (#714)
 ├── 031_tag_variants.sql          -- tags.name, tags.icon + CHECK, trigger deriving them from the id (#763; 030 is Rust only)
 ├── 032_tag_aliases.sql           -- tag_aliases; legacy tags to variants and token rewrite as a one-off in Rust (#764)
-└── 033_share_invites.sql         -- share_invites, share_invite_uses (#868)
+├── 033_share_invites.sql         -- share_invites, share_invite_uses (#868)
+└── 034_shopping_list_categories.sql -- shopping_lists.category_order, shopping_list_item_categories + trigger on ingredients.category (#856)
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every

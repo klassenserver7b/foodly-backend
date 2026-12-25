@@ -244,6 +244,7 @@ diesel::table! {
         created_by -> Nullable<BigInt>,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        category_order -> Nullable<Array<Text>>,
     }
 }
 

@@ -309,7 +309,8 @@ user, or to every current person of the group. The entry goes with its group, it
 
 A personal or group shopping list (Foodly-FE #659): `id`, `groupId` (`null` = personal), `name` (1–60 characters),
 `version` (grows with every change of the list, its items or sources; the `ETag` of `GET /shopping-lists/:id`),
-`createdBy`, `updatedAt`, `items`. The overview adds `openCount`/`totalCount` instead of the items.
+`createdBy`, `updatedAt`, `categoryOrder` (all 18 categories, own or catalog order, #856), `items`. The overview adds
+`openCount`/`totalCount` instead of the items and has no `categoryOrder`.
 
 ### ShoppingItem
 
@@ -319,7 +320,8 @@ A personal or group shopping list (Foodly-FE #659): `id`, `groupId` (`null` = pe
 | `position`     | `int`                 | Order in the list; ties by `id`.                                      |
 | `name`         | `string`              | Display name, also stored for catalog ingredients (1–200 characters). |
 | `ingredientId` | `IngredientId \| null` | Catalog ingredient; the key for merging.                             |
-| `category`     | `string`              | The ingredient's catalog category, else `sonstiges`.                  |
+| `category`     | `string`              | The list's choice for the ingredient, else the default when it was added. |
+| `defaultCategory` | `string`           | The ingredient's catalog category, else `sonstiges`.                  |
 | `amount`       | `number \| null`      | Up to three decimals, already scaled by the FE.                       |
 | `unit`         | `string \| null`      | Merged amounts of mass/volume are in `g`/`ml`.                        |
 | `note`         | `string \| null`      |                                                                       |

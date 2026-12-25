@@ -1,8 +1,49 @@
 //! Shopping lists (Foodly-FE #659): personal or per group, items with the
 //! recipes (and plan entries) they were added for.
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::models::recipe::present;
+
+/// The ingredient categories in catalog order, which is also a list's default
+/// order. The same list as in the checks of migrations 014, 028 and 034.
+pub const CATEGORIES: [&str; 18] = [
+    "gemuese",
+    "obst",
+    "kraeuter",
+    "gewuerze",
+    "getreide_mehl",
+    "nudeln_reis",
+    "huelsenfruechte",
+    "nuesse_samen",
+    "milchprodukte_eier",
+    "fleisch",
+    "fisch",
+    "oele_fette",
+    "backzutaten",
+    "brot_backwaren",
+    "zucker_suesses",
+    "saucen_wuerzmittel",
+    "getraenke",
+    DEFAULT_CATEGORY,
+];
+
+/// The category of an item without a catalog ingredient.
+pub const DEFAULT_CATEGORY: &str = "sonstiges";
+
+/// Every category once: the stored order, without categories the catalog no
+/// longer has, then those it has gained since in catalog order.
+pub fn complete_category_order(stored: Option<Vec<String>>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    stored
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| CATEGORIES.contains(&c.as_str()))
+        .chain(CATEGORIES.map(str::to_owned))
+        .filter(|c| seen.insert(c.clone()))
+        .collect()
+}
 
 /// A list in `GET /shopping-lists`.
 #[derive(Debug, Serialize)]
@@ -39,7 +80,12 @@ pub struct ShoppingItem {
     pub position: i32,
     pub name: String,
     pub ingredient_id: Option<i64>,
+    /// The category that applies: the list's choice for the ingredient, else
+    /// the default at the time the item was added.
     pub category: String,
+    /// What resetting `category` leads to: the ingredient's catalog category,
+    /// `sonstiges` without one.
+    pub default_category: String,
     #[serde(serialize_with = "serialize_amount")]
     pub amount: Option<f64>,
     pub unit: Option<String>,
@@ -62,6 +108,8 @@ pub struct ShoppingList {
     pub version: i64,
     pub created_by: Option<i64>,
     pub updated_at: String,
+    /// All categories, in the list's own order or in catalog order.
+    pub category_order: Vec<String>,
     /// Ordered by `position`, then `id`.
     pub items: Vec<ShoppingItem>,
 }
@@ -92,6 +140,14 @@ pub struct RenameShoppingList {
     pub name: String,
 }
 
+/// Body of `PUT /shopping-lists/{id}/category-order`. `null` resets to the
+/// catalog order; a missing field is an error, not a reset.
+#[derive(Debug, Deserialize)]
+pub struct SetCategoryOrder {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub order: Option<Vec<String>>,
+}
+
 /// One item of `POST /shopping-lists/{id}/items`. Amounts arrive already
 /// scaled to the planned servings; the server only merges.
 #[derive(Debug, Deserialize)]
@@ -112,7 +168,8 @@ pub struct AddShoppingItems {
 }
 
 /// Body of `PATCH /shopping-lists/{id}/items/{itemId}`: absent fields stay,
-/// `null` clears `amount`/`unit`/`note`. `checked` sets, it never toggles.
+/// `null` clears `amount`/`unit`/`note` and resets `category`. `checked` sets,
+/// it never toggles.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateShoppingItem {
@@ -124,6 +181,23 @@ pub struct UpdateShoppingItem {
     pub unit: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     pub note: Option<Option<String>>,
+    /// Applies to the ingredient in this list, not only to this item.
+    #[serde(default, deserialize_with = "present")]
+    pub category: Option<Option<String>>,
     /// New index of the item in the list (0 = first); larger = last.
     pub position: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CATEGORIES, complete_category_order};
+
+    #[test]
+    fn category_order_is_completed() {
+        assert_eq!(complete_category_order(None), CATEGORIES);
+        let stored = ["sonstiges", "abgeschafft", "obst", "obst"].map(str::to_owned);
+        let order = complete_category_order(Some(stored.to_vec()));
+        assert_eq!(order[..4], ["sonstiges", "obst", "gemuese", "kraeuter"]);
+        assert_eq!(order.len(), CATEGORIES.len());
+    }
 }

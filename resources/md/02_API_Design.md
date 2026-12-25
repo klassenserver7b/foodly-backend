@@ -1721,9 +1721,11 @@ user); a deleted recipe only removes its entries in `sources`, the item stays.
 {
   "id": 3, "groupId": 4, "name": "Wocheneinkauf", "version": 17, "createdBy": 2,
   "updatedAt": "2026-12-16T18:00:00+00:00",
+  "categoryOrder": ["gemuese", "obst", "…all 18 categories…", "sonstiges"],
   "items": [
     {
-      "id": 41, "position": 0, "name": "Butter", "ingredientId": 12, "category": "milchprodukte_eier",
+      "id": 41, "position": 0, "name": "Butter", "ingredientId": 12, "category": "backzutaten",
+      "defaultCategory": "milchprodukte_eier",
       "amount": 500, "unit": "g", "note": null,
       "checked": true, "checkedBy": 5, "checkedAt": "2026-12-16T18:00:00+00:00",
       "createdBy": 2, "createdAt": "2026-12-16T17:00:00+00:00",
@@ -1735,11 +1737,14 @@ user); a deleted recipe only removes its entries in `sources`, the item stays.
   ]
 }
 ```
-Items are ordered by `position`, then `id`. `category` is the catalog ingredient's category, `sonstiges` without one.
+Items are ordered by `position`, then `id`. `categoryOrder` always holds every category once: the list's own order
+(Foodly-FE #856) or the catalog order; a category added to the catalog later comes last in a stored order. `category`
+is the one that applies: the list's choice for the ingredient (see `PATCH` below), else the default.
+`defaultCategory` is what a reset leads to: the ingredient's catalog category, `sonstiges` without an ingredient.
 `amount` has up to three decimals (whole values as JSON integers). `sources` are the recipes (and plan entries) an
 item was added for ("für A, B"; "Erstellt aus n Rezepten" = distinct `recipeId`s); `recipeName` is `null` without
 access to the recipe. `version` grows with every change of the list, its items or their sources, including cascades
-(a deleted recipe or ingredient, a renamed recipe); it can grow by more than one per request.
+(a deleted recipe or ingredient, a renamed recipe, an ingredient's changed catalog category); it can grow by more than one per request.
 
 ### `GET /api/v1/shopping-lists`
 
@@ -1766,6 +1771,12 @@ polling). CORS allows `If-None-Match` and exposes `ETag` (#624). A reader's acce
 ### `PUT /api/v1/shopping-lists/:id`
 
 `{ "name": "…" }` (1–60 characters). **Response `200 OK`:** the list.
+
+### `PUT /api/v1/shopping-lists/:id/category-order`
+
+`{ "order": ["sonstiges", "gemuese", …] }` — every category exactly once, `sonstiges` anywhere; `null` resets to the
+catalog order, sending that order is the same. Applies to this list for everyone who uses it. **Response `200 OK`:** the list. `422` — a missing,
+doubled or unknown category, or no `order` field; nothing is stored.
 
 ### `DELETE /api/v1/shopping-lists/:id`
 
@@ -1795,11 +1806,17 @@ decimals); `unit` (≤ 40) and `note` (≤ 500) trimmed, blank = `null`. `recipe
 
 ### `PATCH /api/v1/shopping-lists/:id/items/:itemId`
 
-`{ "checked": true, "name": "…", "amount": 2, "unit": "kg", "note": "…", "position": 0 }`, every field optional;
+`{ "checked": true, "name": "…", "amount": 2, "unit": "kg", "note": "…", "category": "obst", "position": 0 }`, every field optional;
 `null` clears `amount`, `unit` and `note`. `checked` **sets** the value, it does not toggle: repeating a request (the
 offline queue) changes nothing, not even the version. `checked: true` sets `checkedBy`/`checkedAt` (kept when it was
 checked already), `false` clears them. `position` moves the item to that index (0 = first, past the end = last) and
 numbers the list again. **Response `200 OK`:** the list. `404` — not an item of this list.
+
+`category` (#856) applies to the ingredient in this list, not only to the item: every item with the same
+`ingredientId`, or for free text the same name ignoring case, open or checked, gets it, and so do items added later,
+also after the last one was deleted. `null` resets to `defaultCategory`; the default itself is not remembered, so
+choosing it is the same. Other lists are not affected. Renaming alone keeps an item's category; with `name` in the
+same request the choice is remembered for the new name. `422` — an unknown category.
 
 ### `DELETE /api/v1/shopping-lists/:id/items/:itemId`
 
@@ -2362,6 +2379,7 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `POST`   | `/api/v1/shopping-lists`              | yes  | Create a list                                    |
 | `GET`    | `/api/v1/shopping-lists/:id`          | yes  | List with items (ETag/304 for polling)           |
 | `PUT`    | `/api/v1/shopping-lists/:id`          | yes  | Rename a list                                    |
+| `PUT`    | `/api/v1/shopping-lists/:id/category-order` | yes | Set or reset the list's category order      |
 | `DELETE` | `/api/v1/shopping-lists/:id`          | yes  | Delete a list                                    |
 | `POST`   | `/api/v1/shopping-lists/:id/items`    | yes  | Add items (merged on the server)                 |
 | `PATCH`  | `/api/v1/shopping-lists/:id/items/:itemId` | yes | Check, edit or move an item                  |
