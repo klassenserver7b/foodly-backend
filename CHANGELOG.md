@@ -4,6 +4,11 @@ Release-Ablauf und Versionsschema: Entscheidung 0009 im FE-Repo (`P1umPudding/Fo
 `docs/decisions/0009-releases.md`, dort auch `docs/deployment.md` Abschnitt 6). Die Version steht in `Cargo.toml`
 und wird von `GET /api/v1/health` als `version` geliefert.
 
+## 0.8.1 — 25.12.2026
+
+- `GET /public/invites/{token}` liefert bei Einladungen zu einer Kategorie deren Farbe (`color`, `colorLight`,
+  `colorDark`), bei Rezepten `null` (Foodly-FE #949).
+
 ## 0.8.0 — 25.12.2026
 
 - Migration 036: Kategorien lassen sich mit Personen und Gruppen teilen, ihre Rezepte sind dann für alle Beteiligten
