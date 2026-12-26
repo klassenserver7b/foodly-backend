@@ -71,9 +71,20 @@ pub fn bootstrap_secret(key: &str) {
     }
 
     // Case 3: empty or unset → generate a fresh secret and persist it
+    generate_and_persist(key, &resolved_env_path());
+}
+
+/// Generates `key`, writes it to `env_path` and exports it.
+///
+/// # Panics
+///
+/// When `env_path` cannot be written (e.g. a read-only container
+/// filesystem). A secret that only lives in memory would be replaced on the
+/// next restart and silently invalidate every token and password hash, so
+/// startup aborts and names the variable the operator has to set instead.
+fn generate_and_persist(key: &str, env_path: &Path) {
     let secret = generate_hex(32);
-    let env_path = resolved_env_path();
-    upsert_env_var(key, &secret, &env_path);
+    upsert_env_var(key, &secret, env_path);
     // SAFETY: we are in single-threaded startup before the async
     // runtime spawns any worker threads.
     unsafe {
@@ -111,9 +122,12 @@ fn upsert_env_var(key: &str, value: &str, path: &Path) {
         }
     }
     lines.push(format!("{key}={value}"));
-    match std::fs::write(path, lines.join("\n") + "\n") {
-        Ok(()) => {}
-        Err(e) => panic!("failed to persist {key} to {path:?}: {e}"),
+    if let Err(e) = std::fs::write(path, lines.join("\n") + "\n") {
+        panic!(
+            "{key} is not set and cannot be persisted to {path:?} ({e}). \
+             Set {key} in the environment (e.g. `openssl rand -hex 32`) — \
+             in production both JWT_SECRET and PASSWORD_PEPPER are required."
+        );
     }
     // Restrict permissions: secrets must not be world-readable.
     #[cfg(unix)]
@@ -122,5 +136,17 @@ fn upsert_env_var(key: &str, value: &str, path: &Path) {
         let mut perms = std::fs::metadata(path).unwrap().permissions();
         perms.set_mode(0o600);
         let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "FOODLY_TEST_UNWRITABLE_SECRET is not set")]
+    fn missing_secret_with_unwritable_env_file_aborts_naming_the_variable() {
+        let unwritable = Path::new("/nonexistent-foodly-dir/.env");
+        generate_and_persist("FOODLY_TEST_UNWRITABLE_SECRET", unwritable);
     }
 }

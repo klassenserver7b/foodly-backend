@@ -7,11 +7,12 @@ use axum::{
     routing::{get, put},
 };
 
+use crate::api::rest::images::{MAX_IMAGE_BYTES, with_upload_rate_limit};
 use crate::{
-    AppState,
+    AppState, RateLimitMode,
     error::AppError,
     models::user::{
-        ProfilePictureResponse, User, UserBulkQuery, UserPutPayload, UserSearchItem,
+        Me, ProfilePictureResponse, User, UserBulkQuery, UserPutPayload, UserSearchItem,
         UserSearchQuery, UserSearchResponse, UserUpdatePayload,
     },
     services::storage,
@@ -19,25 +20,77 @@ use crate::{
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
-use crate::schema::{images, users};
+use crate::schema::{
+    image_uploaders, images, recipe_images, recipe_ingredients, recipes, sections, users,
+};
 
 pub fn router() -> Router<AppState> {
-    Router::new()
-        .route("/me", get(get_me).patch(patch_me).put(put_me))
-        .route(
+    router_with_rate_limit(RateLimitMode::from_env())
+}
+
+/// [`router`] with an explicit rate-limit mode for the profile-picture
+/// upload, which is throttled like `POST /images`.
+pub fn router_with_rate_limit(mode: RateLimitMode) -> Router<AppState> {
+    let profile_picture = with_upload_rate_limit(
+        Router::new().route(
             "/me/profile-picture",
             put(update_profile_picture)
-                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_IMAGE_BYTES))
                 .delete(delete_profile_picture),
+        ),
+        mode,
+    );
+    Router::new()
+        .route(
+            "/me",
+            get(get_me).layer(axum::middleware::from_fn(
+                crate::api::rest::etag::conditional_get,
+            )),
+        )
+        .merge(with_profile_update_rate_limit(
+            Router::new().route("/me", axum::routing::patch(patch_me).put(put_me)),
+            mode,
+        ))
+        .merge(profile_picture)
+        .route(
+            "/me/units",
+            get(my_units).layer(axum::middleware::from_fn(
+                crate::api::rest::etag::conditional_get,
+            )),
         )
         .route("/", get(bulk_get_users))
         .route("/search", get(search_users))
 }
 
+/// PATCH/PUT `/me` check `currentPassword` on an email change; without a
+/// limit a stolen access token would be an unthrottled password oracle (and
+/// could fill the argon2 queue). 5 per user in a burst, then one per 30 s.
+fn with_profile_update_rate_limit(
+    router: Router<AppState>,
+    mode: RateLimitMode,
+) -> Router<AppState> {
+    if mode == RateLimitMode::Disabled {
+        return router;
+    }
+    let governor_conf = std::sync::Arc::new(
+        tower_governor::governor::GovernorConfigBuilder::default()
+            .per_second(30)
+            .burst_size(5)
+            .key_extractor(crate::UserKeyExtractor)
+            .finish()
+            .expect("constant governor config is valid"),
+    );
+    router.route_layer(
+        tower_governor::GovernorLayer::new(governor_conf)
+            .error_handler(crate::governor_error_response),
+    )
+}
+
 async fn get_me(
     State(state): State<AppState>,
     Extension(user_id): Extension<i64>,
-) -> Result<Json<User>, AppError> {
+    Extension(is_admin): Extension<crate::IsAdmin>,
+) -> Result<Json<Me>, AppError> {
     let mut conn = state.pool.get().await?;
 
     let user = users::table
@@ -48,11 +101,14 @@ async fn get_me(
         .optional()?
         .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
 
-    Ok(Json(User {
-        id: user.0,
-        name: user.1,
-        email: user.2,
-        profile_picture: user.3,
+    Ok(Json(Me {
+        user: User {
+            id: user.0,
+            name: user.1,
+            email: user.2,
+            profile_picture: user.3,
+        },
+        is_admin: is_admin.0,
     }))
 }
 
@@ -61,43 +117,17 @@ async fn patch_me(
     Extension(user_id): Extension<i64>,
     Json(payload): Json<UserUpdatePayload>,
 ) -> Result<Json<User>, AppError> {
-    if let Some(name) = &payload.name
-        && name.trim().is_empty()
-    {
-        return Err(AppError::Unprocessable("name cannot be empty".to_string()));
-    }
-
-    if let Some(email) = &payload.email
-        && email.trim().is_empty()
-    {
-        return Err(AppError::Unprocessable("email cannot be empty".to_string()));
-    }
-
-    let mut conn = state.pool.get().await?;
-
-    // Read current values for the COALESCE-like partial update
-    let (current_name, current_email): (String, String) = users::table
-        .filter(users::id.eq(user_id))
-        .select((users::name, users::email))
-        .first(&mut conn)
-        .await?;
-
-    let new_name = payload.name.unwrap_or(current_name);
-    let new_email = payload.email.unwrap_or(current_email);
-
-    let user = diesel::update(users::table)
-        .filter(users::id.eq(user_id))
-        .set((users::name.eq(new_name), users::email.eq(new_email)))
-        .returning((users::id, users::name, users::email, users::profile_picture))
-        .get_result::<(i64, String, String, Option<String>)>(&mut conn)
-        .await?;
-
-    Ok(Json(User {
-        id: user.0,
-        name: user.1,
-        email: user.2,
-        profile_picture: user.3,
-    }))
+    update_profile(
+        &state,
+        user_id,
+        ProfileUpdate {
+            name: payload.name,
+            email: payload.email,
+            current_password: payload.current_password,
+            refresh_token: payload.refresh_token,
+        },
+    )
+    .await
 }
 
 async fn put_me(
@@ -105,23 +135,118 @@ async fn put_me(
     Extension(user_id): Extension<i64>,
     Json(payload): Json<UserPutPayload>,
 ) -> Result<Json<User>, AppError> {
-    if payload.name.trim().is_empty() {
-        return Err(AppError::Unprocessable("name cannot be empty".to_string()));
+    update_profile(
+        &state,
+        user_id,
+        ProfileUpdate {
+            name: Some(payload.name),
+            email: Some(payload.email),
+            current_password: payload.current_password,
+            refresh_token: payload.refresh_token,
+        },
+    )
+    .await
+}
+
+/// `None` keeps the current value (PATCH semantics; PUT passes both).
+struct ProfileUpdate {
+    name: Option<String>,
+    email: Option<String>,
+    current_password: Option<String>,
+    refresh_token: Option<String>,
+}
+
+/// Shared by PATCH and PUT. Changing the email requires the current password,
+/// because a stolen access token alone must not be enough to take over the
+/// account (the email is the login), and afterwards revokes every other
+/// session of the user.
+async fn update_profile(
+    state: &AppState,
+    user_id: i64,
+    update: ProfileUpdate,
+) -> Result<Json<User>, AppError> {
+    use crate::schema::refresh_tokens;
+    use crate::services::{auth, validation};
+
+    let name = update.name.map(|n| n.trim().to_string());
+    let email = update.email.map(|e| e.trim().to_string());
+    if let Some(name) = &name {
+        validation::validate_user_name(name)?;
     }
-    if payload.email.trim().is_empty() {
-        return Err(AppError::Unprocessable("email cannot be empty".to_string()));
+    if let Some(email) = &email {
+        validation::validate_email(email)?;
     }
 
     let mut conn = state.pool.get().await?;
 
-    let user = diesel::update(users::table)
+    let (current_name, current_email, password_hash): (String, String, String) = users::table
         .filter(users::id.eq(user_id))
-        .set((
-            users::name.eq(payload.name.clone()),
-            users::email.eq(payload.email.clone()),
-        ))
-        .returning((users::id, users::name, users::email, users::profile_picture))
-        .get_result::<(i64, String, String, Option<String>)>(&mut conn)
+        .select((users::name, users::email, users::password_hash))
+        .first(&mut conn)
+        .await?;
+
+    let new_name = name.unwrap_or(current_name);
+    // Any textual change counts, including a case-only one: it changes what
+    // the account shows and is cheap to confirm.
+    let email_changes = email.as_ref().is_some_and(|e| *e != current_email);
+    let new_email = email.unwrap_or(current_email);
+
+    if email_changes {
+        crate::services::admin::check_not_reserved(&state.admin_emails, &new_email)?;
+        let password = update.current_password.ok_or_else(|| {
+            AppError::ForbiddenWithCode(
+                "PASSWORD_REQUIRED",
+                "changing the email requires currentPassword".into(),
+            )
+        })?;
+        if !auth::verify_password_async(password, password_hash)
+            .await
+            .unwrap_or(false)
+        {
+            return Err(AppError::ForbiddenWithCode(
+                "PASSWORD_INVALID",
+                "currentPassword is wrong".into(),
+            ));
+        }
+    }
+
+    let keep_token = update.refresh_token.as_deref().map(auth::hash_token);
+    let user = conn
+        .transaction::<_, AppError, _>(async move |conn| {
+            let user = diesel::update(users::table)
+                .filter(users::id.eq(user_id))
+                .set((users::name.eq(new_name), users::email.eq(new_email)))
+                .returning((users::id, users::name, users::email, users::profile_picture))
+                .get_result::<(i64, String, String, Option<String>)>(conn)
+                .await?;
+
+            if email_changes {
+                // The caller's session is the family of its current (unused)
+                // token. Keeping the whole family, not only that row, keeps its
+                // used tokens around so a later replay is still detected.
+                let keep_family: Option<String> = match keep_token {
+                    Some(keep) => refresh_tokens::table
+                        .filter(refresh_tokens::user_id.eq(user_id))
+                        .filter(refresh_tokens::token_hash.eq(keep))
+                        .filter(refresh_tokens::used_at.is_null())
+                        .select(refresh_tokens::family_id)
+                        .first(conn)
+                        .await
+                        .optional()?,
+                    None => None,
+                };
+                let others = refresh_tokens::table.filter(refresh_tokens::user_id.eq(user_id));
+                match keep_family {
+                    Some(family) => {
+                        diesel::delete(others.filter(refresh_tokens::family_id.ne(family)))
+                            .execute(conn)
+                            .await?
+                    }
+                    None => diesel::delete(others).execute(conn).await?,
+                };
+            }
+            Ok(user)
+        })
         .await?;
 
     Ok(Json(User {
@@ -141,12 +266,7 @@ async fn update_profile_picture(
         return Err(AppError::Unprocessable("Empty body".to_string()));
     }
 
-    let ct = crate::api::rest::images::infer_content_type(&bytes);
-    if ct == "application/octet-stream" || ct == "image/gif" {
-        return Err(AppError::Unprocessable(
-            "Invalid image format. Only JPEG, PNG, and WEBP are allowed".to_string(),
-        ));
-    }
+    crate::api::rest::images::check_upload_format(&bytes)?;
 
     let hash = storage::hash_bytes(&bytes);
 
@@ -157,32 +277,36 @@ async fn update_profile_picture(
     // pointer must not diverge.
     let new_hash = hash.clone();
     let storage_dir = state.image_storage_path.clone();
-    let body = bytes.clone();
+    let quota = state.upload_quota_bytes;
     conn.transaction::<_, AppError, _>(async move |conn| {
-        // Serialize with every other mutation of the same hash. The bytes are
-        // (re)written after the lock so a concurrent delete cannot leave the
-        // new row pointing at a removed file.
-        crate::db::lock_image_hash(conn, &new_hash).await?;
-        storage::write_image(&storage_dir, &new_hash, &body).await?;
-
-        // Re-uploading identical bytes is idempotent: keep the existing row
-        // (and its owner) just like `upload_image` does.
-        diesel::insert_into(images::table)
-            .values((
-                images::hash.eq(&new_hash),
-                images::name.eq::<Option<String>>(None),
-                images::owner_id.eq(user_id),
-            ))
-            .on_conflict(images::hash)
-            .do_nothing()
-            .execute(conn)
-            .await?;
-
         let old_hash: Option<String> = users::table
             .filter(users::id.eq(user_id))
             .select(users::profile_picture)
             .first::<Option<String>>(conn)
             .await?;
+
+        // Swapping the picture must work at the quota: the old one's bytes
+        // count as free if they are going away. An estimate without locks
+        // (the old hash is locked only later); should the picture get used
+        // meanwhile, the user ends up at most one picture over the quota.
+        let freed = match &old_hash {
+            Some(old) if *old != new_hash => {
+                match classify_old_picture(conn, old, user_id, false).await? {
+                    Release::Row { size, .. } => u64::try_from(size).unwrap_or(0),
+                    Release::InUse | Release::FileOnly => 0,
+                }
+            }
+            _ => 0,
+        };
+        crate::api::rest::images::put_image(
+            conn,
+            &storage_dir,
+            quota.saturating_add(freed),
+            user_id,
+            &new_hash,
+            &bytes,
+        )
+        .await?;
 
         diesel::update(users::table)
             .filter(users::id.eq(user_id))
@@ -190,16 +314,13 @@ async fn update_profile_picture(
             .execute(conn)
             .await?;
 
-        // Only remove the old file if nothing still references it. The
-        // reference check and the unlink run under the old hash's lock so a
-        // concurrent upload cannot re-create the row before the file goes.
+        // The reference check and the unlink run under the old hash's lock so
+        // a concurrent upload cannot re-create the row before the file goes.
         if let Some(old_hash) = old_hash
             && old_hash != new_hash
         {
             crate::db::lock_image_hash(conn, &old_hash).await?;
-            if !is_image_still_referenced(conn, &old_hash, user_id).await? {
-                let _ = storage::delete_image(&storage_dir, &old_hash).await;
-            }
+            release_profile_picture(conn, &storage_dir, &old_hash, user_id).await?;
         }
 
         Ok(())
@@ -211,45 +332,96 @@ async fn update_profile_picture(
     }))
 }
 
-/// Check whether the image file for `hash` is still referenced by anyone:
-/// - as another user's profile picture
-/// - by a row in `images` (which `GET /images/:hash` serves, and which recipe
-///   images/main images point at)
-/// - as a recipe gallery image (`recipe_images.image_id` → `images.id`)
-/// - as a recipe main image (`recipes.main_image_id` → `images.id`)
-///
-/// If true, the file must not be deleted from disk.
-async fn is_image_still_referenced(
+/// What [`release_profile_picture`] would do with a picture `user_id` stops using.
+enum Release {
+    /// Another user's profile picture, a recipe image, or someone else's (or
+    /// someone else also uploaded it): keep everything.
+    InUse,
+    /// No `images` row (legacy): only the file goes.
+    FileOnly,
+    /// The user's own unused image: row and file go, `size` bytes are freed.
+    Row { id: i64, size: i64 },
+}
+
+/// Decides whether the picture `hash` can go once `user_id` stops using it.
+/// `lock_row` takes the image row `FOR UPDATE` (as `delete_image` does), so a
+/// concurrent recipe save cannot attach it between this check and the delete;
+/// only use it while holding the hash's lock, to keep the lock order.
+async fn classify_old_picture(
     conn: &mut AsyncPgConnection,
     hash: &str,
-    exclude_user_id: i64,
-) -> Result<bool, AppError> {
-    // Another user still uses this hash as their profile picture
-    let profile_used: bool = diesel::select(diesel::dsl::exists(
+    user_id: i64,
+    lock_row: bool,
+) -> Result<Release, AppError> {
+    let other_profile: bool = diesel::select(diesel::dsl::exists(
         users::table
-            .filter(users::id.ne(exclude_user_id))
+            .filter(users::id.ne(user_id))
             .filter(users::profile_picture.eq(hash)),
     ))
     .first(conn)
     .await?;
-    if profile_used {
-        return Ok(true);
+    if other_profile {
+        return Ok(Release::InUse);
     }
 
-    // An `images` row is itself a live reference: the file stays reachable via
-    // `GET /images/:hash`, and recipe gallery/main image links point at this
-    // row (`ON DELETE` on `recipe_images.image_id` is CASCADE). Deleting the
-    // file here would leave the row unreadable.
-    let image_exists: bool = diesel::select(diesel::dsl::exists(
-        images::table.filter(images::hash.eq(hash)),
-    ))
+    let query = images::table.filter(images::hash.eq(hash)).select((
+        images::id,
+        images::owner_id,
+        images::size_bytes,
+    ));
+    let image = if lock_row {
+        query
+            .for_update()
+            .first::<(i64, Option<i64>, i64)>(conn)
+            .await
+    } else {
+        query.first::<(i64, Option<i64>, i64)>(conn).await
+    }
+    .optional()?;
+    let Some((image_id, owner_id, size)) = image else {
+        return Ok(Release::FileOnly);
+    };
+    if owner_id != Some(user_id) {
+        return Ok(Release::InUse);
+    }
+    let in_use: bool = diesel::select(
+        diesel::dsl::exists(recipe_images::table.filter(recipe_images::image_id.eq(image_id)))
+            .or(diesel::dsl::exists(
+                recipes::table.filter(recipes::main_image_id.eq(image_id)),
+            ))
+            .or(diesel::dsl::exists(
+                image_uploaders::table
+                    .filter(image_uploaders::image_id.eq(image_id))
+                    .filter(image_uploaders::user_id.ne(user_id)),
+            )),
+    )
     .first(conn)
     .await?;
-    if image_exists {
-        return Ok(true);
-    }
+    Ok(if in_use {
+        Release::InUse
+    } else {
+        Release::Row { id: image_id, size }
+    })
+}
 
-    Ok(false)
+/// Removes a profile picture `user_id` no longer uses (its `images` row and
+/// file) unless it is still in use (see [`Release`]). Call it under the
+/// hash's lock.
+async fn release_profile_picture(
+    conn: &mut AsyncPgConnection,
+    storage_dir: &std::path::Path,
+    hash: &str,
+    user_id: i64,
+) -> Result<(), AppError> {
+    match classify_old_picture(conn, hash, user_id, true).await? {
+        Release::InUse => return Ok(()),
+        Release::FileOnly => {}
+        Release::Row { id, .. } => {
+            diesel::delete(images::table.find(id)).execute(conn).await?;
+        }
+    }
+    let _ = storage::delete_image(storage_dir, hash).await;
+    Ok(())
 }
 
 async fn delete_profile_picture(
@@ -292,17 +464,63 @@ async fn delete_profile_picture(
             .execute(conn)
             .await?;
 
-        // Delete the file from disk only if nothing still references it,
-        // while the lock is still held.
-        if !is_image_still_referenced(conn, &current_hash, user_id).await? {
-            let _ = storage::delete_image(&storage_dir, &current_hash).await;
-        }
+        release_profile_picture(conn, &storage_dir, &current_hash, user_id).await?;
 
         Ok(())
     })
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(serde::Serialize)]
+struct UnitsResponse {
+    data: Vec<String>,
+}
+
+/// Distinct non-blank ingredient units from the recipes the user owns (not
+/// shared ones), trimmed and sorted case-insensitively; case is kept, only
+/// exact duplicates are dropped.
+async fn my_units(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<i64>,
+) -> Result<Json<UnitsResponse>, AppError> {
+    let mut conn = state.pool.get().await?;
+
+    let owned_sections = sections::table
+        .filter(
+            sections::recipe_id.eq_any(
+                recipes::table
+                    .filter(recipes::owner_id.eq(user_id))
+                    .select(recipes::id),
+            ),
+        )
+        .select(sections::id);
+
+    let units: Vec<Option<String>> = recipe_ingredients::table
+        .filter(recipe_ingredients::section_id.eq_any(owned_sections))
+        .filter(recipe_ingredients::unit.is_not_null())
+        .select(recipe_ingredients::unit)
+        .distinct()
+        .load(&mut conn)
+        .await?;
+
+    // Trimmed: units are stored as typed, so "g" and "g " would look like a
+    // duplicate in the client.
+    let mut data: Vec<String> = units
+        .into_iter()
+        .flatten()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .collect();
+    data.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    data.dedup();
+
+    Ok(Json(UnitsResponse { data }))
 }
 
 async fn search_users(
@@ -412,6 +630,8 @@ mod tests {
         let payload = UserUpdatePayload {
             name: Some("".to_string()),
             email: None,
+            current_password: None,
+            refresh_token: None,
         };
         assert!(payload.name.as_ref().unwrap().trim().is_empty());
     }
@@ -421,6 +641,8 @@ mod tests {
         let payload = UserPutPayload {
             name: TEST_NAME.to_string(),
             email: TEST_EMAIL.to_string(),
+            current_password: None,
+            refresh_token: None,
         };
         assert!(!payload.name.trim().is_empty());
     }

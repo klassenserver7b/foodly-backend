@@ -65,6 +65,81 @@ To get a local development environment running with mock data, follow these step
    cargo run
    ```
 
+## Production
+
+The production stack (Caddy with HTTPS for `api.<domain>`, backend, Postgres) lives in [`deploy/`](deploy/):
+
+```bash
+cp deploy/.env.prod.example deploy/.env.prod   # fill in domain, DB password, secrets
+FOODLY_COMMIT=$(git rev-parse HEAD) docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
+```
+
+Registration is invite-only by default (`REGISTRATION_MODE=invite`). Create single-use codes and check who used them:
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec backend invite create --count 3 --note "Familie"
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec backend invite list
+```
+
+Locally: `cargo run --bin invite -- create`. The FE accepts links like `https://<domain>/register?code=K7M2QX9PAB`.
+
+Tag icons are chosen per tag variant in the app (`Name~lucide:leaf`, Foodly-FE #763). The operator SVG icons of
+earlier versions became the variants `Name~svg:<hash>` (migration 032, Foodly-FE #764); there is no CLI for icons any
+more. Set `TAG_MIGRATION_DRY_RUN=1` for one start to see in the log what 032 would rename and rewrite, without keeping it.
+
+Nightly encrypted backups to Cloudflare R2 and the restore procedure: [`deploy/BACKUP.md`](deploy/BACKUP.md).
+
+`GET /api/v1/health` reports whether the API can reach its database, which commit is running (`commit`) and which
+release (`version`, from `Cargo.toml`; history in `CHANGELOG.md`). The full VM setup guide is `docs/deployment.md` in the
+frontend repo (P1umPudding/Foodly-FE).
+
+### Releases: the `production` branch
+
+The branch `production` is what runs on the VM. **Release = merge a PR `main` → `production`.** Every 5 minutes a
+systemd timer runs [`deploy/auto-update.sh`](deploy/auto-update.sh): if `origin/production` moved, it first runs a full
+backup (the same one-shot as the nightly `foodly-backup.timer`; if it fails, nothing is deployed and the next run
+retries), then checks it out, builds the backend with that commit, restarts the stack and waits until `/api/v1/health` reports the new commit. A
+failed build leaves the old container running and is retried on the next run; there is no automatic rollback.
+Setup on the VM, once the `production` branch exists (units assume the repo at `/home/ubuntu/foodly-backend`, user
+`ubuntu`; run the script as `ubuntu`, never with sudo, or later runs can't write its files):
+
+```bash
+sudo cp deploy/systemd/foodly-update.service deploy/systemd/foodly-update.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now foodly-update.timer
+journalctl -u foodly-update -n 50   # log of the last runs
+```
+
+`DRY_RUN=1 deploy/auto-update.sh` only fetches and prints what it would do. `SKIP_PRE_DEPLOY_BACKUP=1` skips the backup
+(only for a manual redeploy right after a manual backup). The deployed SHA is kept in
+`deploy/.deployed-commit` (not in git); delete it to force a redeploy. The first run always rebuilds once.
+
+- The clone stays on a detached `production` commit. It refuses to deploy while tracked files have local edits.
+- A manual rebuild needs `FOODLY_COMMIT=$(git rev-parse HEAD)` (see the compose command above), otherwise
+  `/api/v1/health` shows `unknown` until the next release.
+- `up -d` doesn't restart Caddy for a changed `deploy/Caddyfile`; run
+  `docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod restart caddy` after such a release.
+
+### Speicherplatz / Wartung
+
+Each release builds a new image, and Docker's build cache keeps the old layers (a Rust base image is ~1.7 GB per Rust
+version). After every **successful** deploy (build, `up -d` and health check passed) `auto-update.sh` therefore runs:
+
+```bash
+docker builder prune -f --keep-storage 1500MB   # build cache down to 1.5 GB
+docker image prune -f                           # dangling images only, no -a: tagged and running images stay
+```
+
+A failed build or health check skips this. A failing prune is only logged (`journalctl -u foodly-update`) and does not
+fail the deploy. Deliberately **not** cleaned up: volumes (no `docker volume prune`, no `docker system prune`), so the
+backup cache `foodly_restic_cache` and the database stay, and the 4 GB swap file.
+
+Check the usage with `docker system df` (images, build cache, volumes) and `df -h /`. To clean up by hand, run the two
+commands above.
+
+Optional, not set up automatically: a builder GC limit in `/etc/docker/daemon.json`,
+`{"builder": {"gc": {"enabled": true, "defaultKeepStorage": "2GB"}}}`. It needs `sudo systemctl restart docker`, which
+stops the stack for a moment.
+
 ## License
 
 See the [LICENSE](LICENSE) file for more information.

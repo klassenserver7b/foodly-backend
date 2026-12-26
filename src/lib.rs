@@ -95,32 +95,35 @@ impl KeyExtractor for SecureClientIpKeyExtractor {
                 Ok(ci.0.ip())
             }
             RateLimitMode::Proxy => {
-                // Get the direct peer IP first — forwarded headers are only
-                // trusted when the peer is a configured reverse proxy
-                let ci = req
-                    .extensions()
-                    .get::<axum::extract::ConnectInfo<SocketAddr>>()
-                    .ok_or(GovernorError::UnableToExtractKey)?;
-                let peer_ip = ci.0.ip();
-
-                if forwarded_headers_trusted(peer_ip, &trusted_proxies()) {
-                    // Rightmost XFF (appended by our own trusted proxy) first
-                    if let Ok(ip) = client_ip::rightmost_x_forwarded_for(req.headers()) {
-                        return Ok(ip);
-                    }
-                    // Then X-Real-IP (set by nginx and similar proxies)
-                    if let Some(ip) = x_real_ip(req.headers()) {
-                        return Ok(ip);
-                    }
-                }
-                // Fall back to the direct peer when headers are untrusted
-                Ok(peer_ip)
+                proxy_client_ip(req, &trusted_proxies()).ok_or(GovernorError::UnableToExtractKey)
             }
             RateLimitMode::Disabled => {
                 unreachable!("disabled mode never constructs an extractor")
             }
         }
     }
+}
+
+/// `Proxy`-mode key: forwarded headers count only when the direct peer is one
+/// of `trusted`; otherwise the peer itself is the client. `None` without
+/// connection info.
+fn proxy_client_ip<T>(req: &Request<T>, trusted: &[TrustedProxy]) -> Option<IpAddr> {
+    let ci = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()?;
+    let peer_ip = ci.0.ip();
+
+    if forwarded_headers_trusted(peer_ip, trusted) {
+        // Rightmost XFF (appended by our own trusted proxy) first
+        if let Ok(ip) = client_ip::rightmost_x_forwarded_for(req.headers()) {
+            return Some(ip);
+        }
+        // Then X-Real-IP (set by nginx and similar proxies)
+        if let Some(ip) = x_real_ip(req.headers()) {
+            return Some(ip);
+        }
+    }
+    Some(peer_ip)
 }
 
 /// Extract the client IP from the `X-Real-IP` header (set by nginx and
@@ -195,7 +198,7 @@ impl TrustedProxy {
 /// Parse a `u32` from the named env var, falling back to `default` when the
 /// var is unset, not a valid `u32`, or zero. A zero value would panic later
 /// in `GovernorConfigBuilder` (per-second/burst size must be positive).
-fn env_u32(name: &str, default: u32) -> u32 {
+pub(crate) fn env_u32(name: &str, default: u32) -> u32 {
     std::env::var(name)
         .ok()
         .and_then(|raw| raw.trim().parse::<u32>().ok())
@@ -229,30 +232,120 @@ fn forwarded_headers_trusted(direct_peer: IpAddr, trusted: &[TrustedProxy]) -> b
 pub struct AppState {
     pub pool: DbPool,
     pub image_storage_path: std::path::PathBuf,
+    pub registration_mode: services::invites::RegistrationMode,
+    pub fetch_policy: services::fetch::FetchPolicy,
+    /// Bytes a user may store in images they own (`UPLOAD_QUOTA_MB`).
+    pub upload_quota_bytes: u64,
+    /// Lowercased `ADMIN_EMAILS` (Foodly-FE #602), see [`services::admin`].
+    pub admin_emails: std::sync::Arc<[String]>,
 }
 
-/// Validates the JWT from the Authorization header and inserts the
-/// user id into request extensions. Returns 401 with the standard
-/// error envelope on any failure.
-pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
+/// Request extension set by [`auth_middleware`]: whether the caller is an
+/// admin (current email in `ADMIN_EMAILS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsAdmin(pub bool);
+
+/// The rate limiter's errors in the standard envelope (`429
+/// TOO_MANY_REQUESTS` with the wait time), shared by every governor layer.
+#[must_use]
+pub fn governor_error_response(e: GovernorError) -> Response {
+    use serde_json::json;
+    let (status, code, message) = match &e {
+        GovernorError::TooManyRequests { wait_time, .. } => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "TOO_MANY_REQUESTS",
+            format!("rate limit exceeded, retry in {wait_time}s"),
+        ),
+        GovernorError::UnableToExtractKey => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_SERVER_ERROR",
+            "unable to extract rate limit key".to_string(),
+        ),
+        GovernorError::Other { code, msg, .. } => (
+            *code,
+            "INTERNAL_SERVER_ERROR",
+            msg.clone().unwrap_or_else(|| "unknown error".to_string()),
+        ),
+    };
+    let body = json!({
+        "error": {
+            "code": code,
+            "message": message
+        }
+    });
+    (status, axum::Json(body)).into_response()
+}
+
+/// Rate-limiting key for authenticated routes: the user id that
+/// [`auth_middleware`] put into the request extensions, so the limit holds
+/// per account regardless of the client IP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserKeyExtractor;
+
+impl KeyExtractor for UserKeyExtractor {
+    type Key = i64;
+
+    fn extract<T>(&self, req: &Request<T>) -> Result<Self::Key, GovernorError> {
+        req.extensions()
+            .get::<i64>()
+            .copied()
+            .ok_or(GovernorError::UnableToExtractKey)
+    }
+}
+
+/// Validates the JWT from the Authorization header, then reads the user once
+/// from the database (Foodly-FE #602): a deleted or disabled account is
+/// rejected with 401 even with a still valid token (`ACCOUNT_DISABLED` for a
+/// disabled one). Inserts the user id (`i64`) and [`IsAdmin`] into the
+/// request extensions.
+pub async fn auth_middleware(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let auth_header = req.headers().get(axum::http::header::AUTHORIZATION);
 
-    if let Some(auth_value) = auth_header
-        && let Ok(auth_str) = auth_value.to_str()
-        && auth_str.starts_with("Bearer ")
-    {
-        let token = &auth_str[7..];
-        let secret = services::auth::jwt_secret();
-        return match services::auth::verify_access_token(token, secret) {
-            Ok(user_id) => {
-                req.extensions_mut().insert(user_id);
-                next.run(req).await
-            }
-            Err(_) => unauthorized_envelope(),
-        };
-    }
+    let Some(user_id) = auth_header
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .and_then(|token| {
+            services::auth::verify_access_token(token, services::auth::jwt_secret()).ok()
+        })
+    else {
+        return unauthorized_envelope();
+    };
 
-    unauthorized_envelope()
+    let account = match account_status(&state, user_id).await {
+        Ok(account) => account,
+        Err(e) => return e.into_response(),
+    };
+    match account {
+        None => unauthorized_envelope(),
+        Some((_, Some(_))) => error::AppError::account_disabled().into_response(),
+        Some((email, None)) => {
+            let is_admin = services::admin::is_admin_email(&state.admin_emails, &email);
+            req.extensions_mut().insert(user_id);
+            req.extensions_mut().insert(IsAdmin(is_admin));
+            next.run(req).await
+        }
+    }
+}
+
+/// `(email, disabled_at)` of a user, `None` when the user does not exist.
+async fn account_status(
+    state: &AppState,
+    user_id: i64,
+) -> Result<Option<(String, Option<chrono::DateTime<chrono::Utc>>)>, error::AppError> {
+    use diesel::prelude::*;
+    use diesel::result::OptionalExtension;
+    use diesel_async::RunQueryDsl;
+    let mut conn = state.pool.get().await?;
+    Ok(schema::users::table
+        .filter(schema::users::id.eq(user_id))
+        .select((schema::users::email, schema::users::disabled_at))
+        .first(&mut conn)
+        .await
+        .optional()?)
 }
 
 /// Builds the standard 401 error envelope response (matching the
@@ -292,51 +385,34 @@ pub fn app(state: AppState) -> Router {
                 .unwrap(),
         );
         let mut layer = GovernorLayer::new(governor_conf);
-        layer = layer.error_handler(|e: GovernorError| {
-            use serde_json::json;
-            let (status, code, message) = match &e {
-                GovernorError::TooManyRequests { wait_time, .. } => (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "TOO_MANY_REQUESTS",
-                    format!("rate limit exceeded, retry in {wait_time}s"),
-                ),
-                GovernorError::UnableToExtractKey => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "INTERNAL_SERVER_ERROR",
-                    "unable to extract rate limit key".to_string(),
-                ),
-                GovernorError::Other { code, msg, .. } => (
-                    *code,
-                    "INTERNAL_SERVER_ERROR",
-                    msg.clone().unwrap_or_else(|| "unknown error".to_string()),
-                ),
-            };
-            let body = json!({
-                "error": {
-                    "code": code,
-                    "message": message
-                }
-            });
-            (status, axum::Json(body)).into_response()
-        });
+        layer = layer.error_handler(governor_error_response);
         api::rest::auth::public_router().layer(layer)
     } else {
         api::rest::auth::public_router()
     };
     // Protected auth routes — with auth middleware
-    let protected_auth =
-        api::rest::auth::protected_router().route_layer(middleware::from_fn(auth_middleware));
+    let protected_auth = api::rest::auth::protected_router_with_rate_limit(mode).route_layer(
+        middleware::from_fn_with_state(state.clone(), auth_middleware),
+    );
     // Rest of the API — with auth middleware
-    let rest = api::rest::router().route_layer(middleware::from_fn(auth_middleware));
+    let rest = api::rest::router().route_layer(middleware::from_fn_with_state(
+        state.clone(),
+        auth_middleware,
+    ));
 
     // Images: public GET (no auth), protected POST/DELETE (auth + owner check)
     let images = api::rest::images::public_router().merge(
-        api::rest::images::protected_router().route_layer(middleware::from_fn(auth_middleware)),
+        api::rest::images::protected_router().route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        )),
     );
 
     Router::new()
+        .nest("/api/v1", api::rest::health::router())
         .nest("/api/v1/auth", public.merge(protected_auth))
         .nest("/api/v1/images", images)
+        .nest("/api/v1/public", api::rest::recipes::public_router(mode))
         .nest("/api/v1", rest)
         .layer(cors_layer())
         .with_state(state)
@@ -377,7 +453,10 @@ fn cors_layer() -> CorsLayer {
         .allow_headers([
             axum::http::header::AUTHORIZATION,
             axum::http::header::CONTENT_TYPE,
+            // Conditional GET on the cached catalogs (Foodly-FE #624).
+            axum::http::header::IF_NONE_MATCH,
         ])
+        .expose_headers([axum::http::header::ETAG])
 }
 
 #[cfg(test)]
@@ -414,6 +493,37 @@ mod tests {
         assert_eq!(env_u32(VAR, 12), 7);
         unsafe { std::env::remove_var(VAR) };
         assert_eq!(env_u32(VAR, 12), 12);
+    }
+
+    fn request_from(peer: &str, xff: Option<&str>) -> Request<()> {
+        let mut builder = Request::builder().uri("/api/v1/auth/login");
+        if let Some(xff) = xff {
+            builder = builder.header("x-forwarded-for", xff);
+        }
+        let mut req = builder.body(()).unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            peer.parse::<SocketAddr>().unwrap(),
+        ));
+        req
+    }
+
+    /// Mirrors the production compose setup: Caddy has a fixed address in the
+    /// compose network and is the only trusted proxy.
+    #[test]
+    fn test_proxy_mode_uses_client_ip_behind_trusted_proxy() {
+        let caddy = [TrustedProxy::parse("172.30.0.10").unwrap()];
+        let client: IpAddr = "203.0.113.7".parse().unwrap();
+
+        // Caddy appends the real client; a spoofed leftmost entry is ignored
+        let via_caddy = request_from("172.30.0.10:41000", Some("6.6.6.6, 203.0.113.7"));
+        assert_eq!(proxy_client_ip(&via_caddy, &caddy).unwrap(), client);
+
+        // A peer that is not the proxy cannot pick its bucket via headers
+        let direct = request_from("198.51.100.9:5000", Some("203.0.113.7"));
+        assert_eq!(
+            proxy_client_ip(&direct, &caddy).unwrap(),
+            "198.51.100.9".parse::<IpAddr>().unwrap()
+        );
     }
 
     #[test]
