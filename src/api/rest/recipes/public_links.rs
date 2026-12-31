@@ -357,8 +357,6 @@ async fn load_public_recipes(
         id: i64,
         #[diesel(sql_type = Text)]
         name: String,
-        #[diesel(sql_type = Nullable<Text>)]
-        time_display: Option<String>,
         #[diesel(sql_type = Nullable<Integer>)]
         work_minutes: Option<i32>,
         #[diesel(sql_type = Nullable<Integer>)]
@@ -373,7 +371,7 @@ async fn load_public_recipes(
         image_name: Option<String>,
     }
     let rows: Vec<Row> = diesel::sql_query(format!(
-        "SELECT r.id, r.name, r.time_display, r.work_minutes, r.overall_minutes,
+        "SELECT r.id, r.name, r.work_minutes, r.overall_minutes,
                 ARRAY(SELECT rt.tag_id FROM recipe_tags rt WHERE rt.recipe_id = r.id
                       ORDER BY rt.position) AS tags,
                 i.id AS image_id, i.hash AS image_hash, i.name AS image_name
@@ -392,7 +390,7 @@ async fn load_public_recipes(
             id: r.id,
             name: r.name,
             tags: r.tags,
-            time: r.time_display,
+            time: (),
             work_minutes: r.work_minutes,
             overall_minutes: r.overall_minutes,
             main_image: r.image_id.zip(r.image_hash).map(|(id, hash)| ImageRef {
@@ -517,7 +515,6 @@ async fn load_public_recipe(
         (
             name,
             source,
-            time,
             work_minutes,
             overall_minutes,
             size_number,
@@ -526,13 +523,11 @@ async fn load_public_recipe(
             notes,
             main_image_id,
             updated_at,
-            nutrition,
         ),
         author,
     ): (
         (
             String,
-            Option<String>,
             Option<String>,
             Option<i32>,
             Option<i32>,
@@ -542,7 +537,6 @@ async fn load_public_recipe(
             Vec<Option<String>>,
             Option<i64>,
             DateTime<Utc>,
-            Option<serde_json::Value>,
         ),
         String,
     ) = recipes::table
@@ -552,7 +546,6 @@ async fn load_public_recipe(
             (
                 recipes::name,
                 recipes::source,
-                recipes::time_display,
                 recipes::work_minutes,
                 recipes::overall_minutes,
                 helpers::size_number_f64(),
@@ -561,7 +554,6 @@ async fn load_public_recipe(
                 recipes::notes,
                 recipes::main_image_id,
                 recipes::updated_at,
-                recipes::nutrition,
             ),
             users::name,
         ))
@@ -580,7 +572,7 @@ async fn load_public_recipe(
         },
         tags,
         source,
-        time,
+        time: (),
         work_minutes,
         overall_minutes,
         size_number,
@@ -590,7 +582,6 @@ async fn load_public_recipe(
         main_image,
         images,
         sections,
-        nutrition: helpers::nutrition_from_json(nutrition),
         updated_at: updated_at.to_rfc3339(),
     })
 }

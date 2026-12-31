@@ -85,7 +85,6 @@ diesel::table! {
         owner_id -> BigInt,
         name -> Text,
         source -> Nullable<Text>,
-        time_display -> Nullable<Text>,
         work_minutes -> Nullable<Integer>,
         overall_minutes -> Nullable<Integer>,
         size_number -> Nullable<Numeric>,
@@ -94,7 +93,6 @@ diesel::table! {
         main_image_id -> Nullable<BigInt>,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
-        nutrition -> Nullable<Jsonb>,
         sync_version -> BigInt,
         size_note -> Nullable<Text>,
     }

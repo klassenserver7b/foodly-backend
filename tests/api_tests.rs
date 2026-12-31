@@ -2836,9 +2836,9 @@ async fn test_invite_create_and_list_show_usage() {
     );
 }
 
-// ─── Search dates, total, ratings, Favoriten, nutrition (Foodly-FE #475) ──
+// ─── Search dates, total, ratings, Favoriten (Foodly-FE #475) ──
 
-mod search_ratings_nutrition {
+mod search_ratings {
     use super::*;
 
     async fn send(
@@ -3442,111 +3442,6 @@ mod search_ratings_nutrition {
             .await
             .unwrap();
         assert!(categories("empty@example.com").await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn nutrition_round_trip() {
-        let app = app(test_state().await);
-        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
-        let nutrition = serde_json::json!({ "kcal": 520.0, "fat": 21.5, "carbs": 60.0, "protein": 18.0, "salt": 1.2 });
-        let body = |extra: Value| {
-            let mut b = serde_json::json!({ "name": "Suppe", "sections": [] });
-            b.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            b
-        };
-
-        let (status, created) = send(
-            &app,
-            "POST",
-            "/api/v1/recipes",
-            &token,
-            Some(body(serde_json::json!({ "nutrition": nutrition }))),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{created}");
-        assert_eq!(created["nutrition"], nutrition);
-        let id = created["id"].as_i64().unwrap();
-        let uri = format!("/api/v1/recipes/{id}");
-
-        let (status, plain) = send(
-            &app,
-            "POST",
-            "/api/v1/recipes",
-            &token,
-            Some(body(serde_json::json!({}))),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            plain["nutrition"],
-            Value::Null,
-            "POST without nutrition means none"
-        );
-
-        let (status, kept) =
-            send(&app, "PUT", &uri, &token, Some(body(serde_json::json!({})))).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(kept["nutrition"], nutrition, "absent field keeps the value");
-
-        let (_, search) = send(&app, "POST", "/api/v1/recipes/search", &token, None).await;
-        assert!(
-            search["data"][0].get("nutrition").is_none(),
-            "preview has no nutrition"
-        );
-
-        let (status, copy) = send(&app, "POST", &format!("{uri}/copy"), &token, None).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(copy["nutrition"], nutrition);
-
-        let changed =
-            serde_json::json!({ "kcal": 100.0, "fat": 0.0, "carbs": 1.0, "protein": 2.0 });
-        let (_, updated) = send(
-            &app,
-            "PUT",
-            &uri,
-            &token,
-            Some(body(serde_json::json!({ "nutrition": changed }))),
-        )
-        .await;
-        assert_eq!(updated["nutrition"], changed);
-
-        let (_, cleared) = send(
-            &app,
-            "PUT",
-            &uri,
-            &token,
-            Some(body(serde_json::json!({ "nutrition": null }))),
-        )
-        .await;
-        assert_eq!(cleared["nutrition"], Value::Null);
-        assert_eq!(
-            get_recipe_json(&app, &token, id).await["nutrition"],
-            Value::Null
-        );
-
-        let negative = serde_json::json!({ "nutrition": { "kcal": -1.0, "fat": 0.0, "carbs": 0.0, "protein": 0.0 } });
-        let (status, _) = send(
-            &app,
-            "POST",
-            "/api/v1/recipes",
-            &token,
-            Some(body(negative.clone())),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        let (status, _) = send(&app, "PUT", &uri, &token, Some(body(negative))).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        let (status, _) = send(
-            &app,
-            "PUT",
-            &uri,
-            &token,
-            Some(body(serde_json::json!({ "nutrition": { "kcal": 1.0, "fat": 0.0, "carbs": 0.0, "protein": 0.0, "sugar": -0.5 } }))),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 }
 
@@ -7705,62 +7600,6 @@ async fn test_saturated_fat_618_filled_from_json() {
     assert_eq!(saturated_fat_by_name(&app, &token).await, expected);
 }
 
-#[tokio::test]
-async fn test_recipe_nutrition_saturated_fat_618() {
-    let state = test_state().await;
-    let app = app(state.clone());
-    let (token, _) =
-        register_test_user(&app, "Cook", "nutrition618@example.com", "password123").await;
-    let recipe = |nutrition: Value| {
-        serde_json::json!({
-            "name": "Kuchen", "notes": [], "images": [], "sections": [],
-            "nutrition": nutrition
-        })
-    };
-
-    let with = serde_json::json!({
-        "kcal": 420.0, "fat": 20.0, "saturatedFat": 11.5, "carbs": 50.0, "protein": 6.0, "sugar": 30.0
-    });
-    let (status, created) = send_json(
-        &app,
-        "POST",
-        "/api/v1/recipes",
-        Some(&token),
-        Some(recipe(with.clone())),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{created}");
-    assert_eq!(created["nutrition"], with);
-    let id = created["id"].as_i64().unwrap();
-    assert_eq!(get_recipe_json(&app, &token, id).await["nutrition"], with);
-
-    // Without the field nothing changes: no key in the response.
-    let without = serde_json::json!({ "kcal": 420.0, "fat": 20.0, "carbs": 50.0, "protein": 6.0 });
-    let (status, updated) = send_json(
-        &app,
-        "PUT",
-        &format!("/api/v1/recipes/{id}"),
-        Some(&token),
-        Some(recipe(without.clone())),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{updated}");
-    assert_eq!(updated["nutrition"], without);
-
-    // Validated like the other values.
-    let (status, _) = send_json(
-        &app,
-        "POST",
-        "/api/v1/recipes",
-        Some(&token),
-        Some(recipe(serde_json::json!({
-            "kcal": 1.0, "fat": 1.0, "carbs": 1.0, "protein": 1.0, "saturatedFat": -1.0
-        }))),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-}
-
 // ─── Spelling of linked ingredients, auto-linking (Foodly-FE #607) ──────
 
 mod display_name {
@@ -10094,7 +9933,6 @@ mod public_links {
             "mainImage",
             "images",
             "sections",
-            "nutrition",
         ] {
             assert!(recipe.get(key).is_some(), "{key} is missing: {recipe}");
             content.insert(key.into(), recipe[key].clone());
@@ -10134,7 +9972,6 @@ mod public_links {
             "name": "Ofengemüse",
             "tags": ["vegan", "Schnell"],
             "source": "https://example.com/ofengemuese",
-            "time": "abends",
             "workMinutes": 15,
             "overallMinutes": 45,
             "sizeNumber": 2.5,
@@ -10153,13 +9990,11 @@ mod public_links {
                     "steps": ["Schneiden", "Backen"]
                 },
                 { "name": null, "ingredients": [], "steps": ["Servieren"] }
-            ],
-            "nutrition": { "kcal": 420.0, "protein": 12.0, "carbs": 50.0, "fat": 9.5 }
+            ]
         });
         let (status, original) =
             send_json(&app, "POST", "/api/v1/recipes", Some(&owner), Some(body)).await;
         assert!(status.is_success(), "{original}");
-        assert!(original["nutrition"].is_object());
         let recipe = original["id"].as_i64().unwrap();
         let uri = format!("/api/v1/recipes/{recipe}");
         for (method, path, who, payload) in [
@@ -14343,7 +14178,7 @@ mod shared_categories {
                  INSERT INTO recipe_tags (recipe_id, tag_id, position)
                  VALUES ({soup}, 'Zuerst', 0), ({soup}, 'Danach', 1);
                  INSERT INTO images (hash, name, owner_id) VALUES ('abc', 'Bild', {anna_id});
-                 UPDATE recipes SET work_minutes = 10, overall_minutes = 30, time_display = 'kurz',
+                 UPDATE recipes SET work_minutes = 10, overall_minutes = 30,
                         main_image_id = (SELECT id FROM images WHERE hash = 'abc')
                  WHERE id = {soup}"
             ),
@@ -14398,7 +14233,7 @@ mod shared_categories {
         assert_eq!(detail["tags"], json!(["Zuerst", "Danach"]));
         assert_eq!(detail["mainImage"]["hash"], "abc");
         let expected = json!({
-            "id": soup, "name": "Suppe", "tags": detail["tags"], "time": "kurz",
+            "id": soup, "name": "Suppe", "tags": detail["tags"], "time": null,
             "workMinutes": 10, "overallMinutes": 30, "mainImage": detail["mainImage"]
         });
         assert_eq!(body["recipes"][0], expected);
@@ -18707,7 +18542,7 @@ mod tag_tokens {
                 "INSERT INTO tags (id) VALUES ('Eigene kreation'), ('Wip'); \
                  UPDATE recipes SET name = 'Kuchen {{Eigene Kreation}}', \
                      notes = ARRAY['Siehe {{!WIP}}', 'ohne', '{{Gibtsnicht}}'], \
-                     time_display = '{{wip}} 1 h', size_text = '{{WIP}}', \
+                     size_text = '{{WIP}}', \
                      size_note = '1 {{eigene kreation}}' WHERE id = {old}; \
                  UPDATE sections SET name = 'Teig {{wip}}' WHERE recipe_id = {old}; \
                  UPDATE steps SET text = 'Backen {{eigene  kreation}} und {{wip}}' \
@@ -18753,7 +18588,6 @@ mod tag_tokens {
             json["sections"][0]["steps"],
             serde_json::json!(["Backen {Eigene kreation} und {Wip}"])
         );
-        assert_eq!(json["time"], "{Wip} 1 h");
         assert_eq!(json["sizeText"], "{Wip}");
         assert_eq!(json["sizeNote"], "1 {Eigene kreation}");
         assert_eq!(json["sections"][0]["name"], "Teig {Wip}");
@@ -18836,7 +18670,6 @@ mod tag_tokens {
         // Every TagText field, through a copy with a body (same path as create).
         let mut body = recipe_body("{neu tag}", &[]);
         body["name"] = "{eigene kreation} Kuchen".into();
-        body["time"] = "{neu tag}".into();
         body["sizeText"] = "{!neu tag}".into();
         body["sizeNote"] = "1 {neu tag}".into();
         body["notes"] = serde_json::json!(["{NEU TAG}", "{Gibtsnicht}"]);
@@ -18855,7 +18688,6 @@ mod tag_tokens {
         .await;
         assert_eq!(status, StatusCode::OK, "{json}");
         assert_eq!(json["name"], "{Eigene kreation} Kuchen");
-        assert_eq!(json["time"], "{Neu tag}");
         assert_eq!(json["sizeText"], "{!Neu tag}");
         assert_eq!(json["sizeNote"], "1 {Neu tag}");
         assert_eq!(
@@ -19575,5 +19407,259 @@ mod legacy_tags {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}
+
+/// Foodly-FE #968: the free-text time and the stored nutrition values of a recipe are gone.
+mod recipe_time_nutrition_removed {
+    use super::*;
+    use serde_json::json;
+
+    /// The columns as they were up to migration 038, to be migrated again.
+    const OLD_COLUMNS: &str = "ALTER TABLE recipes ADD COLUMN time_display TEXT; \
+                               ALTER TABLE recipes ADD COLUMN nutrition JSONB;";
+
+    #[derive(diesel::QueryableByName)]
+    struct Dump {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        value: String,
+    }
+
+    async fn dump(state: &AppState, sql: &str) -> String {
+        use diesel_async::RunQueryDsl;
+        let mut conn = state.pool.get().await.unwrap();
+        diesel::sql_query(sql)
+            .get_result::<Dump>(&mut conn)
+            .await
+            .unwrap()
+            .value
+    }
+
+    /// Every recipe row with all its columns, also `sync_version` and `updated_at`.
+    async fn recipe_rows(state: &AppState) -> String {
+        let sql = "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY id), '[]')::text AS value \
+                   FROM recipes r";
+        dump(state, sql).await
+    }
+
+    async fn columns(state: &AppState) -> String {
+        let sql = "SELECT string_agg(table_name || '.' || column_name || ' ' || data_type, ', ' \
+                                     ORDER BY table_name, column_name) AS value \
+                   FROM information_schema.columns WHERE table_schema = 'public'";
+        dump(state, sql).await
+    }
+
+    async fn migrate(state: &AppState) {
+        foodly_backend::db::run_migrations(&state.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn create(app: &axum::Router, token: &str, extra: Value) -> Value {
+        let mut body = json!({ "name": "R", "sections": [] });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (status, json) =
+            send_json(app, "POST", "/api/v1/recipes", Some(token), Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        json
+    }
+
+    #[tokio::test]
+    async fn migration_keeps_the_time_as_first_note() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        exec_sql(&state, "INSERT INTO tags (id) VALUES ('Kochzeit')").await;
+        exec_sql(&state, OLD_COLUMNS).await;
+        // (stored time, notes before, notes after)
+        let cases = [
+            (
+                Some("20 min + {kochzeit} 1 h"),
+                json!(["Erste {!KOCHZEIT}", "Zweite"]),
+                json!([
+                    "Zeit: 20 min + {Kochzeit} 1 h",
+                    "Erste {!Kochzeit}",
+                    "Zweite"
+                ]),
+            ),
+            (Some(" \n45 min\t"), json!([]), json!(["Zeit: 45 min"])),
+            (Some(""), json!(["Bleibt"]), json!(["Bleibt"])),
+            (Some(" \t\n "), json!(["Bleibt"]), json!(["Bleibt"])),
+            (None, json!(["Bleibt"]), json!(["Bleibt"])),
+        ];
+        let mut ids = Vec::new();
+        for (time, notes, _) in &cases {
+            let recipe = create(&app, &token, json!({ "notes": notes })).await;
+            let id = recipe["id"].as_i64().unwrap();
+            let time = time.map_or("NULL".to_string(), |t| format!("'{t}'"));
+            // The save above already rewrote the tokens; an old row may still have the old spelling.
+            let notes = notes.to_string();
+            exec_sql(
+                &state,
+                &format!(
+                    "UPDATE recipes SET time_display = {time}, nutrition = '{{\"kcal\": 1}}', \
+                         notes = ARRAY(SELECT jsonb_array_elements_text('{notes}')) \
+                     WHERE id = {id}"
+                ),
+            )
+            .await;
+            ids.push(id);
+        }
+        exec_sql(
+            &state,
+            "DELETE FROM data_migrations WHERE name = '030_tag_tokens'",
+        )
+        .await;
+        let rows = "SELECT jsonb_object_agg(id, jsonb_build_array(sync_version, updated_at))::text \
+                    AS value FROM recipes";
+        let before: Value = serde_json::from_str(&dump(&state, rows).await).unwrap();
+
+        migrate(&state).await;
+
+        let after: Value = serde_json::from_str(&dump(&state, rows).await).unwrap();
+        for (id, (time, notes, expected)) in ids.iter().zip(&cases) {
+            let recipe = get_recipe_json(&app, &token, *id).await;
+            assert_eq!(&recipe["notes"], expected, "{time:?}");
+            let key = id.to_string();
+            let changed = notes != expected;
+            let bumped = after[&key][0].as_i64() > before[&key][0].as_i64();
+            assert_eq!(bumped, changed, "sync_version of {time:?}");
+            let touched = after[&key][1] != before[&key][1];
+            assert_eq!(touched, changed, "updated_at of {time:?}");
+        }
+        let columns_after = columns(&state).await;
+        assert!(!columns_after.contains("recipes.time_display"));
+        assert!(!columns_after.contains("recipes.nutrition "));
+        assert!(columns_after.contains("ingredients.nutrition_source"));
+
+        // The next starts change nothing, not even a sync_version.
+        let migrated = recipe_rows(&state).await;
+        migrate(&state).await;
+        migrate(&state).await;
+        assert_eq!(recipe_rows(&state).await, migrated);
+        assert_eq!(columns(&state).await, columns_after);
+    }
+
+    /// An edit begun before the migration holds the old notes, so it must not overwrite the new one.
+    #[tokio::test]
+    async fn edits_from_before_the_migration_are_stale() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let timed = create(&app, &token, json!({ "notes": ["Notiz"] })).await;
+        let plain = create(&app, &token, json!({ "notes": ["Notiz"] })).await;
+        exec_sql(&state, OLD_COLUMNS).await;
+        exec_sql(
+            &state,
+            &format!(
+                "UPDATE recipes SET time_display = '45 min' WHERE id = {}",
+                timed["id"]
+            ),
+        )
+        .await;
+
+        migrate(&state).await;
+
+        let id = plain["id"].as_i64().unwrap();
+        let untouched = get_recipe_json(&app, &token, id).await;
+        assert_eq!(untouched["updatedAt"], plain["updatedAt"]);
+        for (recipe, expected) in [(&timed, StatusCode::CONFLICT), (&plain, StatusCode::OK)] {
+            let body = json!({
+                "name": "R", "notes": ["Notiz neu"], "sections": [], "time": "45 min",
+                "baseUpdatedAt": recipe["updatedAt"]
+            });
+            let uri = format!("/api/v1/recipes/{}", recipe["id"]);
+            let (status, json) = send_json(&app, "PUT", &uri, Some(&token), Some(body)).await;
+            assert_eq!(status, expected, "{json}");
+            if status == StatusCode::CONFLICT {
+                assert_eq!(json["error"]["code"], "STALE_RECIPE");
+            }
+        }
+        let id = timed["id"].as_i64().unwrap();
+        assert_eq!(
+            get_recipe_json(&app, &token, id).await["notes"],
+            json!(["Zeit: 45 min", "Notiz"])
+        );
+    }
+
+    /// With all one-off steps done long ago, as on the live database.
+    #[tokio::test]
+    async fn migration_with_the_token_steps_already_done() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let recipe = create(&app, &token, json!({ "notes": ["Notiz"] })).await;
+        exec_sql(&state, OLD_COLUMNS).await;
+        exec_sql(&state, "UPDATE recipes SET time_display = 'abends {Wip}'").await;
+        migrate(&state).await;
+        let id = recipe["id"].as_i64().unwrap();
+        assert_eq!(
+            get_recipe_json(&app, &token, id).await["notes"],
+            json!(["Zeit: abends {Wip}", "Notiz"])
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_database_starts_again() {
+        let state = test_state().await;
+        let first = columns(&state).await;
+        assert!(!first.contains("recipes.time_display") && !first.contains("recipes.nutrition "));
+        migrate(&state).await;
+        assert_eq!(columns(&state).await, first);
+        assert_eq!(recipe_rows(&state).await, "[]");
+    }
+
+    #[tokio::test]
+    async fn writes_ignore_and_answers_leave_out() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+        let values = json!({ "kcal": 520.0, "fat": 21.5, "carbs": 60.0, "protein": 18.0 });
+        let check = |json: &Value| {
+            assert_eq!(json.get("time"), Some(&Value::Null), "{json}");
+            assert!(json.get("nutrition").is_none(), "{json}");
+        };
+        for extra in [
+            json!({}),
+            json!({ "time": null, "nutrition": null }),
+            json!({ "time": "45 min", "nutrition": values }),
+            json!({ "time": "x".repeat(20_000), "nutrition": { "kcal": -1.0 } }),
+            json!({ "time": 45, "nutrition": "viel" }),
+            json!({ "time": ["45"], "nutrition": [1] }),
+        ] {
+            let mut body = json!({ "name": "R", "notes": ["Notiz"], "sections": [] });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let created = create(&app, &token, body.clone()).await;
+            let uri = format!("/api/v1/recipes/{}", created["id"]);
+            let copy = format!("{uri}/copy");
+            for (method, path, body) in [
+                ("PUT", &uri, Some(body.clone())),
+                ("POST", &copy, Some(body)),
+                ("POST", &copy, None),
+                ("GET", &uri, None),
+            ] {
+                let (status, json) = send_json(&app, method, path, Some(&token), body).await;
+                assert_eq!(status, StatusCode::OK, "{method} {path} {extra}: {json}");
+                check(&json);
+                assert_eq!(json["notes"], json!(["Notiz"]));
+            }
+            check(&created);
+        }
+        let (_, search) =
+            send_json(&app, "POST", "/api/v1/recipes/search", Some(&token), None).await;
+        let previews = search["data"].as_array().unwrap();
+        assert!(!previews.is_empty());
+        previews.iter().for_each(check);
+
+        let uri = format!("/api/v1/recipes/{}/public-links", previews[0]["id"]);
+        let (_, link) = send_json(&app, "POST", &uri, Some(&token), Some(json!({}))).await;
+        let uri = format!("/api/v1/public/recipes/{}", link["token"].as_str().unwrap());
+        let (status, public) = send_json(&app, "GET", &uri, None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        check(&public);
     }
 }

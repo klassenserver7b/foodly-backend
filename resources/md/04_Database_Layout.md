@@ -112,7 +112,7 @@ CREATE TABLE tags (
 > **030 (tag tokens, Foodly-FE #762):** no SQL file; a one-off in Rust after 029 (`rewrite_stored_tag_tokens` in
 > `src/db/mod.rs`, claim `030_tag_tokens`). 029 renamed the tags but not the tokens `{Tag}`/`{!Tag}` in recipe texts,
 > so these are rewritten to the existing ids with the same `rewrite_tag_tokens` that recipe saves use: `recipes.name`,
-> `time_display`, `size_text`, `size_note`, each element of `notes`, `sections.name`, `steps.text`,
+> `size_text`, `size_note`, each element of `notes`, `sections.name`, `steps.text`,
 > `recipe_ingredients.text`/`amount`/`amount_prefix`/`unit`/`display_name` and `recipe_notes.text`. Changed rows
 > bump the recipe's `sync_version` (025 triggers; for personal notes, which have no trigger, the step bumps it
 > itself); `updated_at` of recipes and notes stays. The log names the number of changed rows per column.
@@ -288,7 +288,6 @@ CREATE TABLE recipes (
     owner_id         BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name             TEXT        NOT NULL,
     source           TEXT,
-    time_display     TEXT,                        -- human-readable (e.g. "45 min {Kochzeit}")
     work_minutes     INT,
     overall_minutes  INT,
     size_number      NUMERIC(6,2) CHECK (size_number > 0), -- editable portion count (2.5); NULL = fixed descriptor (026)
@@ -297,7 +296,6 @@ CREATE TABLE recipes (
     main_image_id    BIGINT      REFERENCES images(id) ON DELETE SET NULL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    nutrition        JSONB,                                -- per serving, NULL = none (009)
     sync_version     BIGINT      NOT NULL DEFAULT 1,       -- 025, delta sync, maintained by triggers
     size_note        TEXT                                  -- TagText reference size or form, display only (026)
 );
@@ -307,6 +305,12 @@ CREATE INDEX idx_recipes_main_image ON recipes(main_image_id);  -- 017, orphan c
 ```
 
 > `updated_at` is bumped only on **content** changes (name, sections, ingredients, etc.) — not on permission/sharing changes.
+
+> 039 (Foodly-FE #968) dropped `time_display` (free-text time) and `nutrition` (JSONB per serving). A non-blank time became
+> the first note, `Zeit: <text>`. These recipes, and only these, got a new `sync_version` and `updated_at`, so an edit begun
+> before gets `409 STALE_RECIPE` instead of overwriting the note. Stored nutrition values were discarded.
+> 004 still creates `time_display` on a new database and 039 drops it in the same start. No later step may read either column,
+> as every migration runs on every start. Older versions of the backend need the columns, so going back needs a backup.
 
 > `sync_version` (025, Foodly-FE #624) grows with every change visible in `GET /recipes/:id` for any user, maintained
 > only by triggers so no write path can forget it:
@@ -914,7 +918,6 @@ erDiagram
         bigint owner_id FK
         text name
         text source
-        text time_display
         int work_minutes
         int overall_minutes
         numeric size_number
@@ -1138,8 +1141,7 @@ src/db/migrations/
 ├── 006_add_access_since.sql      -- ALTER: added_at on recipe_editors / recipe_viewers (upgrade path)
 ├── 007_invite_codes.sql          -- invite_codes
 ├── 008_default_favorites.sql     -- data_migrations; one-off: "Favoriten" for users without categories
-├── 009_recipe_nutrition.sql      -- ALTER: recipes.nutrition JSONB
-│   …
+│   …                           -- (009, recipes.nutrition, was removed with 039)
 ├── 014_ingredient_catalog.sql    -- ALTER ingredients (plural, category, …), ingredient_aliases, ingredient_unit_weights
 ├── 015_ingredient_starter_list.sql -- generated starter list of catalog ingredients
 ├── 016_rating_quarters.sql       -- user_ratings.rating (1–5) → rating_quarters (4–20), values × 4, once
@@ -1160,7 +1162,8 @@ src/db/migrations/
 ├── 035_shopping_list_shares.sql  -- shopping_list_item_sources.amount/unit, shopping_list_items.manual filled once (#886)
 ├── 036_shared_categories.sql     -- user_category_members/_groups/_positions, user_category_recipes.added_by/added_at, recipe_access with categories (#870)
 ├── 037_category_public_links.sql -- category_public_links (#872)
-└── 038_meal_slots.sql            -- meal_slots, default_meal_slots, meal_plan_entries.slot_id (#841)
+├── 038_meal_slots.sql            -- meal_slots, default_meal_slots, meal_plan_entries.slot_id (#841)
+└── 039_drop_recipe_time_nutrition.sql -- recipes.time_display → first note, then drops it and recipes.nutrition (#968)
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every

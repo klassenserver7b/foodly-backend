@@ -1,8 +1,8 @@
 use crate::error::AppError;
 use crate::models::public_link::PublicRecipe;
 use crate::models::recipe::{
-    CreateRecipe, CreateSection, ImageRef, IngredientRef, Nutrition, Recipe, RecipeIngredient,
-    RecipeRole, Section,
+    CreateRecipe, CreateSection, ImageRef, IngredientRef, Recipe, RecipeIngredient, RecipeRole,
+    Section,
 };
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
@@ -46,7 +46,6 @@ pub(super) fn validate_recipe_limits(payload: &CreateRecipe) -> Result<(), AppEr
 
     check_max_chars("name", &payload.name, MAX_TITLE_CHARS)?;
     check_opt_max_chars("source", payload.source.as_deref(), MAX_TEXT_CHARS)?;
-    check_opt_max_chars("time", payload.time.as_deref(), MAX_TEXT_CHARS)?;
     check_opt_max_chars("sizeText", payload.size_text.as_deref(), MAX_TEXT_CHARS)?;
     check_opt_max_chars("sizeNote", payload.size_note.as_deref(), MAX_TEXT_CHARS)?;
     if let Some(size) = payload.size_number {
@@ -91,28 +90,7 @@ pub(super) fn validate_recipe_limits(payload: &CreateRecipe) -> Result<(), AppEr
             "sections accept at most {MAX_RECIPE_INGREDIENTS} ingredients in total"
         )));
     }
-    if matches!(&payload.nutrition, Some(Some(n)) if !n.is_valid()) {
-        return Err(AppError::Unprocessable(
-            "nutrition values must be numbers >= 0".into(),
-        ));
-    }
     Ok(())
-}
-
-/// JSONB value for `recipes.nutrition` (`None` = SQL `NULL`).
-pub(super) fn nutrition_json(
-    nutrition: Option<&Nutrition>,
-) -> Result<Option<serde_json::Value>, AppError> {
-    nutrition
-        .map(serde_json::to_value)
-        .transpose()
-        .map_err(|e| AppError::Internal(e.into()))
-}
-
-/// Reads `recipes.nutrition` back; a stored value that no longer matches
-/// [`Nutrition`] is reported as missing instead of failing the whole recipe.
-pub(super) fn nutrition_from_json(value: Option<serde_json::Value>) -> Option<Nutrition> {
-    value.and_then(|v| serde_json::from_value(v).ok())
 }
 
 pub(super) async fn insert_section(
@@ -505,7 +483,6 @@ pub(super) async fn rewrite_payload_tag_tokens(
         }
     };
     rewrite(&mut payload.name);
-    rewrite_opt(&mut payload.time);
     rewrite_opt(&mut payload.size_text);
     rewrite_opt(&mut payload.size_note);
     payload.notes.iter_mut().for_each(rewrite);
@@ -856,7 +833,6 @@ pub(super) async fn update_recipe_metadata(
         .set((
             recipes::name.eq(payload.name.clone()),
             recipes::source.eq(payload.source.clone()),
-            recipes::time_display.eq(payload.time.clone()),
             recipes::work_minutes.eq(payload.work_minutes),
             recipes::overall_minutes.eq(payload.overall_minutes),
             recipes::size_number.eq(size_number_value(payload.size_number)),
@@ -868,12 +844,6 @@ pub(super) async fn update_recipe_metadata(
         ))
         .execute(conn)
         .await?;
-    if let Some(nutrition) = &payload.nutrition {
-        diesel::update(recipes::table.find(r_id))
-            .set(recipes::nutrition.eq(nutrition_json(nutrition.as_ref())?))
-            .execute(conn)
-            .await?;
-    }
     Ok(())
 }
 
@@ -882,7 +852,6 @@ pub(super) fn create_recipe_copy(original: Recipe) -> CreateRecipe {
         name: format!("{} (Copy)", original.name),
         tags: original.tags,
         source: original.source,
-        time: original.time,
         work_minutes: original.work_minutes,
         overall_minutes: original.overall_minutes,
         size_number: original.size_number,
@@ -892,7 +861,6 @@ pub(super) fn create_recipe_copy(original: Recipe) -> CreateRecipe {
         main_image: original.main_image.map(|img| img.id),
         images: original.images.into_iter().map(|img| img.id).collect(),
         sections: copy_sections(original.sections, |ing| ing.id),
-        nutrition: Some(original.nutrition),
         base_updated_at: None,
     }
 }
@@ -904,7 +872,6 @@ pub(super) fn create_public_recipe_copy(original: PublicRecipe) -> CreateRecipe 
         name: original.name,
         tags: original.tags,
         source: original.source,
-        time: original.time,
         work_minutes: original.work_minutes,
         overall_minutes: original.overall_minutes,
         size_number: original.size_number,
@@ -914,7 +881,6 @@ pub(super) fn create_public_recipe_copy(original: PublicRecipe) -> CreateRecipe 
         main_image: original.main_image.map(|img| img.id),
         images: original.images.into_iter().map(|img| img.id).collect(),
         sections: copy_sections(original.sections, |ing| ing.id),
-        nutrition: Some(original.nutrition),
         base_updated_at: None,
     }
 }

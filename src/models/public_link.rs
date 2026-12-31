@@ -2,7 +2,7 @@
 //! the current state of one recipe without an account.
 use serde::{Deserialize, Serialize};
 
-use crate::models::recipe::{ImageRef, Nutrition, Section};
+use crate::models::recipe::{AlwaysNull, ImageRef, Section};
 
 /// An active public link of a recipe or category. `createdBy` is `null` once the creating
 /// account no longer exists.
@@ -57,7 +57,7 @@ pub struct PublicRecipePreview {
     pub id: i64,
     pub name: String,
     pub tags: Vec<String>,
-    pub time: Option<String>,
+    pub time: AlwaysNull,
     pub work_minutes: Option<i32>,
     pub overall_minutes: Option<i32>,
     pub main_image: Option<ImageRef>,
@@ -92,7 +92,7 @@ pub struct PublicRecipe {
     pub author: PublicAuthor,
     pub tags: Vec<String>,
     pub source: Option<String>,
-    pub time: Option<String>,
+    pub time: AlwaysNull,
     pub work_minutes: Option<i32>,
     pub overall_minutes: Option<i32>,
     #[serde(serialize_with = "crate::models::recipe::serialize_size_number")]
@@ -103,6 +103,5 @@ pub struct PublicRecipe {
     pub main_image: Option<ImageRef>,
     pub images: Vec<ImageRef>,
     pub sections: Vec<Section<PublicIngredientRef>>,
-    pub nutrition: Option<Nutrition>,
     pub updated_at: String,
 }

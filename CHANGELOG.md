@@ -4,6 +4,15 @@ Release-Ablauf und Versionsschema: Entscheidung 0009 im FE-Repo (`P1umPudding/Fo
 `docs/decisions/0009-releases.md`, dort auch `docs/deployment.md` Abschnitt 6). Die Version steht in `Cargo.toml`
 und wird von `GET /api/v1/health` als `version` geliefert.
 
+## Unveröffentlicht
+
+- Migration 039: Die Freitext-Zeit eines Rezepts wird zur ersten Notiz (`Zeit: …`), danach fallen `recipes.time_display`
+  und die gespeicherten Nährwerte (`recipes.nutrition`) weg. Rezepte mit übernommener Zeit bekommen ein neues
+  `updatedAt`, damit eine ältere Bearbeitung auf `409 STALE_RECIPE` läuft, statt die Notiz zu überschreiben. `time` und
+  `nutrition` werden beim Schreiben ignoriert, `nutrition` fehlt in den Antworten, `time` ist dort für ältere Apps immer
+  `null` (Foodly-FE #968).
+  **Zurück auf eine ältere Version geht nur mit einem Backup von vor dem Update.**
+
 ## 0.8.1 — 25.12.2026
 
 - `GET /public/invites/{token}` liefert bei Einladungen zu einer Kategorie deren Farbe (`color`, `colorLight`,

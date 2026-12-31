@@ -536,7 +536,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
       "tags": ["Hauptgericht", "Italienisch"],
       "source": "https://example.com/bolognese",
       "rating": [{ "user": 1, "rating": 5.0 }, { "user": 3, "rating": 4.25 }],
-      "time": "45 min",
+      "time": null,
       "workMinutes": 20,
       "overallMinutes": 45,
       "sizeNumber": 4,
@@ -563,7 +563,7 @@ Search and list recipes accessible to the authenticated user (owned + shared as 
 
 > **`categoryShare`** (preview and detail, Foodly-FE #870): the highest role, `"editor"` or `"viewer"`, that [shared categories](#shared-categories) pass on for this recipe, to anyone; `null` when none passes it on. The same for every user, and it never names the category.
 
-> **`syncVersion`** (preview and detail, Foodly-FE #624): a counter that grows with **every** change visible in `GET /recipes/:id` for any user: content (`PUT`, incl. tags, sections, ingredients, steps, nutrition, source, images and main image), ratings of any user (set and delete), editors and viewers (set, leave via `members/me`), group shares, everything that can change `categoryShare` (it may also grow when the value stays the same), ownership transfer, and the shared rows the detail shows by reference (catalog name of a linked ingredient, image name). It can grow by more than one per request; compare for equality only. It does **not** change for per-user data outside the detail (personal notes, comments, categories that are not shared, the order within a category, public links) nor for `myRole`/`myAccessSince` (see `GET /recipes/sync-state`). `updatedAt` stays the content timestamp: ratings and shares do not move it, so the conflict check (`baseUpdatedAt`) is unaffected. Existing recipes start at 1.
+> **`syncVersion`** (preview and detail, Foodly-FE #624): a counter that grows with **every** change visible in `GET /recipes/:id` for any user: content (`PUT`, incl. tags, sections, ingredients, steps, source, images and main image), ratings of any user (set and delete), editors and viewers (set, leave via `members/me`), group shares, everything that can change `categoryShare` (it may also grow when the value stays the same), ownership transfer, and the shared rows the detail shows by reference (catalog name of a linked ingredient, image name). It can grow by more than one per request; compare for equality only. It does **not** change for per-user data outside the detail (personal notes, comments, categories that are not shared, the order within a category, public links) nor for `myRole`/`myAccessSince` (see `GET /recipes/sync-state`). `updatedAt` stays the content timestamp: ratings and shares do not move it, so the conflict check (`baseUpdatedAt`) is unaffected. Existing recipes start at 1.
 
 **Errors:**
 - `400 Bad Request` — malformed query string (`page` / `limit` not integers), or a request body that is not valid JSON syntax. Both are rejected by the axum extractors before the handler runs.
@@ -591,7 +591,7 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
   "tags": ["Hauptgericht", "Italienisch"],
   "source": "https://example.com/bolognese",
   "rating": [{ "user": 1, "rating": 5.0 }, { "user": 3, "rating": 4.25 }],
-  "time": "45 min",
+  "time": null,
   "workMinutes": 20,
   "overallMinutes": 45,
   "sizeNumber": 4,
@@ -642,7 +642,6 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
       ]
     }
   ],
-  "nutrition": { "kcal": 650, "fat": 22, "carbs": 80, "protein": 30, "salt": 2.1 },
   "createdAt": "2026-01-10T12:00:00+00:00",
   "updatedAt": "2026-03-15T09:30:00+00:00",
   "syncVersion": 7,
@@ -651,8 +650,10 @@ Get a single recipe with **full data** including sections, ingredients, steps, n
 }
 ```
 
-> `rating` lists every user's rating (preview and detail), ordered by user id. `nutrition` (per serving) is only part
-> of the detail, `null` when the recipe has none.
+> `rating` lists every user's rating (preview and detail), ordered by user id.
+
+> `time` (preview, detail and the public views) is always `null`: the free-text time is gone (Foodly-FE #968), but older
+> apps crash without the field. It goes away with Foodly-FE #974.
 
 **Errors:**
 - `404 Not Found` — recipe does not exist.
@@ -691,7 +692,6 @@ Create a new recipe. The authenticated user becomes the `owner`.
   "name": "Neues Rezept",
   "tags": ["Hauptgericht"],
   "source": null,
-  "time": null,
   "workMinutes": null,
   "overallMinutes": null,
   "sizeNumber": 4,
@@ -719,8 +719,8 @@ Create a new recipe. The authenticated user becomes the `owner`.
 }
 ```
 
-> `nutrition` is optional: `{ "kcal", "fat", "carbs", "protein", "sugar"?, "saturatedFat"?, "fiber"?, "salt"? }` or `null`. All values
-> are numbers `>= 0`, otherwise `422`; unknown keys are dropped. On create a missing field means none.
+> `time` and `nutrition`, which older apps still send, are ignored in any form (create, update and copy; Foodly-FE #968),
+> like every unknown field.
 
 > Note: In the create/update request, `ingredient` is just the `IngredientId` (a number) or `null`. The server expands it to `{ id, name }` in responses.
 
@@ -756,7 +756,7 @@ Create a new recipe. The authenticated user becomes the `owner`.
   ingredient, or one on a free-text line (see above; also for `PUT` and copy with a body).
 
 > **Field limits** (create and update, `422` with a message naming the field): `name` at most 200
-> characters; `source`, `time`, `sizeText`, `sizeNote`, every `notes` entry, section `name`, every step and every
+> characters; `source`, `sizeText`, `sizeNote`, every `notes` entry, section `name`, every step and every
 > ingredient `text`/`amount`/`amountPrefix`/`unit`/`displayName` at most 10 000 characters; at most 100 steps and
 > 200 ingredients summed across all sections; at most 100 sections, 100 notes and 100 tags of at most
 > 200 characters each.
@@ -825,7 +825,7 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > fields as tag chips and matches the id exactly. A save therefore rewrites every token whose name matches **exactly
 > one** existing tag (normalized and case-insensitive as above) to that tag's id: `{eigene  kreation}` →
 > `{Eigene kreation}`, `{!WIP}` → `{!Wip}`. The `!` stays; unknown tokens (`{Gibtsnicht}`), braces without a tag and all
-> text outside the braces stay unchanged. Tags the same save creates count. Fields: `name`, `time`, `sizeText`,
+> text outside the braces stay unchanged. Tags the same save creates count. Fields: `name`, `sizeText`,
 > `sizeNote`, each of `notes`, and per section `name`, `steps`, and per ingredient `text`, `amount`, `amountPrefix`,
 > `unit`, `displayName`; the response shows the rewritten texts. Personal notes (`PUT /notes/me`) are rewritten the same
 > way. Migration 030 rewrote the stored texts once (see `04_Database_Layout.md`). Token syntax as in the FE:
@@ -839,8 +839,7 @@ Create a new recipe. The authenticated user becomes the `owner`.
 
 Full update of a recipe. Replaces the entire recipe content. Requires `owner` or `editor` role.
 
-**Request:** *(same shape as `POST /recipes`, all fields required — except `nutrition`: if the field is missing the
-stored value stays, `null` clears it.)* Plus an optional field:
+**Request:** *(same shape as `POST /recipes`, all fields required.)* Plus an optional field:
 
 | Field           | Type                  | Notes                                                                                   |
 |-----------------|-----------------------|-----------------------------------------------------------------------------------------|
@@ -855,7 +854,7 @@ stored value stays, `null` clears it.)* Plus an optional field:
 - `409 Conflict` — code `STALE_RECIPE`: `baseUpdatedAt` differs from the recipe's current `updatedAt` (someone
   saved in between). Checked after 403/404, under a row lock, so of two concurrent saves with the same base only
   one succeeds. The client should reload the recipe and let the user redo or merge the change.
-- `422 Unprocessable` — validation failure (empty name, negative `nutrition` value, an image the caller may not
+- `422 Unprocessable` — validation failure (empty name, an image the caller may not
   use — see `POST /recipes`, etc.).
 
 ---
@@ -877,7 +876,7 @@ Delete a recipe. Requires `owner` role.
 Create a personal copy of a recipe. The authenticated user becomes the owner of the copy; `editors` and `viewers` are empty on the new copy; ratings, personal notes (`/notes/me`) and category assignments are not copied. Requires at least `viewer` access on the source recipe.
 
 **Request:** one of
-- *(empty body, with or without `Content-Type`)* — copies the source 1:1 (incl. `nutrition`, images and each line's
+- *(empty body, with or without `Content-Type`)* — copies the source 1:1 (incl. images and each line's
   `displayName`; free-text lines are not auto-linked) and appends ` (Copy)` to the name.
 - *(same shape as `POST /recipes`)* — creates the recipe from the body as is (name without suffix), e.g. the
   source edited in the client before saving. Validation, field limits, `displayName` and auto-linking as for
@@ -901,7 +900,7 @@ the copy and no access to the original.
 `{ "categoryToken": "q5Yv…", "recipeId": 12 }` for a recipe a [public link to a category](#public-category-links) shows.
 
 The copy has the content [`GET /public/recipes/:token`](#get-apiv1publicrecipestoken) shows, under exactly the same name
-(no ` (Copy)`): sections, ingredients with their catalog link and `displayName`, tags, nutrition, images, source, notes.
+(no ` (Copy)`): sections, ingredients with their catalog link and `displayName`, tags, images, source, notes.
 Shares, ratings, comments and personal notes are not copied. The original stays unchanged. The copy references the same
 images, so they stay when the original is deleted.
 As with every save, `{…}` tag tokens in texts take the spelling of the stored tag.
@@ -1152,7 +1151,6 @@ Revokes a link (sets its `revoked_at`); from then on it answers `410`. Revoking 
   "mainImage": { "id": 3, "hash": "ab12…", "name": null },
   "images": [],
   "sections": [ { "id": 1, "name": "Gemüse", "ingredients": [ … ], "steps": ["Schneiden", "Backen"] } ],
-  "nutrition": null,
   "updatedAt": "2026-12-16T10:00:00+00:00"
 }
 ```

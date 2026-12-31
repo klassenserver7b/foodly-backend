@@ -65,47 +65,10 @@ pub fn rating_to_quarters(rating: f64) -> Option<i16> {
     Some(quarters as i16)
 }
 
-/// Nutrition values per serving, stored as JSONB on the recipe.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Nutrition {
-    pub kcal: f64,
-    pub fat: f64,
-    pub carbs: f64,
-    pub protein: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sugar: Option<f64>,
-    /// Stored and returned like `sugar` (Foodly-FE #618).
-    #[serde(
-        default,
-        rename = "saturatedFat",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub saturated_fat: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fiber: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub salt: Option<f64>,
-}
-
-impl Nutrition {
-    /// Every present value must be a finite number `>= 0`.
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
-        [
-            Some(self.kcal),
-            Some(self.fat),
-            Some(self.carbs),
-            Some(self.protein),
-            self.sugar,
-            self.saturated_fat,
-            self.fiber,
-            self.salt,
-        ]
-        .into_iter()
-        .flatten()
-        .all(|v| v.is_finite() && v >= 0.0)
-    }
-}
+/// A removed field that is still answered as a constant `null`: shipped apps call methods on a
+/// recipe's `time` as soon as it is not `null`, so a missing field would crash them. Transitional,
+/// goes away with Foodly-FE #974.
+pub type AlwaysNull = ();
 
 /// Deserializes a present field (value or `null`) into `Some(..)`, so that
 /// together with `#[serde(default)]` an absent field stays `None`: lets a
@@ -186,7 +149,7 @@ pub struct Recipe {
     pub source: Option<String>,
     #[serde(default)]
     pub rating: Vec<UserRating>,
-    pub time: Option<String>,
+    pub time: AlwaysNull,
     pub work_minutes: Option<i32>,
     pub overall_minutes: Option<i32>,
     #[serde(serialize_with = "crate::models::recipe::serialize_size_number")]
@@ -202,9 +165,6 @@ pub struct Recipe {
     pub images: Vec<ImageRef>,
     #[serde(default)]
     pub sections: Vec<Section>,
-    /// Detail only; `null` when the recipe has none.
-    #[serde(default)]
-    pub nutrition: Option<Nutrition>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
@@ -255,7 +215,7 @@ pub struct RecipePreview {
     pub tags: Vec<String>,
     pub source: Option<String>,
     pub rating: Vec<UserRating>,
-    pub time: Option<String>,
+    pub time: AlwaysNull,
     pub work_minutes: Option<i32>,
     pub overall_minutes: Option<i32>,
     #[serde(serialize_with = "crate::models::recipe::serialize_size_number")]
@@ -287,7 +247,7 @@ impl From<Recipe> for RecipePreview {
             tags: recipe.tags,
             source: recipe.source,
             rating: recipe.rating,
-            time: recipe.time,
+            time: (),
             work_minutes: recipe.work_minutes,
             overall_minutes: recipe.overall_minutes,
             size_number: recipe.size_number,
@@ -338,6 +298,8 @@ pub struct CreateSection {
     pub steps: Vec<String>,
 }
 
+/// Body of recipe writes. Unknown fields are ignored, among them `time` and `nutrition`, which older
+/// apps still send (Foodly-FE #968).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateRecipe {
@@ -345,7 +307,6 @@ pub struct CreateRecipe {
     #[serde(default)]
     pub tags: Vec<String>,
     pub source: Option<String>,
-    pub time: Option<String>,
     pub work_minutes: Option<i32>,
     pub overall_minutes: Option<i32>,
     pub size_number: Option<f64>,
@@ -360,10 +321,6 @@ pub struct CreateRecipe {
     pub images: Vec<i64>,
     #[serde(default)]
     pub sections: Vec<CreateSection>,
-    /// `None` = field absent (keep on update, none on create),
-    /// `Some(None)` = `null` (clear).
-    #[serde(default, deserialize_with = "present")]
-    pub nutrition: Option<Option<Nutrition>>,
     /// Only read by `PUT /recipes/{id}`: the `updatedAt` the client last saw.
     /// If set and the recipe changed since, the update is rejected with 409
     /// `STALE_RECIPE`; if absent or `null`, the last write wins. Kept as a raw

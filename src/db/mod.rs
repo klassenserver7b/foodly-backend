@@ -43,7 +43,6 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/006_add_access_since.sql"),
     include_str!("migrations/007_invite_codes.sql"),
     include_str!("migrations/008_default_favorites.sql"),
-    include_str!("migrations/009_recipe_nutrition.sql"),
     include_str!("migrations/010_recipe_notes_comments.sql"),
     include_str!("migrations/011_image_uploaders.sql"),
     include_str!("migrations/012_image_sizes.sql"),
@@ -72,6 +71,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/036_shared_categories.sql"),
     include_str!("migrations/037_category_public_links.sql"),
     include_str!("migrations/038_meal_slots.sql"),
+    include_str!("migrations/039_drop_recipe_time_nutrition.sql"),
 ];
 
 /// Initializes the diesel-async connection pool and applies pending migrations.
@@ -570,7 +570,7 @@ fn rewrite_opt(
     value.map(|v| crate::services::tag_tokens::rewrite_tag_tokens(v, lookup))
 }
 
-/// `recipes.name`, `time_display`, `size_text`, `size_note` and each element of `notes`; one
+/// `recipes.name`, `size_text`, `size_note` and each element of `notes`; one
 /// UPDATE per changed recipe (the row trigger bumps it once).
 async fn rewrite_recipe_row_tokens(
     conn: &mut AsyncPgConnection,
@@ -587,8 +587,6 @@ async fn rewrite_recipe_row_tokens(
         #[diesel(sql_type = Text)]
         name: String,
         #[diesel(sql_type = Nullable<Text>)]
-        time_display: Option<String>,
-        #[diesel(sql_type = Nullable<Text>)]
         size_text: Option<String>,
         #[diesel(sql_type = Nullable<Text>)]
         size_note: Option<String>,
@@ -597,17 +595,16 @@ async fn rewrite_recipe_row_tokens(
     }
 
     let rows: Vec<Row> = diesel::sql_query(
-        "SELECT id, name, time_display, size_text, size_note, notes FROM recipes \
-         WHERE concat_ws(' ', name, time_display, size_text, size_note, \
+        "SELECT id, name, size_text, size_note, notes FROM recipes \
+         WHERE concat_ws(' ', name, size_text, size_note, \
                          array_to_string(notes, ' ')) LIKE '%{%}%' \
          ORDER BY id",
     )
     .load(conn)
     .await?;
-    let mut changed = [0_usize; 5];
+    let mut changed = [0_usize; 4];
     for row in rows {
         let name = rewrite_tag_tokens(&row.name, lookup);
-        let time_display = rewrite_opt(row.time_display.as_deref(), lookup);
         let size_text = rewrite_opt(row.size_text.as_deref(), lookup);
         let size_note = rewrite_opt(row.size_note.as_deref(), lookup);
         let notes: Vec<Option<String>> = row
@@ -617,7 +614,6 @@ async fn rewrite_recipe_row_tokens(
             .collect();
         let diffs = [
             name != row.name,
-            time_display != row.time_display,
             size_text != row.size_text,
             size_note != row.size_note,
             notes != row.notes,
@@ -629,12 +625,11 @@ async fn rewrite_recipe_row_tokens(
             *count += usize::from(diff);
         }
         diesel::sql_query(
-            "UPDATE recipes SET name = $2, time_display = $3, size_text = $4, size_note = $5, \
-             notes = $6 WHERE id = $1",
+            "UPDATE recipes SET name = $2, size_text = $3, size_note = $4, \
+             notes = $5 WHERE id = $1",
         )
         .bind::<BigInt, _>(row.id)
         .bind::<Text, _>(&name)
-        .bind::<Nullable<Text>, _>(&time_display)
         .bind::<Nullable<Text>, _>(&size_text)
         .bind::<Nullable<Text>, _>(&size_note)
         .bind::<Array<Nullable<Text>>, _>(&notes)
@@ -643,7 +638,6 @@ async fn rewrite_recipe_row_tokens(
     }
     for (column, n) in [
         "recipes.name",
-        "recipes.time_display",
         "recipes.size_text",
         "recipes.size_note",
         "recipes.notes",

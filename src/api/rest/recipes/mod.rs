@@ -49,7 +49,6 @@ type RecipeRow = (
     i64,
     String,
     Option<String>,
-    Option<String>,
     Option<i32>,
     Option<i32>,
     Option<f64>,
@@ -142,7 +141,6 @@ macro_rules! recipe_cols {
             recipes::owner_id,
             recipes::name,
             recipes::source,
-            recipes::time_display,
             recipes::work_minutes,
             recipes::overall_minutes,
             helpers::size_number_f64(),
@@ -166,10 +164,10 @@ async fn get_recipe(
 
     let mut conn = state.pool.get().await?;
 
-    let (rec, nutrition) = recipes::table
+    let rec = recipes::table
         .filter(recipes::id.eq(r_id))
-        .select((recipe_cols!(), recipes::nutrition))
-        .first::<(RecipeRow, Option<serde_json::Value>)>(&mut conn)
+        .select(recipe_cols!())
+        .first::<RecipeRow>(&mut conn)
         .await
         .optional()?
         .ok_or_else(|| AppError::NotFound("Recipe not found".into()))?;
@@ -179,7 +177,6 @@ async fn get_recipe(
         owner_id,
         name,
         source,
-        time_display,
         work_minutes,
         overall_minutes,
         size_number,
@@ -251,7 +248,7 @@ async fn get_recipe(
         tags,
         source,
         rating,
-        time: time_display,
+        time: (),
         work_minutes,
         overall_minutes,
         size_number,
@@ -261,7 +258,6 @@ async fn get_recipe(
         main_image,
         images: gallery_images,
         sections,
-        nutrition: helpers::nutrition_from_json(nutrition),
         created_at: Some(created_at.to_rfc3339()),
         updated_at: Some(updated_at.to_rfc3339()),
         sync_version,
@@ -358,7 +354,6 @@ async fn insert_recipe(
                     recipes::owner_id.eq(u_id),
                     recipes::name.eq(payload.name.clone()),
                     recipes::source.eq(payload.source.clone()),
-                    recipes::time_display.eq(payload.time.clone()),
                     recipes::work_minutes.eq(payload.work_minutes),
                     recipes::overall_minutes.eq(payload.overall_minutes),
                     recipes::size_number.eq(helpers::size_number_value(payload.size_number)),
@@ -366,9 +361,6 @@ async fn insert_recipe(
                     recipes::size_note.eq(payload.size_note.clone()),
                     recipes::notes.eq(payload.notes.clone()),
                     recipes::main_image_id.eq(payload.main_image),
-                    recipes::nutrition.eq(helpers::nutrition_json(
-                        payload.nutrition.as_ref().and_then(Option::as_ref),
-                    )?),
                 ))
                 .returning(recipes::id)
                 .get_result(conn)
@@ -1053,7 +1045,7 @@ async fn fetch_recipes(
     };
 
     // Batch-load the main images for the page (join via recipes.main_image_id).
-    let main_image_ids: Vec<i64> = records.iter().filter_map(|r| r.11).collect();
+    let main_image_ids: Vec<i64> = records.iter().filter_map(|r| r.10).collect();
     let main_images: Vec<(i64, String, Option<String>)> = if main_image_ids.is_empty() {
         vec![]
     } else {
@@ -1075,7 +1067,6 @@ async fn fetch_recipes(
             owner_id,
             name,
             source,
-            time_display,
             work_minutes,
             overall_minutes,
             size_number,
@@ -1131,7 +1122,7 @@ async fn fetch_recipes(
                 .filter(|(rid, _, _)| *rid == id)
                 .map(|&(_, user, quarters)| UserRating::from_quarters(user, quarters))
                 .collect(),
-            time: time_display,
+            time: (),
             work_minutes,
             overall_minutes,
             size_number,

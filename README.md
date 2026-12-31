@@ -86,6 +86,7 @@ Locally: `cargo run --bin invite -- create`. The FE accepts links like `https://
 Tag icons are chosen per tag variant in the app (`Name~lucide:leaf`, Foodly-FE #763). The operator SVG icons of
 earlier versions became the variants `Name~svg:<hash>` (migration 032, Foodly-FE #764); there is no CLI for icons any
 more. Set `TAG_MIGRATION_DRY_RUN=1` for one start to see in the log what 032 would rename and rewrite, without keeping it.
+It only covers 032: every other migration of that version, such as 039 (drops recipe columns), is applied for good.
 
 Nightly encrypted backups to Cloudflare R2 and the restore procedure: [`deploy/BACKUP.md`](deploy/BACKUP.md).
 
