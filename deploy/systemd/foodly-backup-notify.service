@@ -1,0 +1,10 @@
+# Started by foodly-backup.service on any failure, including ones before backup.sh
+# runs (image build, Postgres, Docker daemon). POSTs the last log lines to
+# BACKUP_NOTIFY_URL from .env.prod, if set. Runs as root to read the journal.
+[Unit]
+Description=Notify about a failed Foodly backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ubuntu/foodly-backend/deploy
+ExecStart=/bin/sh -c 'url=$$(sed -n "s/^BACKUP_NOTIFY_URL=//p" .env.prod | tail -n1); [ -z "$$url" ] || journalctl -u foodly-backup.service -n 15 --no-pager -o cat | curl -fsS -m 10 -X POST -H "Title: Foodly backup failed on %H" --data-binary @- "$$url"'

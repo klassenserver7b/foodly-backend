@@ -24,7 +24,7 @@ type recipe = {
     tags: tagId[];
     source: string | null;
 
-    time: string | null;
+    time: null; // immer null, nur noch für ältere Apps (Foodly-FE #968, #974)
     workMinutes: number | null;
     overallMinutes: number | null;
     amount: string | null; // 3 {Portionen}            28 cm {Springform}
@@ -65,7 +65,7 @@ type ingredient = {
 type tagId = string;
 type tag = {
     id: tagId; // gleichzeitig der name
-    svg: hash | null;
+    svg: null; // immer null, nur noch für ältere Apps (Foodly-FE #969, #974)
 };
 
 type userRating = {

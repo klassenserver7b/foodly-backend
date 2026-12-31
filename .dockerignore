@@ -1,0 +1,8 @@
+target
+.git
+.github
+.env
+**/.env
+deploy/.env.prod
+deploy/restore
+storage

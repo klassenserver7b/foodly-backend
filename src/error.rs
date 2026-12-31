@@ -19,7 +19,13 @@ use serde_json::json;
 pub enum AppError {
     NotFound(String),
     Forbidden,
+    /// 403 with a machine-readable `code` the client branches on
+    /// (e.g. `INVITE_INVALID`), unlike the generic `FORBIDDEN`.
+    ForbiddenWithCode(&'static str, String),
     Unprocessable(String),
+    /// Any status with a machine-readable `code` the client branches on
+    /// (e.g. `IMPORT_BLOCKED`).
+    Coded(StatusCode, &'static str, String),
     Conflict(String),
     Internal(anyhow::Error),
     Unauthorized(String),
@@ -34,7 +40,9 @@ impl IntoResponse for AppError {
                 "FORBIDDEN",
                 "Access denied".to_string(),
             ),
+            Self::ForbiddenWithCode(code, msg) => (StatusCode::FORBIDDEN, code, msg),
             Self::Unprocessable(msg) => (StatusCode::UNPROCESSABLE_ENTITY, "UNPROCESSABLE", msg),
+            Self::Coded(status, code, msg) => (status, code, msg),
             Self::Conflict(msg) => (StatusCode::CONFLICT, "CONFLICT", msg),
             Self::Internal(err) => {
                 eprintln!("Internal error: {err:?}");
@@ -55,6 +63,18 @@ impl IntoResponse for AppError {
         }));
 
         (status, body).into_response()
+    }
+}
+
+impl AppError {
+    /// 401 `ACCOUNT_DISABLED`: an admin disabled the account (Foodly-FE #602).
+    #[must_use]
+    pub fn account_disabled() -> Self {
+        Self::Coded(
+            StatusCode::UNAUTHORIZED,
+            "ACCOUNT_DISABLED",
+            "This account is disabled".into(),
+        )
     }
 }
 

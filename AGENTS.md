@@ -57,6 +57,13 @@ Consult `resources/md` for further information
  
 If you are modifing code always evaluate if new tests are needed and write them if so.
 
+### Cleaning up after a task
+
+- Run `cargo clean` once a task is finished; `target/` grows to several GB.
+- Keep the local test Postgres from growing. The harness drops each `foodly_test_<run>_<n>` database after its test, and the next run sweeps what a killed run left behind. This must return 0 after a run:
+  `SELECT count(*) FROM pg_database WHERE datname LIKE 'foodly\_test\_%';`
+- Databases with the older name `foodly_test_<pid>_<n>` are never swept. Drop those by hand, only in your local test Postgres and only while no test run is active.
+
 ## Commands
 
 ```bash

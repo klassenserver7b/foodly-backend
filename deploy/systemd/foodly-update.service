@@ -1,0 +1,15 @@
+# Runs deploy/auto-update.sh: redeploys the backend when origin/production moved. Setup: README.md, "Production".
+# Adjust WorkingDirectory/User/ExecStart if the repo is not cloned to /home/ubuntu/foodly-backend.
+# User must be in the docker group (docs/deployment.md: usermod -aG docker ubuntu).
+[Unit]
+Description=Foodly backend auto-update from the production branch
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/foodly-backend/deploy
+ExecStart=/home/ubuntu/foodly-backend/deploy/auto-update.sh
+# A release build on the ARM VM takes a while.
+TimeoutStartSec=45min

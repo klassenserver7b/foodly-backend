@@ -1,0 +1,119 @@
+[
+ {
+  "name": "Karotte",
+  "plural": "Karotten",
+  "weightPlural": true,
+  "category": "gemuese",
+  "aliases": [
+   "Möhre",
+   "Mohrrübe",
+   "Gelbe Rübe",
+   "Rüebli",
+   "Wurzel",
+   "Möhren"
+  ],
+  "densityGPerMl": null,
+  "pieceWeightG": 80.0,
+  "unitWeights": [],
+  "nutritionPer100g": {
+   "kcal": 41.0,
+   "fat": 0.24,
+   "saturatedFat": 0.03,
+   "carbs": 6.78,
+   "sugar": 4.74,
+   "protein": 0.93,
+   "fiber": 2.8,
+   "salt": 0.17
+  },
+  "nutritionSource": "USDA FDC 170393"
+ },
+ {
+  "name": "Knoblauch",
+  "plural": null,
+  "weightPlural": null,
+  "category": "gemuese",
+  "aliases": [
+   "Knoblauchzehe",
+   "Knofi",
+   "Knoblauchzehen"
+  ],
+  "densityGPerMl": 0.57,
+  "pieceWeightG": null,
+  "unitWeights": [
+   {
+    "unit": "Zehe",
+    "grams": 4.0
+   },
+   {
+    "unit": "Knolle",
+    "grams": 50.0
+   }
+  ],
+  "nutritionPer100g": {
+   "kcal": 149.0,
+   "fat": 0.5,
+   "saturatedFat": 0.09,
+   "carbs": 30.96,
+   "sugar": 1.0,
+   "protein": 6.36,
+   "fiber": 2.1,
+   "salt": 0.04
+  },
+  "nutritionSource": "USDA FDC 169230"
+ },
+ {
+  "name": "Zwiebel",
+  "plural": "Zwiebeln",
+  "weightPlural": true,
+  "category": "gemuese",
+  "aliases": [
+   "Speisezwiebel",
+   "Gemüsezwiebel",
+   "Gelbe Zwiebel",
+   "Weiße Zwiebel",
+   "Küchenzwiebel"
+  ],
+  "densityGPerMl": null,
+  "pieceWeightG": 110.0,
+  "unitWeights": [],
+  "nutritionPer100g": {
+   "kcal": 40.0,
+   "fat": 0.1,
+   "saturatedFat": 0.04,
+   "carbs": 7.64,
+   "sugar": 4.24,
+   "protein": 1.1,
+   "fiber": 1.7,
+   "salt": 0.01
+  },
+  "nutritionSource": "USDA FDC 170000"
+ },
+ {
+  "name": "Fixturewurzel",
+  "plural": "Fixturewurzeln",
+  "weightPlural": false,
+  "category": "gemuese",
+  "aliases": [
+   "Fixwurz"
+  ],
+  "densityGPerMl": null,
+  "pieceWeightG": 50.0,
+  "unitWeights": [
+   {
+    "unit": "Stück",
+    "grams": 50.0
+   }
+  ],
+  "nutritionPer100g": {
+   "kcal": 40.0,
+   "fat": 0.2,
+   "saturatedFat": 0.05,
+   "carbs": 8.0,
+   "sugar": 4.0,
+   "protein": 1.2,
+   "fiber": 2.5,
+   "salt": 0.02
+  },
+  "nutritionSource": "estimate (test fixture)"
+ }
+]

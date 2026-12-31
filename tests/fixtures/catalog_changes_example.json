@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-16T22:00:00Z",
+  "newEntries": [
+    { "name": "Fixturewurzel", "plural": "Fixturewurzeln", "category": "gemuese", "aliases": ["Fixwurz"] }
+  ],
+  "newAliases": [
+    { "ingredient": "Zwiebel", "alias": "Fixturezwiebel" },
+    { "ingredient": "Zwiebel", "alias": "Möhren" }
+  ],
+  "links": [
+    { "key": "fixwurz, gehackt", "ingredient": "Fixturewurzel", "displayName": "Fixwurz", "suffix": "gehackt" },
+    { "key": "fixturezwiebeln", "ingredient": "Zwiebel", "displayName": "Fixturezwiebel", "suffix": null },
+    { "key": "möhrenzwiebel", "ingredient": "Zwiebel", "displayName": "Möhren", "suffix": null },
+    { "key": "nirgendwo", "ingredient": "Zwiebel", "displayName": null, "suffix": null }
+  ],
+  "ignored": ["salz und pfeffer"]
+}
