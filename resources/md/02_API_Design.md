@@ -375,7 +375,8 @@ The upload is also registered in the `images` table (`owner_id` = the user), so 
 It counts against the storage quota (the bytes of a previous picture that will be deleted count as free, so a swap
 works at the quota) and is rate limited like `POST /images`. The previous picture (image row and file)
 is deleted unless it is still in use: another user's profile picture, a recipe image, or an image someone else owns or
-uploaded too. A previous picture kept only because someone else uploaded it too is then removed by the orphan
+uploaded too. A legacy picture without an `images` row keeps its file, because nothing tells who else uses it (the
+server logs that). A previous picture kept only because someone else uploaded it too is then removed by the orphan
 cleanup once the grace period has passed (see `POST /api/v1/images`).
 
 **Response `200 OK`:**

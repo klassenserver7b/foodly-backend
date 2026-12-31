@@ -293,7 +293,7 @@ async fn update_profile_picture(
             Some(old) if *old != new_hash => {
                 match classify_old_picture(conn, old, user_id, false).await? {
                     Release::Row { size, .. } => u64::try_from(size).unwrap_or(0),
-                    Release::InUse | Release::FileOnly => 0,
+                    Release::Keep => 0,
                 }
             }
             _ => 0,
@@ -335,10 +335,9 @@ async fn update_profile_picture(
 /// What [`release_profile_picture`] would do with a picture `user_id` stops using.
 enum Release {
     /// Another user's profile picture, a recipe image, or someone else's (or
-    /// someone else also uploaded it): keep everything.
-    InUse,
-    /// No `images` row (legacy): only the file goes.
-    FileOnly,
+    /// someone else also uploaded it), or it has no `images` row, so nothing
+    /// tells who else uses the file: keep everything.
+    Keep,
     /// The user's own unused image: row and file go, `size` bytes are freed.
     Row { id: i64, size: i64 },
 }
@@ -361,7 +360,7 @@ async fn classify_old_picture(
     .first(conn)
     .await?;
     if other_profile {
-        return Ok(Release::InUse);
+        return Ok(Release::Keep);
     }
 
     let query = images::table.filter(images::hash.eq(hash)).select((
@@ -379,10 +378,14 @@ async fn classify_old_picture(
     }
     .optional()?;
     let Some((image_id, owner_id, size)) = image else {
-        return Ok(Release::FileOnly);
+        // Only the real release warns; on a swap the quota estimate comes here first.
+        if lock_row {
+            eprintln!("Released profile picture has no images row: no file deleted");
+        }
+        return Ok(Release::Keep);
     };
     if owner_id != Some(user_id) {
-        return Ok(Release::InUse);
+        return Ok(Release::Keep);
     }
     let in_use: bool = diesel::select(
         diesel::dsl::exists(recipe_images::table.filter(recipe_images::image_id.eq(image_id)))
@@ -398,14 +401,14 @@ async fn classify_old_picture(
     .first(conn)
     .await?;
     Ok(if in_use {
-        Release::InUse
+        Release::Keep
     } else {
         Release::Row { id: image_id, size }
     })
 }
 
 /// Removes a profile picture `user_id` no longer uses (its `images` row and
-/// file) unless it is still in use (see [`Release`]). Call it under the
+/// file) unless it has to stay (see [`Release`]). Call it under the
 /// hash's lock.
 async fn release_profile_picture(
     conn: &mut AsyncPgConnection,
@@ -414,8 +417,7 @@ async fn release_profile_picture(
     user_id: i64,
 ) -> Result<(), AppError> {
     match classify_old_picture(conn, hash, user_id, true).await? {
-        Release::InUse => return Ok(()),
-        Release::FileOnly => {}
+        Release::Keep => return Ok(()),
         Release::Row { id, .. } => {
             diesel::delete(images::table.find(id)).execute(conn).await?;
         }

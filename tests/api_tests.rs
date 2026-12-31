@@ -6586,6 +6586,39 @@ async fn test_profile_picture_shared_with_other_user_is_kept() {
     assert_eq!(image_status(&app, &hash).await, StatusCode::OK);
 }
 
+/// Foodly-FE #970: without its `images` row the picture is still removed or replaced; the file stays.
+#[tokio::test]
+async fn test_profile_picture_without_images_row() {
+    let state = test_state().await;
+    let app = app(state.clone());
+    let (token, _) = register_test_user(&app, "U", "pp970@example.com", "Password123!").await;
+    let picture = async |token: &str| {
+        let (_, me) = send_json(&app, "GET", "/api/v1/users/me", Some(token), None).await;
+        me["profilePicture"].clone()
+    };
+
+    let replaced = test_png(b"970 replaced without a row");
+    let deleted = test_png(b"970 deleted without a row");
+    assert_eq!(
+        put_profile_picture(&app, &token, replaced.clone()).await,
+        StatusCode::OK
+    );
+    exec_sql(&state, "DELETE FROM images").await;
+    assert_eq!(
+        put_profile_picture(&app, &token, deleted.clone()).await,
+        StatusCode::OK
+    );
+    assert_eq!(picture(&token).await, sha256_hex(&deleted));
+    assert!(image_file_exists(&state, &sha256_hex(&replaced)));
+
+    exec_sql(&state, "DELETE FROM images").await;
+    let uri = "/api/v1/users/me/profile-picture";
+    let (status, _) = send_json(&app, "DELETE", uri, Some(&token), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(picture(&token).await, Value::Null);
+    assert!(image_file_exists(&state, &sha256_hex(&deleted)));
+}
+
 #[tokio::test]
 async fn test_old_profile_picture_kept_when_in_gallery_or_uploaded_by_others() {
     let state = test_state().await;
