@@ -15,7 +15,7 @@ use diesel::sql_types::Timestamptz;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
 use crate::db::{DbPool, lock_image_hash};
-use crate::schema::{image_releases, images, recipe_images, recipes, tags, users};
+use crate::schema::{image_releases, images, recipe_images, recipes, users};
 use crate::services::storage;
 
 /// Grace period when `IMAGE_ORPHAN_GRACE_HOURS` is unset or invalid.
@@ -101,7 +101,7 @@ pub fn spawn(
 
 /// Deletes every image that nothing references and that was neither uploaded
 /// nor dropped by a recipe or profile picture in the last `grace_hours`: its row in one transaction per image, then its file
-/// unless a profile picture or tag icon still uses the same bytes.
+/// unless a profile picture still uses the same bytes.
 ///
 /// # Errors
 ///
@@ -226,7 +226,7 @@ async fn remove_orphan(
 }
 
 /// Deletes the file of `hash` unless an `images` row (a re-upload since the
-/// row was deleted), a profile picture or a tag icon uses it. Runs after the
+/// row was deleted) or a profile picture uses it. Runs after the
 /// row's deletion has committed, under the hash lock so no upload can write
 /// the file in between. Returns the size of the deleted file.
 async fn remove_file_if_unused(
@@ -239,8 +239,7 @@ async fn remove_file_if_unused(
         lock_image_hash(conn, hash).await?;
         let in_use: bool = diesel::select(
             exists(images::table.filter(images::hash.eq(hash)))
-                .or(exists(users::table.filter(users::profile_picture.eq(hash))))
-                .or(exists(tags::table.filter(tags::svg.eq(hash)))),
+                .or(exists(users::table.filter(users::profile_picture.eq(hash)))),
         )
         .get_result(conn)
         .await?;

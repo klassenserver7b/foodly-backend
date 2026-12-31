@@ -23,7 +23,7 @@ BEGIN
     END IF;
     tilde := strpos(NEW.id, '~');
     ref := CASE WHEN tilde > 0 THEN substr(NEW.id, tilde + 1) END;
-    IF ref ~ '^((lucide|tabler|fluent):[a-z0-9-]{1,64}|svg:[0-9a-f]{64})$' THEN
+    IF ref ~ '^(lucide|tabler|fluent):[a-z0-9-]{1,64}$' THEN
         NEW.name := substr(NEW.id, 1, tilde - 1);
         NEW.icon := ref;
     ELSE

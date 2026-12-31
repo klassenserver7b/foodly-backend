@@ -81,14 +81,13 @@ CREATE INDEX idx_refresh_tokens_family ON refresh_tokens(family_id);
 ```sql
 CREATE TABLE tags (
     id   TEXT PRIMARY KEY,   -- name, or name~icon for a variant (e.g. 'Vegan~fluent:1f331', 031)
-    svg  TEXT,               -- hash/filename of an operator SVG icon; NULL = none
     name TEXT NOT NULL,      -- 031: what is shown and searched
-    icon TEXT,               -- 031: icon ref (lucide:/tabler:/fluent:/svg:) or NULL
+    icon TEXT,               -- 031: icon ref (lucide:/tabler:/fluent:) or NULL
     CHECK (id = name || coalesce('~' || icon, ''))   -- 031
 );
 ```
 
-> Tags are free and global: curated ones (with an icon) plus every tag a recipe save created, in the canonical spelling
+> Tags are free and global: every tag a recipe save created, in the canonical spelling
 > (#714, see `02_API_Design.md`). `id = name` is a deliberate simplification — see Open Questions in 03_Data_Models.md
 > for the renaming caveat.
 >
@@ -131,8 +130,21 @@ CREATE TABLE tags (
 >    names the renamed tags and the changed rows per column.
 >
 > `TAG_MIGRATION_DRY_RUN=1` on a start runs and logs all of it, then rolls it back including the claim (dry run); the
-> next start without it migrates. Once 032 is claimed, a dry run does nothing and logs nothing. The `tag-icon` CLI is gone: icons come with the variant, `svg:` variants only from
-> this migration.
+> next start without it migrates. A step that is already claimed does nothing and logs
+> nothing in a dry run; 040 below follows the same switch. The `tag-icon` CLI is gone: icons come with the variant.
+>
+> **040 (operator icons removed, Foodly-FE #969):** no SQL file; a one-off in Rust after 032 (`remove_svg_tags` in
+> `src/db/mod.rs`, claim `040_remove_svg_tags`), in one transaction:
+> 1. Every tag with an `svg:` icon becomes its name without an icon (`Portionen~svg:<hash>` → `Portionen`), or is merged
+>    into the tag that already has this name (case-insensitively). Recipes keep the tag. Each step is logged.
+> 2. The old id goes into `tag_aliases`; aliases that pointed to it follow, so 032's `portionen` now names `Portionen`.
+> 3. All tag tokens are rewritten as in 032.
+> 4. The column `tags.svg` (hash of the icon file) is dropped. The icon files stay on disk.
+>
+> 002 still creates `svg` on a new database, where 029 and 032 may read it before 040 drops it. 018 runs on every start and
+> 029/032 run again when their claim is deleted, so all three read it as `to_jsonb(tags) ->> 'svg'`, which is NULL without
+> the column. `TAG_MIGRATION_DRY_RUN=1` covers 040 as well, but if 032 is not done yet either, the log misses the variants
+> 032 would create. Going back to an older version needs a backup.
 
 ### `tag_aliases`
 
@@ -143,9 +155,9 @@ CREATE TABLE tag_aliases (
 );
 ```
 
-> Old ids of renamed tags (032, later #696). Recipe saves replace a `tags` entry whose key is an alias by `new_id`
+> Old ids of renamed tags (032, 040, later #696). Recipe saves replace a `tags` entry whose key is an alias by `new_id`
 > before resolving it, and the token rewrite maps alias keys to `new_id` (an alias wins over a tag with the same key).
-> `GET /tags/:id/icon` falls back to the alias for an old id. A rename of the target follows by cascade; deleting a
+> A rename of the target follows by cascade; deleting a
 > target is refused, so a merge moves its aliases first (`merge_tags`).
 
 ---
@@ -240,7 +252,7 @@ That covers editor uploads that were never saved (discarded edits, discarded cop
 conflicts), images removed from a recipe and images of deleted recipes, unless a copy (`POST /recipes/:id/copy`,
 `POST /recipes/from-public-link`) still references them. Each image goes in its own
 transaction (row, and with it `image_uploaders` by cascade); the file is removed after the commit, under
-the hash lock and only if no `images` row, profile picture or tag icon (`tags.svg`) uses the hash.
+the hash lock and only if no `images` row or profile picture uses the hash.
 `uploaded_at` is refreshed by every upload of the bytes (re-uploading known bytes included). Triggers append
 to `image_releases` whenever a `recipe_images` row is deleted (every save replaces the gallery, so each save
 logs its gallery images; recipe deletes cascade), a recipe's main image changes or the recipe is deleted,
@@ -981,7 +993,6 @@ erDiagram
 
     tags {
         text id PK
-        text svg
     }
 
     tag_aliases {
@@ -1163,7 +1174,8 @@ src/db/migrations/
 ├── 036_shared_categories.sql     -- user_category_members/_groups/_positions, user_category_recipes.added_by/added_at, recipe_access with categories (#870)
 ├── 037_category_public_links.sql -- category_public_links (#872)
 ├── 038_meal_slots.sql            -- meal_slots, default_meal_slots, meal_plan_entries.slot_id (#841)
-└── 039_drop_recipe_time_nutrition.sql -- recipes.time_display → first note, then drops it and recipes.nutrition (#968)
+├── 039_drop_recipe_time_nutrition.sql -- recipes.time_display → first note, then drops it and recipes.nutrition (#968)
+└── (040, tags.svg, is Rust only: remove_svg_tags in src/db/mod.rs, #969)
 ```
 
 CHECK constraints that may change later (e.g. the ingredient category list in 014) are dropped and re-added on every

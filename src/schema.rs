@@ -15,7 +15,6 @@ diesel::table! {
 diesel::table! {
     tags (id) {
         id -> Text,
-        svg -> Nullable<Text>,
         name -> Text,
         icon -> Nullable<Text>,
     }

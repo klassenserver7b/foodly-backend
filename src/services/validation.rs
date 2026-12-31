@@ -20,7 +20,6 @@ pub const MAX_RECIPE_TAGS: usize = 100;
 pub const MAX_TAG_CHARS: usize = 40;
 
 /// Icon refs a recipe save may create (Foodly-FE #763): `^(lucide|tabler|fluent):[a-z0-9-]{1,64}$`.
-/// `svg:` variants exist only from the operator icons of earlier versions (migration 032).
 #[must_use]
 pub fn is_creatable_icon_ref(icon: &str) -> bool {
     let Some((set, name)) = icon.split_once(':') else {
@@ -31,6 +30,23 @@ pub fn is_creatable_icon_ref(icon: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The former operator icons were named by the SHA-256 hex digest of their file.
+#[must_use]
+pub fn is_svg_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// `Name` for an entry `Name~svg:<64 hex>`: the operator icons of earlier versions are gone
+/// (Foodly-FE #969), but older apps and offline queues may still send such ids.
+#[must_use]
+pub fn without_svg_icon(tag: &str) -> Option<&str> {
+    let (name, icon) = tag.split_once('~')?;
+    is_svg_hash(icon.strip_prefix("svg:")?).then_some(name)
 }
 
 /// Rejects `value` if it is longer than `max` characters (not bytes).
@@ -83,8 +99,8 @@ pub fn normalize_tag(raw: &str) -> String {
 /// `SS`) stays lowercase and no later letter is raised instead (`ßa b` stays), so the result is
 /// stable when canonicalized again.
 ///
-/// No exception for abbreviations (owner decision on #714): those come only from curated tags
-/// (with an icon), which keep the admin's name and never pass through here.
+/// No exception for abbreviations (owner decision on #714): those come only from tags an
+/// operator named before #764, which keep their name and never pass through here.
 #[must_use]
 pub fn canonical_tag_name(raw: &str) -> String {
     let lowered = normalize_tag(raw).to_lowercase();

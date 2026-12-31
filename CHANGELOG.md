@@ -11,7 +11,10 @@ und wird von `GET /api/v1/health` als `version` geliefert.
   `updatedAt`, damit eine ältere Bearbeitung auf `409 STALE_RECIPE` läuft, statt die Notiz zu überschreiben. `time` und
   `nutrition` werden beim Schreiben ignoriert, `nutrition` fehlt in den Antworten, `time` ist dort für ältere Apps immer
   `null` (Foodly-FE #968).
-  **Zurück auf eine ältere Version geht nur mit einem Backup von vor dem Update.**
+- Migration 040: Die alten Betreiber-Symbole sind entfernt. Aus `Name~svg:<hash>` wird `Name`, Rezepte und Texte behalten
+  den Tag, die alte ID bleibt als Alias. `GET /tags/:id/icon` gibt es nicht mehr, `svg` ist in den Antworten für ältere
+  Apps immer `null`, `GET /tags` listet nur noch Tags auf sichtbaren Rezepten (Foodly-FE #969).
+- **Zurück auf eine ältere Version geht nur mit einem Backup von vor dem Update.**
 
 ## 0.8.1 — 25.12.2026
 

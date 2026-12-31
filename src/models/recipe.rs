@@ -65,9 +65,9 @@ pub fn rating_to_quarters(rating: f64) -> Option<i16> {
     Some(quarters as i16)
 }
 
-/// A removed field that is still answered as a constant `null`: shipped apps call methods on a
-/// recipe's `time` as soon as it is not `null`, so a missing field would crash them. Transitional,
-/// goes away with Foodly-FE #974.
+/// A removed field that is still answered as a constant `null`, because shipped apps test it with
+/// `!== null` and break when it is missing (they call methods on a recipe's `time`, for example).
+/// Transitional, goes away with Foodly-FE #974.
 pub type AlwaysNull = ();
 
 /// Deserializes a present field (value or `null`) into `Some(..)`, so that

@@ -1,5 +1,6 @@
 //! Catalog data models (Tags, Ingredients).
 
+use crate::models::recipe::AlwaysNull;
 use serde::Serialize;
 
 /// One entry of `GET /api/v1/tags`.
@@ -10,10 +11,11 @@ pub struct Tag {
     pub id: String,
     /// What is shown, searched and compared.
     pub name: String,
-    /// Icon ref (`lucide:…`, `tabler:…`, `fluent:…`, `svg:…`) or `None`.
+    /// Icon ref (`lucide:…`, `tabler:…`, `fluent:…`) or `None`.
     pub icon: Option<String>,
-    /// Hash of an operator SVG (`GET /tags/{id}/icon`).
-    pub svg: Option<String>,
+    /// Shipped apps test `svg !== null` and would load every icon from the removed route if the
+    /// field were missing.
+    pub svg: AlwaysNull,
     /// All recipes with this tag, of all users (global like hashtags, #694).
     pub recipe_count: i64,
     /// Of those, the user's own recipes.

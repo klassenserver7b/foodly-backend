@@ -1,36 +1,29 @@
 //! REST API endpoints for catalog resources (tags and ingredients).
 
 use crate::models::catalog::{CatalogResponse, Ingredient, NutritionPer100g, Tag, UnitWeight};
-use crate::services::storage;
 use crate::services::validation::normalize_tag;
 use crate::{AppState, error::AppError};
 use axum::{
     Json, Router,
-    extract::{Extension, Path, Query, State},
-    http::{HeaderValue, header},
-    response::{IntoResponse, Response},
+    extract::{Extension, Query, State},
     routing::get,
 };
 use diesel::prelude::*;
-use diesel::result::OptionalExtension;
 use diesel::sql_types::{BigInt, Bool, Double, Nullable, Text};
 use diesel_async::RunQueryDsl;
 use serde::Deserialize;
 use std::collections::HashMap;
 
-use crate::schema::{ingredient_aliases, tag_aliases, tags};
+use crate::schema::ingredient_aliases;
 
 /// Configures and returns the Axum router for tags.
 pub fn tags_router() -> Router<AppState> {
-    Router::new()
-        .route(
-            "/",
-            get(list_tags).layer(axum::middleware::from_fn(
-                crate::api::rest::etag::conditional_get,
-            )),
-        )
-        // Only the operator SVGs of `svg:` variants (#764); there is no upload.
-        .route("/{id}/icon", get(get_tag_icon))
+    Router::new().route(
+        "/",
+        get(list_tags).layer(axum::middleware::from_fn(
+            crate::api::rest::etag::conditional_get,
+        )),
+    )
 }
 
 /// Configures and returns the Axum router for ingredients.
@@ -62,16 +55,13 @@ struct TagRow {
     name: String,
     #[diesel(sql_type = Nullable<Text>)]
     icon: Option<String>,
-    #[diesel(sql_type = Nullable<Text>)]
-    svg: Option<String>,
     #[diesel(sql_type = BigInt)]
     recipe_count: i64,
     #[diesel(sql_type = BigInt)]
     own_count: i64,
 }
 
-/// Without `q`: tags with an operator SVG and tags on recipes the user can
-/// see, as before #694, so the list stays small. With `q`: a search over the
+/// Without `q`: only tags on recipes the user can see, so the list stays small. With `q`: a search over the
 /// names of all used tags of all users (Foodly-FE #694, option A), every
 /// variant (#763) on its own, never over the icon ref; prefix matches first,
 /// then by use. Either way the numbers are global like hashtags: `recipeCount`
@@ -109,7 +99,7 @@ async fn list_tags(
 
     // Counts over all recipes; `visible_count` only decides what the plain list shows.
     // `IN` evaluates `recipe_access` once for the user, `EXISTS` would once per recipe.
-    let counts = "SELECT t.id, t.name, t.icon, t.svg, \
+    let counts = "SELECT t.id, t.name, t.icon, \
                 count(r.id) AS recipe_count, \
                 count(r.id) FILTER (WHERE r.owner_id = $1) AS own_count, \
                 count(r.id) FILTER (WHERE r.id IN ( \
@@ -118,12 +108,12 @@ async fn list_tags(
          FROM tags t \
          LEFT JOIN recipe_tags rt ON rt.tag_id = t.id \
          LEFT JOIN recipes r ON r.id = rt.recipe_id \
-         GROUP BY t.id, t.name, t.icon, t.svg";
+         GROUP BY t.id, t.name, t.icon";
     let rows = if let Some(search) = search {
         // The same normalization as `normalize_tag`, so legacy spellings like
         // "Low  Carb" are found by "low c". Only the name: "fluent" finds no icon.
         diesel::sql_query(format!(
-            "SELECT id, name, icon, svg, recipe_count, own_count FROM ( \
+            "SELECT id, name, icon, recipe_count, own_count FROM ( \
                  SELECT c.*, lower(regexp_replace(btrim(regexp_replace(btrim(c.name), '^#', '')), '\\s+', ' ', 'g')) AS n \
                  FROM ({counts}) c \
                  WHERE c.recipe_count > 0 \
@@ -139,8 +129,8 @@ async fn list_tags(
         .await?
     } else {
         diesel::sql_query(format!(
-            "SELECT id, name, icon, svg, recipe_count, own_count FROM ({counts}) t \
-             WHERE t.svg IS NOT NULL OR t.visible_count > 0 \
+            "SELECT id, name, icon, recipe_count, own_count FROM ({counts}) t \
+             WHERE t.visible_count > 0 \
              ORDER BY {order}"
         ))
         .bind::<BigInt, _>(user_id)
@@ -154,7 +144,7 @@ async fn list_tags(
             id: row.id,
             name: row.name,
             icon: row.icon,
-            svg: row.svg,
+            svg: (),
             recipe_count: row.recipe_count,
             own_count: row.own_count,
         })
@@ -289,43 +279,4 @@ async fn list_ingredients(
         .collect();
 
     Ok(Json(CatalogResponse { data }))
-}
-
-async fn get_tag_icon(
-    State(state): State<AppState>,
-    Path(tag_id): Path<String>,
-) -> Result<Response, AppError> {
-    let mut conn = state.pool.get().await?;
-
-    // Old clients still ask by the old id of a renamed tag (#764).
-    let alias = tag_aliases::table
-        .find(crate::services::tag_tokens::tag_token_key(&tag_id))
-        .select(tag_aliases::new_id);
-    let tag = tags::table
-        .filter(tags::id.eq(&tag_id).or(tags::id.eq_any(alias)))
-        .order(tags::id.eq(&tag_id).desc())
-        .select(tags::svg)
-        .first::<Option<String>>(&mut conn)
-        .await
-        .optional()?
-        .ok_or_else(|| AppError::NotFound("Tag not found".to_string()))?;
-
-    let hash = tag.ok_or_else(|| AppError::NotFound("Tag has no icon".to_string()))?;
-    let bytes = storage::read_image(&state.image_storage_path, &hash)
-        .await
-        .map_err(|_| AppError::NotFound("Icon file not found".to_string()))?;
-
-    let mut response = bytes.into_response();
-    let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("image/svg+xml"),
-    );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=86400"),
-    );
-    super::images::insert_no_script_headers(headers);
-
-    Ok(response)
 }

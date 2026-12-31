@@ -65,7 +65,7 @@ type ingredient = {
 type tagId = string;
 type tag = {
     id: tagId; // gleichzeitig der name
-    svg: hash | null;
+    svg: null; // immer null, nur noch für ältere Apps (Foodly-FE #969, #974)
 };
 
 type userRating = {

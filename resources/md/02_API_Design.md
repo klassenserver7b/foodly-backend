@@ -773,9 +773,9 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > normalized first (trimmed, inner whitespace collapsed to one space, one leading `#` removed) and matched
 > **case-insensitively**: `" meal  prep"`, `"#Meal Prep"` and `"MEAL PREP"` all store the existing id
 > `"Meal prep"` in its existing spelling. A **new** tag is created in its canonical spelling (below), so the spelling
-> no longer depends on who saved first; a curated tag (with an icon) keeps the admin's name. Spellings of the same
+> no longer depends on who saved first; a tag an operator once named (it had an icon file until 040) keeps that name. Spellings of the same
 > tag within one payload collapse to one entry. An entry that matches an existing tag as sent (case-insensitively) keeps
-> that tag even if it is not in normalized form (a curated tag such as `"BBQ  & Grill"`; since 029 every other tag is canonical). `422` for an entry that is empty after normalizing, or a new tag
+> that tag even if it is not in normalized form (an operator's tag such as `"BBQ & Grill"`; since 029 every other tag is canonical). `422` for an entry that is empty after normalizing, or a new tag
 > longer than **40** characters (existing longer tags stay usable).
 
 > **Canonical tag spelling** (Foodly-FE #714, „Satzanfang groß, Rest klein“; `canonical_tag_name` in
@@ -786,7 +786,7 @@ Create a new recipe. The authenticated user becomes the `owner`.
 >    more than one character (`ß`).
 >
 > There is **no exception for abbreviations** (owner decision on #714): `BBQ` → `Bbq`, `REIS` → `Reis`. Tags in
-> capitals exist only as curated tags (with an icon), which keep the admin's name.
+> capitals exist only where an operator named them before #764; they kept that name when 040 removed their icon.
 >
 > | Input | Canonical | Input | Canonical |
 > |---|---|---|---|
@@ -800,7 +800,7 @@ Create a new recipe. The authenticated user becomes the `owner`.
 >
 > An existing tag is matched case-insensitively and keeps its spelling; a save never renames a tag. Migration 029
 > renamed every existing tag without an icon to its canonical spelling once (see `04_Database_Layout.md`), so after it
-> every tag is canonical or curated.
+> every tag is canonical or was named by an operator.
 
 > **Tag variants** (Foodly-FE #763, #695): a tag is a name plus an optional icon, its id is `name` or `name~icon`
 > (`"Vegan~fluent:1f331"`). `tags` takes ids; each entry is resolved like this:
@@ -812,14 +812,14 @@ Create a new recipe. The authenticated user becomes the `owner`.
 >    otherwise the canonical spelling: `vegan~fluent:1f331` with an existing `Vegan` → `Vegan~fluent:1f331`,
 >    `#vegan~fluent:1f331` → `Vegan~fluent:1f331`, `123~lucide:leaf` stays.
 >
-> `422` for a new variant whose ref does not match `^(lucide|tabler|fluent):[a-z0-9-]{1,64}$`, for an `svg:` ref
-> (those exist only from operator icons), and for a `~` in the name (`Foo~bar` and `a~b~lucide:leaf` when they are not
+> `422` for a new variant whose ref does not match `^(lucide|tabler|fluent):[a-z0-9-]{1,64}$`, and for a `~` in the name (`Foo~bar` and `a~b~lucide:leaf` when they are not
 > existing ids). There is no icon catalog in the backend: a ref is only checked syntactically.
 >
 > **Aliases** (Foodly-FE #764): before step 1, an entry that is the old id of a renamed tag (`tag_aliases`, matched
 > normalized and case-insensitively) is replaced by the tag's current id, so old clients, the offline queue and drafts
-> cannot bring a renamed tag back: `"Portionen"` stores `"Portionen~svg:<hash>"` after migration 032, no new
-> `Portionen` is created. Since 032 no id contains a `~` other than the icon separator.
+> cannot bring a renamed tag back: `"A~b"` stores `"A-b"` after migration 032. An entry `Name~svg:<64 hex>` without an
+> alias (the operator icons of earlier versions, removed with 040, Foodly-FE #969) counts as `Name`. Since 032 no id
+> contains a `~` other than the icon separator.
 
 > **Tag tokens in texts** (create, update and copy, Foodly-FE #762): the FE renders `{Tag}` and `{!Tag}` in TagText
 > fields as tag chips and matches the id exactly. A save therefore rewrites every token whose name matches **exactly
@@ -830,8 +830,8 @@ Create a new recipe. The authenticated user becomes the `owner`.
 > `unit`, `displayName`; the response shows the rewritten texts. Personal notes (`PUT /notes/me`) are rewritten the same
 > way. Migration 030 rewrote the stored texts once (see `04_Database_Layout.md`). Token syntax as in the FE:
 > `\{(!?)([^{}]+)\}`; the function is `rewrite_tag_tokens` in `src/services/tag_tokens.rs`. Old ids of renamed tags
-> (`tag_aliases`, #764) are rewritten to the new id: `{Portionen}` → `{Portionen~svg:<hash>}`; an alias wins over a tag
-> with the same key (normalized, case-insensitive id). Migration 032 rewrote the stored texts with the aliases once more.
+> (`tag_aliases`, #764) are rewritten to the new id: `{A~b}` → `{A-b}`; an alias wins over a tag
+> with the same key (normalized, case-insensitive id). Migrations 032 and 040 rewrote the stored texts with the aliases once more.
 
 ---
 
@@ -2281,9 +2281,8 @@ Global, read-only catalogs. The frontend loads these once at startup (`CatalogPr
 
 ### `GET /api/v1/tags`
 
-Without `q`: the tags with an operator SVG (`svg`, the `svg:` variants since migration 032, always listed, because
-texts such as `{Portionen~svg:…}` use them without a recipe tag) and the tags on recipes the user can see as owner, editor or viewer; tags only on other people's private
-recipes are not listed, so the list stays small. Unused tags without an SVG drop out. Every variant (#763) is its own
+Without `q`: the tags on recipes the user can see as owner, editor or viewer; tags only on other people's private
+recipes are not listed, so the list stays small. Unused tags, also those only used in texts, drop out. Every variant (#763) is its own
 entry.
 
 With `q` (Foodly-FE #694, option A): a **search over all tags of all users**, visible or not, for the tag picker.
@@ -2292,7 +2291,7 @@ against the normalized tag `name`, never the icon ref (`fluent` finds nothing): 
 then names that contain it; within each, by `recipeCount` desc, then `id`. All variants of a name are found, each with
 its own counts. `limit` (default 10, 1–50, otherwise `422`) caps the results; `sort` is ignored. An empty `q` is the
 plain list. `limit` only applies to the search and `sort` only to the plain list (an invalid `sort` is `422` there).
-Unused tags are not found, also those with an SVG (since #763).
+Unused tags are not found.
 
 **Query:** `q`, `limit` (see above); `sort` — `name` (default, by `id`) or `usage` (`ownCount` desc, then
 `recipeCount` desc, then `id`).
@@ -2302,15 +2301,14 @@ Unused tags are not found, also those with an SVG (since #763).
 {
   "data": [
     { "id": "Hauptgericht", "name": "Hauptgericht", "icon": null, "svg": null, "recipeCount": 12, "ownCount": 5 },
-    { "id": "Vegan~fluent:1f331", "name": "Vegan", "icon": "fluent:1f331", "svg": null, "recipeCount": 3, "ownCount": 1 },
-    { "id": "Portionen~svg:ab12…", "name": "Portionen", "icon": "svg:ab12…", "svg": "ab12…", "recipeCount": 0, "ownCount": 0 }
+    { "id": "Vegan~fluent:1f331", "name": "Vegan", "icon": "fluent:1f331", "svg": null, "recipeCount": 3, "ownCount": 1 }
   ]
 }
 ```
 
 > `tag.id` is `name` or `name~icon` (#763), unique case-insensitively. Show, search and compare `name`, never the id.
-> `icon` is the ref (`lucide:…`, `tabler:…`, `fluent:…`, `svg:…` for the operator icons, #764) or `null`. `svg` is a hash/filename of an
-> operator icon SVG (`GET /tags/:id/icon`), or `null`. The numbers are global, like hashtags (Foodly-FE #694), in the list and the search:
+> `icon` is the ref (`lucide:…`, `tabler:…`, `fluent:…`) or `null`. `svg` is always `null` (Foodly-FE #969): older
+> apps would load every icon from the removed `GET /tags/:id/icon` if it were missing. It goes away with Foodly-FE #974. The numbers are global, like hashtags (Foodly-FE #694), in the list and the search:
 > `recipeCount` counts **all** recipes with this tag, whether or not the user can see them; `ownCount` the user's own
 > among them. Only names and numbers are shown, never which recipes or whose. Tags are created by recipe saves (see
 > [`POST /api/v1/recipes`](#post-apiv1recipes)) in the canonical spelling (#714); another spelling of an existing tag
@@ -2416,32 +2414,6 @@ If the image is still referenced (a user's profile picture, a recipe main image,
 **Errors:**
 - `401 Unauthorized` — missing or invalid access token.
 - `404 Not Found` — no image with this hash **or** the caller is not the owner.
-
----
-
-### `GET /api/v1/tags/:id/icon`
-
-Retrieve a tag's SVG icon by tag ID. Returns the raw SVG. Only available for tags where `svg` is non-null.
-
-**Response `200 OK`:** *(raw SVG data)*
-
-**Headers:**
-```
-Content-Type: image/svg+xml
-Cache-Control: public, max-age=86400
-X-Content-Type-Options: nosniff
-Content-Security-Policy: sandbox; default-src 'none'
-```
-
-**Errors:**
-- `404 Not Found` — tag has no icon.
-
-> An old id of a renamed tag (`tag_aliases`, #764) serves the icon of the tag it became, so `/tags/Portionen/icon`
-> from an old client still works after migration 032.
-
-> Only the `svg:` variants (the operator icons of earlier versions, migration 032) have a file; there is no upload
-> endpoint, and other variants carry their icon in the id (`lucide:`, `tabler:`, `fluent:`).
-> `PUT /tags/:id/icon` answers `405` (`401` without a token).
 
 ---
 
@@ -2774,7 +2746,6 @@ CORS_ALLOWED_ORIGINS=https://app.example.com
 | `GET`    | `/api/v1/admin/ingredient-texts`      | admin | Free-text ingredient lines, aggregated           |
 | `GET`    | `/api/v1/admin/ingredient-usage`      | admin | Lines and recipes per catalog entry              |
 | `GET`    | `/api/v1/tags`                        | yes  | List tags (or search all with `q`), global counts |
-| `GET`    | `/api/v1/tags/:id/icon`               | yes  | Get tag SVG icon                                 |
 | `GET`    | `/api/v1/ingredients`                 | yes  | List ingredient catalog                          |
 | `POST`   | `/api/v1/images`                      | yes  | Upload image (records owner)                     |
 | `GET`    | `/api/v1/images/:hash`                | no   | Get image by hash (public, cacheable)            |

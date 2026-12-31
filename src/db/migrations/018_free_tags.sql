@@ -5,12 +5,14 @@
 -- index below could not be built: the curated one (with an icon) wins, else
 -- the smallest id. Recipes of the losers move to the winner. Re-running is a
 -- no-op because no collisions are left afterwards.
+--
+-- `svg` is read through to_jsonb: 040 drops the column, and this file still runs on every start.
 
 WITH ranked AS (
     SELECT id,
            first_value(id) OVER (
                PARTITION BY lower(id)
-               ORDER BY (svg IS NULL), id
+               ORDER BY (to_jsonb(tags) ->> 'svg' IS NULL), id
            ) AS winner
     FROM tags
 ),

@@ -6392,57 +6392,6 @@ async fn test_png_prefixed_html_is_served_as_inert_png() {
     assert_no_script_headers(response.headers());
 }
 
-#[tokio::test]
-async fn test_tag_icon_cannot_be_uploaded_and_is_served_sandboxed() {
-    let state = test_state().await;
-    let app = app(state.clone());
-    let (token, _) = register_test_user(&app, "U", "tag497@example.com", "Password123!").await;
-    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"1\"/></svg>";
-    let hash = foodly_backend::services::storage::save_image(&state.image_storage_path, svg)
-        .await
-        .unwrap();
-    {
-        let mut conn = state.pool.get().await.unwrap();
-        conn.batch_execute(&format!(
-            "INSERT INTO tags (id, svg) VALUES ('Test497', '{hash}') \
-             ON CONFLICT (id) DO UPDATE SET svg = EXCLUDED.svg"
-        ))
-        .await
-        .unwrap();
-    }
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/api/v1/tags/Test497/icon")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::CONTENT_TYPE, "image/svg+xml")
-                .body(Body::from(&b"<svg><script>alert(1)</script></svg>"[..]))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/tags/Test497/icon")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_no_script_headers(response.headers());
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(&body[..], svg, "icon unchanged by the refused PUT");
-}
-
 // ─── Upload rate limit, storage quota, profile-picture cleanup (#499) ──
 
 /// `PUT /users/me/profile-picture` as `token` with `bytes`.
@@ -8376,31 +8325,6 @@ mod image_cleanup {
         assert_eq!(run(&state).await.images, 0);
         assert!(row_exists(&state, image).await);
     }
-
-    #[tokio::test]
-    async fn shared_file_stays_while_a_tag_icon_uses_the_hash() {
-        let state = cleanup_state("shared").await;
-        let app = app(state.clone());
-        let token = user(&app, "shared").await;
-        let image = upload_image_id(&app, &token, &test_png(b"shared bytes")).await;
-        let hash = hash_of(&state, image).await;
-        {
-            let mut conn = state.pool.get().await.unwrap();
-            conn.batch_execute(&format!(
-                "INSERT INTO tags (id, svg) VALUES ('CleanupShared', '{hash}')"
-            ))
-            .await
-            .unwrap();
-        }
-        backdate(&state, image, 25).await;
-
-        let report = run(&state).await;
-
-        assert_eq!(report.images, 1);
-        assert_eq!(report.files, 0);
-        assert!(!row_exists(&state, image).await);
-        assert!(file_exists(&state, &hash));
-    }
 }
 
 // ─── Free tags (Foodly-FE #567) ────────────────────────────────────────
@@ -8569,7 +8493,7 @@ mod free_tags {
         assert_eq!(json["tags"], serde_json::json!(["Low  Carb", "Low Carb"]));
     }
 
-    /// #694, option A: the plain list shows curated and visible tags only, the
+    /// #694, option A: the plain list shows visible tags only, the
     /// numbers in it are global; `?q=` searches all tags of all users.
     #[tokio::test]
     async fn list_is_visible_tags_with_global_counts() {
@@ -8578,11 +8502,7 @@ mod free_tags {
         let (token_a, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
         let (token_b, _) = register_test_user(&app, "B", "b@example.com", "password123").await;
         let uid_b = user_id(&state, "b@example.com").await;
-        exec_sql(
-            &state,
-            "INSERT INTO tags (id, svg) VALUES ('Curated', 'abc'); INSERT INTO tags (id) VALUES ('Unused')",
-        )
-        .await;
+        exec_sql(&state, "INSERT INTO tags (id) VALUES ('Unused')").await;
 
         let private = create_test_recipe(&app, &token_a, "Private").await["id"]
             .as_i64()
@@ -8593,11 +8513,8 @@ mod free_tags {
         );
 
         // A6: B's list has no tag that only sits on someone else's private recipe.
-        assert_eq!(list(&app, &token_b, "").await, [("Curated".into(), 0, 0)]);
-        assert_eq!(
-            list(&app, &token_a, "").await,
-            [("Curated".into(), 0, 0), ("Geheim".into(), 1, 1)]
-        );
+        assert!(list(&app, &token_b, "").await.is_empty());
+        assert_eq!(list(&app, &token_a, "").await, [("Geheim".into(), 1, 1)]);
         // A7: the search finds it, with its global count; only names and numbers.
         assert_eq!(
             list(&app, &token_b, "?q=geh").await,
@@ -8612,10 +8529,7 @@ mod free_tags {
 
         // Shared with B: now in B's list. B's own recipe counts as own, for A too globally.
         add_recipe_member(&state, "recipe_viewers", private, uid_b).await;
-        assert_eq!(
-            list(&app, &token_b, "").await,
-            [("Curated".into(), 0, 0), ("Geheim".into(), 1, 0)]
-        );
+        assert_eq!(list(&app, &token_b, "").await, [("Geheim".into(), 1, 0)]);
         let own_b = create_test_recipe(&app, &token_b, "Own").await["id"]
             .as_i64()
             .unwrap();
@@ -8623,16 +8537,10 @@ mod free_tags {
             save(&app, &token_b, own_b, &["geheim"]).await.0,
             StatusCode::OK
         );
-        assert_eq!(
-            list(&app, &token_b, "").await,
-            [("Curated".into(), 0, 0), ("Geheim".into(), 2, 1)]
-        );
-        assert_eq!(
-            list(&app, &token_a, "").await,
-            [("Curated".into(), 0, 0), ("Geheim".into(), 2, 1)]
-        );
+        assert_eq!(list(&app, &token_b, "").await, [("Geheim".into(), 2, 1)]);
+        assert_eq!(list(&app, &token_a, "").await, [("Geheim".into(), 2, 1)]);
 
-        // Deleting lowers the count; a tag without recipes and icon disappears, also from the search.
+        // Deleting lowers the count; a tag without recipes disappears, also from the search.
         for (token, id) in [(&token_b, own_b), (&token_a, private)] {
             let (status, _) = send_json(
                 &app,
@@ -8644,7 +8552,7 @@ mod free_tags {
             .await;
             assert!(status.is_success());
         }
-        assert_eq!(list(&app, &token_a, "").await, [("Curated".into(), 0, 0)]);
+        assert!(list(&app, &token_a, "").await.is_empty());
         assert!(list(&app, &token_b, "?q=geh").await.is_empty());
     }
 
@@ -8656,7 +8564,7 @@ mod free_tags {
         let (token_b, _) = register_test_user(&app, "B", "b@example.com", "password123").await;
         exec_sql(
             &state,
-            "INSERT INTO tags (id, svg) VALUES ('Vegetarisch', 'abc'); INSERT INTO tags (id) VALUES ('Low  Carb')",
+            "INSERT INTO tags (id) VALUES ('Vegetarisch'), ('Low  Carb')",
         )
         .await;
         // B's private recipes: "Vegan" twice, "Kaum vegan" once, "Low  Carb" (legacy spelling) once.
@@ -8671,8 +8579,7 @@ mod free_tags {
             assert_eq!(save(&app, &token_b, id, &tags).await.0, StatusCode::OK);
         }
 
-        // Prefix matches first (by count, then id), then the rest. An unused tag with an operator SVG is not found
-        // since #763 (it stays in the plain list).
+        // Prefix matches first (by count, then id), then the rest. An unused tag is not found.
         assert_eq!(
             list(&app, &token_a, "?q=%20%23VEG").await,
             [("Vegan".into(), 2, 0), ("Kaum vegan".into(), 1, 0),]
@@ -8686,13 +8593,10 @@ mod free_tags {
             [("Low  Carb".into(), 1, 0)]
         );
         // An empty search is the plain list.
-        assert_eq!(
-            list(&app, &token_a, "?q=%20").await,
-            [("Vegetarisch".into(), 0, 0)]
-        );
+        assert!(list(&app, &token_a, "?q=%20").await.is_empty());
         // Umlauts match case-insensitively; `limit` only counts for the search,
         // an unknown `sort` only for the plain list.
-        exec_sql(&state, "INSERT INTO tags (id, svg) VALUES ('Äpfel', 'abc')").await;
+        exec_sql(&state, "INSERT INTO tags (id) VALUES ('Äpfel')").await;
         let id = create_test_recipe(&app, &token_b, "R").await["id"]
             .as_i64()
             .unwrap();
@@ -8702,7 +8606,7 @@ mod free_tags {
             [("Äpfel".into(), 1, 0)]
         );
         assert_eq!(list(&app, &token_a, "?q=veg&sort=x&limit=1").await.len(), 1);
-        assert_eq!(list(&app, &token_a, "?limit=100").await.len(), 2);
+        assert!(list(&app, &token_a, "?limit=100").await.is_empty());
         for query in ["?q=veg&limit=0", "?q=veg&limit=51", "?sort=x"] {
             let (status, _) = send_json(
                 &app,
@@ -8783,7 +8687,6 @@ mod free_tags {
         let (token_a, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
         let (token_b, _) = register_test_user(&app, "B", "b@example.com", "password123").await;
         let uid_a = user_id(&state, "a@example.com").await;
-        exec_sql(&state, "INSERT INTO tags (id, svg) VALUES ('Aaa', 'abc')").await;
 
         // A: "Mine" on one own recipe; B shares two recipes tagged "Shared"
         // and one tagged "Both", which A also uses once.
@@ -8809,7 +8712,6 @@ mod free_tags {
                 ("Both".into(), 3, 1),
                 ("Mine".into(), 1, 1),
                 ("Shared".into(), 2, 0),
-                ("Aaa".into(), 0, 0),
             ]
         );
         assert_eq!(
@@ -8818,7 +8720,7 @@ mod free_tags {
                 .into_iter()
                 .map(|t| t.0)
                 .collect::<Vec<_>>(),
-            ["Aaa", "Both", "Mine", "Shared"]
+            ["Both", "Mine", "Shared"]
         );
         let (status, _) = send_json(&app, "GET", "/api/v1/tags?sort=x", Some(&token_a), None).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -8840,7 +8742,7 @@ mod free_tags {
         exec_sql(
             &state,
             &format!(
-                "DROP INDEX tags_lower_id_key; \
+                "ALTER TABLE tags ADD COLUMN svg TEXT; DROP INDEX tags_lower_id_key; \
                  INSERT INTO tags (id, svg) VALUES ('vegan', NULL), ('Vegan', 'abc'), ('VEGAN', NULL), \
                      ('suppe', NULL), ('Suppe', NULL), ('Other', NULL); \
                  INSERT INTO recipe_tags (recipe_id, tag_id, position) VALUES \
@@ -8908,11 +8810,7 @@ mod free_tags {
         let id = create_test_recipe(&app, &token, "R").await["id"]
             .as_i64()
             .unwrap();
-        exec_sql(
-            &state,
-            "INSERT INTO tags (id, svg) VALUES ('BBQ & Grill', 'abc')",
-        )
-        .await;
+        exec_sql(&state, "INSERT INTO tags (id) VALUES ('BBQ & Grill')").await;
 
         let (status, json) = save(
             &app,
@@ -8940,7 +8838,7 @@ mod free_tags {
 
     /// No exception for abbreviations (#714, owner decision): `BBQ` and `bbq`
     /// are one tag `Bbq` in either order of saves, an existing tag is never
-    /// renamed by a save, and curated tags keep their capitals.
+    /// renamed by a save, so one with capitals keeps them.
     #[tokio::test]
     async fn abbreviations_get_no_exception() {
         let state = test_state().await;
@@ -8953,11 +8851,7 @@ mod free_tags {
         let second = create_test_recipe(&app, &other, "S").await["id"]
             .as_i64()
             .unwrap();
-        exec_sql(
-            &state,
-            "INSERT INTO tags (id, svg) VALUES ('XXL Grill', 'abc')",
-        )
-        .await;
+        exec_sql(&state, "INSERT INTO tags (id) VALUES ('XXL Grill')").await;
 
         let (_, json) = save(&app, &token, first, &["BBQ", "REIS"]).await;
         assert_eq!(json["tags"], serde_json::json!(["Bbq", "Reis"]));
@@ -9003,7 +8897,7 @@ mod free_tags {
         exec_sql(
             &state,
             &format!(
-                "DROP INDEX tags_lower_id_key; \
+                "ALTER TABLE tags ADD COLUMN svg TEXT; DROP INDEX tags_lower_id_key; \
                  INSERT INTO tags (id, svg) VALUES ('low Carb', NULL), ('LOW  CARB', NULL), \
                      ('vegan', NULL), ('BBQ & Grill', 'abc'), ('bbq  &  grill', NULL), \
                      ('Suppe', NULL), ('äpfel', NULL), ('ÄPFEL', NULL), \
@@ -18763,7 +18657,7 @@ mod tag_variants {
         exec_sql(
             &state,
             "INSERT INTO tags (id) VALUES ('A~b'), ('Vegan'); \
-             INSERT INTO tags (id, svg) VALUES ('BBQ & Grill', 'abc')",
+             INSERT INTO tags (id) VALUES ('BBQ & Grill')",
         )
         .await;
         let name40 = "a".repeat(40);
@@ -18820,7 +18714,6 @@ mod tag_variants {
         assert_eq!(
             tags,
             [
-                ("BBQ & Grill".into(), "BBQ & Grill".into(), Value::Null),
                 ("Vegan".into(), "Vegan".into(), Value::Null),
                 (
                     "Vegan~fluent:1f331".into(),
@@ -18845,7 +18738,7 @@ mod tag_variants {
         let (_state, app, token, id) = setup().await;
         let long = format!("{}~lucide:leaf", "a".repeat(41));
         let long_ref = format!("Vegan~lucide:{}", "x".repeat(65));
-        let svg = format!("Vegan~svg:{}", "a".repeat(64));
+        let svg = format!("Vegan~svg:{}", "A".repeat(64));
         for input in [
             "Vegan~lucide:Leaf",
             "Vegan~emoji:leaf",
@@ -18853,6 +18746,7 @@ mod tag_variants {
             "Vegan~",
             "Vegan~lucide:leaf ",
             long_ref.as_str(),
+            "Vegan~svg:ab12",
             svg.as_str(),
             // `~` in the name.
             "Foo~bar",
@@ -18934,7 +18828,7 @@ mod tag_variants {
         exec_sql(
             &state,
             "INSERT INTO tags (id) VALUES ('A~b'), ('Low  carb'); \
-             INSERT INTO tags (id, svg) VALUES ('BBQ & Grill', 'abc')",
+             INSERT INTO tags (id) VALUES ('BBQ & Grill')",
         )
         .await;
         assert_eq!(
@@ -19113,7 +19007,8 @@ mod legacy_tags {
         exec_sql(
             state,
             &format!(
-                "INSERT INTO tags (id, svg) VALUES ('Portionen', '{HASH}'), ('BBQ  & Grill', '{HASH}'), \
+                "ALTER TABLE tags ADD COLUMN svg TEXT; \
+                 INSERT INTO tags (id, svg) VALUES ('Portionen', '{HASH}'), ('BBQ  & Grill', '{HASH}'), \
                      ('Kaputt', 'keinhash'), ('E-f', '{HASH}'); \
                  INSERT INTO tags (id, name) VALUES ('A~b', 'A~b'), ('X~lucide:leaf', 'X~lucide:leaf'), \
                      ('C~d', 'C~d'), ('E~f', 'E~f'); \
@@ -19362,51 +19257,338 @@ mod legacy_tags {
         assert_eq!(note["text"], format!("{{{}}}", portionen()));
     }
 
-    /// `GET /tags/:id/icon` with the old id of an `svg:` variant still serves its icon.
-    #[tokio::test]
-    async fn icon_by_old_id() {
-        let state = test_state().await;
-        let app = app(state.clone());
-        let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
-        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" id=\"legacy-764\"/>";
-        let hash = foodly_backend::services::storage::save_image(&state.image_storage_path, svg)
+    const ALIASES: &str = "SELECT old_id_lower AS a, new_id AS b FROM tag_aliases ORDER BY 1";
+    const TAGS: &str = "SELECT id AS a, name || coalesce('~' || icon, '') AS b FROM tags ORDER BY id COLLATE \"C\"";
+    const SVG_COLUMN: &str = "SELECT column_name::text AS a, '' AS b FROM information_schema.columns \
+                              WHERE table_name = 'tags' AND column_name = 'svg'";
+
+    async fn migrate(state: &AppState) {
+        foodly_backend::db::run_migrations(&state.pool)
             .await
             .unwrap();
+    }
+
+    /// Everything a start could change: recipes (with `sync_version` and `updated_at`), their tags
+    /// and texts, personal notes, tags, aliases and claims.
+    async fn dump(state: &AppState) -> Vec<(String, String)> {
+        let mut sql = String::new();
+        for table in [
+            "recipes",
+            "recipe_tags",
+            "sections",
+            "steps",
+            "recipe_notes",
+            "tags",
+            "tag_aliases",
+            "data_migrations",
+        ] {
+            if !sql.is_empty() {
+                sql.push_str(" UNION ALL ");
+            }
+            sql.push_str(&format!(
+                "SELECT '{table}' AS a, to_jsonb(t)::text AS b FROM {table} t"
+            ));
+        }
+        rows(state, &format!("SELECT * FROM ({sql}) x ORDER BY 1, 2")).await
+    }
+
+    fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+        expected
+            .iter()
+            .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+            .collect()
+    }
+
+    /// The live state before #969: 032 is done, so `Portionen~svg:…` is a tag and `portionen` its
+    /// alias. `Backzeit` also exists without an icon, in another case.
+    async fn before_040(state: &AppState, app: &axum::Router) -> (String, i64, i64) {
+        let (token, id, clean) = legacy_setup(state, app).await;
+        rerun_032(state).await;
         exec_sql(
-            &state,
-            &format!("INSERT INTO tags (id, svg) VALUES ('Logo', '{hash}')"),
+            state,
+            &format!(
+                "INSERT INTO tags (id, name, icon, svg) VALUES \
+                     ('Backzeit~svg:{HASH}', 'Backzeit', 'svg:{HASH}', '{HASH}'); \
+                 INSERT INTO tags (id) VALUES ('BACKZEIT'); \
+                 INSERT INTO tag_aliases (old_id_lower, new_id) VALUES \
+                     ('ofenzeit', 'Backzeit~svg:{HASH}'); \
+                 INSERT INTO recipe_tags (recipe_id, tag_id, position) VALUES \
+                     ({id}, 'Backzeit~svg:{HASH}', 4), ({id}, 'BACKZEIT', 5), \
+                     ({clean}, 'Backzeit~svg:{HASH}', 0); \
+                 UPDATE recipes SET size_text = '{{Backzeit~svg:{HASH}}} {{!ofenzeit}}' \
+                     WHERE id = {id}; \
+                 DELETE FROM data_migrations WHERE name = '040_remove_svg_tags'"
+            ),
         )
         .await;
-        rerun_032(&state).await;
-        for path in [
-            "/api/v1/tags/Logo/icon".to_string(),
-            "/api/v1/tags/logo/icon".to_string(),
-            format!("/api/v1/tags/Logo~svg:{hash}/icon"),
-        ] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri(&path)
-                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                        .body(Body::empty())
-                        .unwrap(),
-                )
+        (token, id, clean)
+    }
+
+    /// Foodly-FE #969: tags with an operator icon lose it but stay on their recipes, also when the
+    /// new id is already an alias of the very same tag; texts and aliases follow.
+    #[tokio::test]
+    async fn migration_040_removes_the_operator_icons() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, id, clean) = before_040(&state, &app).await;
+        let updated_at = get_recipe_json(&app, &token, id).await["updatedAt"].clone();
+        let versions = [
+            sync_version(&state, id).await,
+            sync_version(&state, clean).await,
+        ];
+
+        migrate(&state).await;
+
+        assert_eq!(
+            rows(&state, TAGS).await,
+            pairs(&[
+                ("A-b", "A-b"),
+                ("BACKZEIT", "BACKZEIT"),
+                ("BBQ & Grill", "BBQ & Grill"),
+                ("C-d", "C-d"),
+                ("E-f", "E-f"),
+                ("Eigene kreation", "Eigene kreation"),
+                ("Kaputt", "Kaputt"),
+                ("Portionen", "Portionen"),
+                ("Vegan~fluent:1f331", "Vegan~fluent:1f331"),
+                ("X~lucide:leaf", "X~lucide:leaf"),
+            ])
+        );
+        let svg = |name: &str| format!("{name}~svg:{HASH}");
+        let mut aliases = pairs(&[
+            ("a~b", "A-b"),
+            (&svg("backzeit"), "BACKZEIT"),
+            ("bbq & grill", "BBQ & Grill"),
+            (&svg("bbq & grill"), "BBQ & Grill"),
+            ("c~d", "C-d"),
+            ("e-f", "E-f"),
+            (&svg("e-f"), "E-f"),
+            ("e~f", "E-f"),
+            ("ofenzeit", "BACKZEIT"),
+            ("portionen", "Portionen"),
+            (&svg("portionen"), "Portionen"),
+        ]);
+        aliases.sort();
+        let mut stored = rows(&state, ALIASES).await;
+        stored.sort();
+        assert_eq!(stored, aliases);
+        assert!(rows(&state, SVG_COLUMN).await.is_empty());
+
+        let json = get_recipe_json(&app, &token, id).await;
+        assert_eq!(
+            json["tags"],
+            serde_json::json!(["Portionen", "A-b", "C-d", "BACKZEIT"])
+        );
+        assert_eq!(json["name"], "{Eigene kreation} für {Portionen}");
+        assert_eq!(
+            json["notes"],
+            serde_json::json!(["{!Portionen}", "ohne", "{A-b} {X~lucide:leaf}"])
+        );
+        assert_eq!(json["sizeText"], "{BACKZEIT} {!BACKZEIT}");
+        assert_eq!(
+            json["sections"][0]["steps"],
+            serde_json::json!(["{Portionen} {!Portionen} {BBQ & Grill} {Gibtsnicht} {C-d}"])
+        );
+        assert_eq!(json["updatedAt"], updated_at);
+        assert_eq!(
+            rows(&state, "SELECT text AS a, '' AS b FROM recipe_notes").await,
+            pairs(&[("Für {Portionen}", "")])
+        );
+        assert_eq!(
+            get_recipe_json(&app, &token, clean).await["tags"],
+            serde_json::json!(["BACKZEIT"])
+        );
+        assert_ne!(sync_version(&state, id).await, versions[0]);
+        assert_ne!(sync_version(&state, clean).await, versions[1]);
+
+        // The next starts change nothing.
+        let migrated = dump(&state).await;
+        migrate(&state).await;
+        migrate(&state).await;
+        assert_eq!(dump(&state).await, migrated);
+    }
+
+    /// From before 029 straight to 040 in one start, and again without the column when a claim was
+    /// removed.
+    #[tokio::test]
+    async fn old_and_empty_databases_start_twice() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        assert!(rows(&state, SVG_COLUMN).await.is_empty());
+        let empty = dump(&state).await;
+        migrate(&state).await;
+        assert_eq!(dump(&state).await, empty);
+
+        let (token, id, _) = legacy_setup(&state, &app).await;
+        let forget = "DELETE FROM data_migrations WHERE name IN \
+                      ('029_canonical_tags', '030_tag_tokens', '032_tag_aliases', '040_remove_svg_tags')";
+        exec_sql(&state, forget).await;
+        migrate(&state).await;
+        assert!(rows(&state, SVG_COLUMN).await.is_empty());
+        let json = get_recipe_json(&app, &token, id).await;
+        assert_eq!(json["tags"], serde_json::json!(["Portionen", "A-b", "C-d"]));
+        let icons = rows(
+            &state,
+            "SELECT id AS a, icon AS b FROM tags WHERE icon LIKE 'svg%'",
+        )
+        .await;
+        assert!(icons.is_empty(), "{icons:?}");
+        let migrated = dump(&state).await;
+        migrate(&state).await;
+        assert_eq!(dump(&state).await, migrated);
+
+        exec_sql(&state, forget).await;
+        migrate(&state).await;
+        assert_eq!(
+            get_recipe_json(&app, &token, id).await["tags"],
+            json["tags"]
+        );
+    }
+
+    #[tokio::test]
+    async fn dry_run_of_040_changes_nothing() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, id, _) = before_040(&state, &app).await;
+        let before = dump(&state).await;
+        {
+            let mut conn = state.pool.get().await.unwrap();
+            foodly_backend::db::remove_svg_tags(&mut conn, true)
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::OK, "{path}");
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            assert_eq!(&body[..], &svg[..], "{path}");
         }
-        let (status, _) = send_json(
-            &app,
-            "GET",
-            "/api/v1/tags/Gibtsnicht/icon",
-            Some(&token),
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(dump(&state).await, before);
+        assert_eq!(rows(&state, SVG_COLUMN).await.len(), 1);
+
+        migrate(&state).await;
+        assert_eq!(
+            get_recipe_json(&app, &token, id).await["tags"][0],
+            "Portionen"
+        );
+        assert!(rows(&state, SVG_COLUMN).await.is_empty());
+    }
+
+    /// Two icons of one name, with and without the plain name in another case, become one tag that each recipe keeps
+    /// once.
+    #[tokio::test]
+    async fn migration_040_merges_variants_of_one_name() {
+        let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+        for (plain, expected) in [
+            ("", "Suppe"),
+            ("INSERT INTO tags (id) VALUES ('SUPPE');", "SUPPE"),
+        ] {
+            let state = test_state().await;
+            let app = app(state.clone());
+            let (token, _) = register_test_user(&app, "A", "a@example.com", "password123").await;
+            let mut ids = Vec::new();
+            for _ in 0..3 {
+                let body = Some(recipe_body("Rühren", &[]));
+                let (_, json) =
+                    send_json(&app, "POST", "/api/v1/recipes", Some(&token), body).await;
+                ids.push(json["id"].as_i64().unwrap());
+            }
+            exec_sql(
+                &state,
+                &format!(
+                    "{plain} INSERT INTO tags (id, name, icon) VALUES \
+                         ('Suppe~svg:{a}', 'Suppe', 'svg:{a}'), ('suppe~svg:{b}', 'suppe', 'svg:{b}'); \
+                     INSERT INTO recipe_tags (recipe_id, tag_id, position) VALUES \
+                         ({0}, 'Suppe~svg:{a}', 0), ({1}, 'suppe~svg:{b}', 0), \
+                         ({2}, 'suppe~svg:{b}', 0), ({2}, 'Suppe~svg:{a}', 1); \
+                     DELETE FROM data_migrations WHERE name = '040_remove_svg_tags'",
+                    ids[0], ids[1], ids[2]
+                ),
+            )
+            .await;
+
+            migrate(&state).await;
+
+            assert_eq!(rows(&state, TAGS).await, pairs(&[(expected, expected)]));
+            for id in ids {
+                let json = get_recipe_json(&app, &token, id).await;
+                assert_eq!(json["tags"], serde_json::json!([expected]));
+            }
+            for old in [format!("suppe~svg:{a}"), format!("suppe~svg:{b}")] {
+                assert!(
+                    rows(&state, ALIASES)
+                        .await
+                        .contains(&(old, expected.to_string()))
+                );
+            }
+        }
+    }
+
+    /// Old apps and offline queues still send ids with an operator icon.
+    #[tokio::test]
+    async fn saves_drop_operator_icons() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, id, _) = before_040(&state, &app).await;
+        migrate(&state).await;
+        let other = "cd34".repeat(16);
+        let uri = format!("/api/v1/recipes/{id}");
+        let put = async |tags: &[&str]| {
+            let body = recipe_body("{Portionen}", tags);
+            send_json(&app, "PUT", &uri, Some(&token), Some(body)).await
+        };
+        for (sent, stored) in [
+            // An old id with an alias, whatever the tag is called now.
+            (portionen(), "Portionen"),
+            (format!("backzeit~svg:{HASH}"), "BACKZEIT"),
+            // Without an alias the name counts, which may itself be an alias, exist or be new.
+            (format!("Ofenzeit~svg:{other}"), "BACKZEIT"),
+            (format!("eigene kreation~svg:{other}"), "Eigene kreation"),
+            (format!("GANZ neu~svg:{other}"), "Ganz neu"),
+        ] {
+            let (status, json) = put(&[&sent]).await;
+            assert_eq!(status, StatusCode::OK, "{sent}: {json}");
+            assert_eq!(json["tags"], serde_json::json!([stored]), "{sent}");
+        }
+        for invalid in [
+            "Portionen~svg:ab12".to_string(),
+            format!("Portionen~svg:{}", "CD34".repeat(16)),
+            format!("a~b~svg:{other}"),
+            format!("~svg:{other}"),
+        ] {
+            let (status, json) = put(&[&invalid]).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{invalid}: {json}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn answers_have_no_icon_file() {
+        let state = test_state().await;
+        let app = app(state.clone());
+        let (token, id, _) = before_040(&state, &app).await;
+        migrate(&state).await;
+        for query in ["", "?q=portionen"] {
+            let uri = format!("/api/v1/tags{query}");
+            let (_, json) = send_json(&app, "GET", &uri, Some(&token), None).await;
+            let tags = json["data"].as_array().unwrap();
+            assert!(!tags.is_empty());
+            for tag in tags {
+                assert_eq!(tag.get("svg"), Some(&Value::Null), "{tag}");
+            }
+        }
+        // Only tags on visible recipes, no longer every former operator icon.
+        let (_, json) = send_json(&app, "GET", "/api/v1/tags", Some(&token), None).await;
+        let ids: Vec<&Value> = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| &t["id"])
+            .collect();
+        let json = get_recipe_json(&app, &token, id).await;
+        assert_eq!(ids.len(), json["tags"].as_array().unwrap().len(), "{ids:?}");
+        for method in ["GET", "PUT"] {
+            let uri = "/api/v1/tags/Portionen/icon";
+            let (status, _) = send_json(&app, method, uri, Some(&token), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
     }
 }
 

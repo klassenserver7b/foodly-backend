@@ -283,8 +283,8 @@ struct ResolvedTag {
     spelling: Option<String>,
 }
 
-/// Looks up each entry case-insensitively. First the whole entry as an id, so an existing id is kept as is: curated
-/// tags need not be normalized (`"BBQ  & Grill"`), legacy ids may contain `~`. Then the variant with the same name
+/// Looks up each entry case-insensitively. First the whole entry as an id, so an existing id is kept as is: tags
+/// an operator named need not be canonical (`"BBQ & Grill"`), legacy ids may contain `~`. Then the variant with the same name
 /// (normalized or canonical, because `lower()` follows the database's locale, which may leave `Ä` and `ä` apart) and
 /// the same icon. `created` (after the insert) are the ids [`check_new_tag`] built; they are matched as ids too, because
 /// a legacy id such as `Foo~lucide:leaf` (from before #763, `name = id`) holds the id without matching name and icon.
@@ -329,7 +329,7 @@ async fn lookup_tags(
 }
 
 /// The id a new tag gets: the name in the spelling of an existing variant, else canonical, plus `~icon`. 422 for an
-/// empty name, a `~` in the name, an invalid or `svg:` icon, or a new name over [`MAX_TAG_CHARS`].
+/// empty name, a `~` in the name, an invalid icon, or a new name over [`MAX_TAG_CHARS`].
 ///
 /// [`MAX_TAG_CHARS`]: crate::services::validation::MAX_TAG_CHARS
 fn check_new_tag(entry: &TagEntry, spelling: Option<String>) -> Result<String, AppError> {
@@ -350,9 +350,6 @@ fn check_new_tag(entry: &TagEntry, spelling: Option<String>) -> Result<String, A
     };
     match entry.icon.as_deref() {
         None => Ok(name),
-        Some(icon) if icon.starts_with("svg:") => Err(AppError::Unprocessable(
-            "tags: svg: icons cannot be created".into(),
-        )),
         Some(icon)
             if icon.contains('~') || !crate::services::validation::is_creatable_icon_ref(icon) =>
         {
@@ -367,16 +364,28 @@ fn check_new_tag(entry: &TagEntry, spelling: Option<String>) -> Result<String, A
 }
 
 /// Replaces every entry that is an old id of a renamed tag (`tag_aliases`, matched by
-/// [`tag_token_key`], #764) with the tag's id, so an old client cannot bring the old tag back.
+/// [`tag_token_key`], #764) with the tag's id, so an old client cannot bring the old tag back. An
+/// entry with a former operator icon and no alias counts as its name ([`without_svg_icon`]).
 ///
 /// [`tag_token_key`]: crate::services::tag_tokens::tag_token_key
+/// [`without_svg_icon`]: crate::services::validation::without_svg_icon
 async fn apply_tag_aliases(
     tags: &[String],
     conn: &mut AsyncPgConnection,
 ) -> Result<Vec<String>, AppError> {
     use crate::schema::tag_aliases;
     use crate::services::tag_tokens::tag_token_key;
-    let keys: Vec<String> = tags.iter().map(|t| tag_token_key(t)).collect();
+    use crate::services::validation::without_svg_icon;
+    let names: Vec<&str> = tags
+        .iter()
+        .map(|t| without_svg_icon(t).unwrap_or(t))
+        .collect();
+    let keys: Vec<String> = tags
+        .iter()
+        .map(String::as_str)
+        .chain(names.iter().copied())
+        .map(tag_token_key)
+        .collect();
     let aliases: HashMap<String, String> = tag_aliases::table
         .filter(tag_aliases::old_id_lower.eq_any(&keys))
         .select((tag_aliases::old_id_lower, tag_aliases::new_id))
@@ -386,8 +395,13 @@ async fn apply_tag_aliases(
         .collect();
     Ok(tags
         .iter()
-        .zip(&keys)
-        .map(|(tag, key)| aliases.get(key).unwrap_or(tag).clone())
+        .zip(names)
+        .map(|(tag, name)| {
+            aliases
+                .get(&tag_token_key(tag))
+                .or_else(|| aliases.get(&tag_token_key(name)))
+                .map_or_else(|| name.to_string(), Clone::clone)
+        })
         .collect())
 }
 
